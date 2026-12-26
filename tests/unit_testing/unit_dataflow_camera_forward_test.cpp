@@ -3,8 +3,7 @@
 // scripted server) whose pictures the test writes itself, groups::VideoSender, and a socket of the
 // test as the viewer. The camera states its parameter sets in its SDP only; for GStreamer it also
 // sends them with each key picture, because a sender there that misses the first one never starts
-// otherwise. Each row runs with an H.264 camera and then with an H.265 one; beside a decoder with
-// the H.264 one only.
+// otherwise. Each row runs with an H.264 camera and then with an H.265 one.
 //
 //   alone          a graph with a sender and no Output: every picture arrives as the camera sent
 //                  it, in order; each key picture with the parameter sets in front; nothing to pull
@@ -23,6 +22,14 @@
 //                  pictures of the camera only, and a decoder that is late goes on at a key
 //                  picture; and two cameras into one Output, each to its own viewer, the second one
 //                  late; and "nobody pulls" beside a decoder
+//   a tap          (--decoder) an Output of the units beside the decoder, without a sender: each
+//                  unit byte for byte the one that GStreamer's parser gives, with its caps text,
+//                  its duration and the time of the picture decoded from it, and every picture
+//                  there; with the parameter sets in the SDP only, in the stream only, in both, and
+//                  with others in the middle of the stream; two taps of a loaded Graph behind a
+//                  Queue
+//   a full tap     (--decoder) one that keeps every unit and that nobody pulls holds the decoder
+//                  back, and once it is pulled both go on
 
 #include "graphs/Fragments.h"
 #include "neat/runtime.h"
@@ -34,6 +41,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
 #include "pipeline/Result.h"
+#include "asset_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -52,7 +60,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <future>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -77,6 +89,7 @@ constexpr std::uint32_t kKeyEvery = 10;
 constexpr std::uint32_t kPictures = 200; // different from each other; the camera then repeats them
 
 RtspCodec codec = RtspCodec::H264; // the camera's, for the rows that run
+bool decoding = false;             // --decoder: a decoder reads the pictures
 
 bool h265() {
   return codec == RtspCodec::H265;
@@ -150,15 +163,71 @@ std::string sps() { // Constrained Baseline, level 3, one reference, no reorderi
       .nal("\x67");
 }
 
-std::string pps() { // CAVLC, and the slices may switch the deblocking filter off
-  return Bits().ue(0).ue(0).u(0, 2).ue(0).ue(0).ue(0).u(0, 3).ue(0).ue(0).ue(0).u(1, 1).u(0, 2).nal(
-      "\x68");
+// CAVLC, and the slices may switch the deblocking filter off. `chroma`: the offset of the chroma's
+// quantizer, 0 or 1, which no picture here uses.
+std::string pps(std::uint32_t chroma) {
+  return Bits()
+      .ue(0)
+      .ue(0)
+      .u(0, 2)
+      .ue(0)
+      .ue(0)
+      .ue(0)
+      .u(0, 3)
+      .ue(0)
+      .ue(0)
+      .ue(chroma)
+      .u(1, 1)
+      .u(0, 2)
+      .nal("\x68");
+}
+
+// The H.265 camera's film for a decoder (tests/assets/video, make_films.py): the pictures of the
+// H.264 one without its raw samples, and the parameter sets in front of each key picture.
+struct Film {
+  std::vector<std::string> sets;
+  std::vector<std::string> pictures;
+};
+
+Film film_of(const std::string& name) {
+  std::ifstream file(sima_test::test_shared_asset_path("tests/assets/video/" + name),
+                     std::ios::binary);
+  const std::string bytes{std::istreambuf_iterator<char>(file), {}};
+  const std::string start("\0\0\1", 3);
+  Film film;
+  for (std::size_t at = bytes.find(start); at != std::string::npos;) {
+    const std::size_t next = bytes.find(start, at + 3U);
+    std::string nal = bytes.substr(at + 3U, next == std::string::npos ? next : next - at - 3U);
+    nal.erase(nal.find_last_not_of('\0') + 1U); // the next start code's first zero
+    const bool set = (nal.at(0) >> 1 & 0x3f) >= 32;
+    if (!set) {
+      film.pictures.push_back(std::move(nal));
+    } else if (film.pictures.empty()) {
+      film.sets.push_back(std::move(nal));
+    }
+    at = next;
+  }
+  require(film.sets.size() == 3U && !film.pictures.empty(), name + ": the camera's film");
+  return film;
+}
+
+const Film& h265_film() {
+  static const Film film = film_of("camera.h265");
+  return film;
+}
+
+// Pictures 20 to 39 again with another SPS and PPS.
+constexpr std::uint32_t kOthersFrom = 20;
+constexpr std::uint32_t kOthersTo = 40;
+const Film& h265_others() {
+  static const Film film = film_of("camera_other_sets.h265");
+  return film;
 }
 
 // The parameter sets of the camera's codec, in their order. H.265: Main, level 3, blocks of 16, one
 // reference, no reordering.
 const std::vector<std::string>& parameter_sets() {
-  static const std::vector<std::string> h264_sets{sps(), pps()};
+  static const std::vector<std::string> h264_sets{sps(), pps(0)};
   static const std::vector<std::string> h265_sets = [] {
     const auto profile = [](Bits& b) -> Bits& {
       return b.u(1, 8).u(0x60000000, 32).u(0b1001, 4).u(0, 32).u(0, 12).u(90, 8);
@@ -174,7 +243,7 @@ const std::vector<std::string>& parameter_sets() {
     pps.ue(0).ue(0).u(0, 7).ue(0).ue(0).ue(0).u(0, 3).ue(0).ue(0).u(0, 10).ue(0).u(0, 2);
     return std::vector<std::string>{vps.nal("\x40\x01"), sps.nal("\x42\x01"), pps.nal("\x44\x01")};
   }();
-  return h265() ? h265_sets : h264_sets;
+  return !h265() ? h264_sets : decoding ? h265_film().sets : h265_sets;
 }
 
 // The luma of one half of a block that picture `k` marks as its own, or of a block with no mark.
@@ -245,7 +314,41 @@ const std::vector<std::string>& pictures() {
   };
   static const std::vector<std::string> h264_pictures = all(picture);
   static const std::vector<std::string> h265_pictures = all(h265_picture);
-  return h265() ? h265_pictures : h264_pictures;
+  return !h265() ? h264_pictures : decoding ? h265_film().pictures : h265_pictures;
+}
+
+// Where the camera states its parameter sets. For GStreamer in both places, if a row does not say.
+enum class Sets {
+  Described, // in its SDP
+  InStream,  // in front of each key picture
+  Repeated,  // in both
+  Changed,   // in its SDP; in front of the picture where others begin, and where they end
+};
+
+Sets usual_sets() {
+  return backend() == RunBackend::GStreamer ? Sets::Repeated : Sets::Described;
+}
+
+bool others(std::uint32_t k, Sets sets) {
+  return sets == Sets::Changed && k >= kOthersFrom && k < kOthersTo;
+}
+
+// The parameter sets that picture `k` is made with, and picture `k` itself.
+std::vector<std::string> sets_of(std::uint32_t k, Sets sets) {
+  if (!others(k, sets)) {
+    return parameter_sets();
+  }
+  return h265() ? h265_others().sets : std::vector<std::string>{sps(), pps(1)};
+}
+const std::string& slice_of(std::uint32_t k, Sets sets) {
+  return h265() && others(k, sets) ? h265_others().pictures.at(k - kOthersFrom)
+                                   : pictures()[k % kPictures];
+}
+
+// Whether the camera sends them in front of picture `k`.
+bool sends_sets(std::uint32_t k, Sets sets) {
+  return sets == Sets::Changed ? k == kOthersFrom || k == kOthersTo
+                               : sets != Sets::Described && k % kKeyEvery == 0U;
 }
 
 // Which of the camera's pictures a decoded `frame` shows; none: one that the camera never had.
@@ -318,7 +421,7 @@ Run start(Graph& g) {
 std::atomic<std::uint32_t> sent{0};
 
 // `count` pictures at 30 fps over RTP, interleaved on channel 0: a large one in fragments.
-void film(t::ScriptStream& stream, std::uint32_t count) {
+void film(t::ScriptStream& stream, std::uint32_t count, Sets sets) {
   std::uint32_t sequence = 0;
   const auto packet = [&](std::uint32_t k, bool last, std::string_view payload) {
     const std::string rtp = std::string(1, '\x80') + static_cast<char>(last ? 0xE0 : 0x60) +
@@ -327,15 +430,15 @@ void film(t::ScriptStream& stream, std::uint32_t count) {
     return std::string("$\0", 2) + big_endian(static_cast<std::uint32_t>(rtp.size()), 2) + rtp;
   };
   for (std::uint32_t k = 0; k < count; ++k) {
-    const std::string& slice = pictures()[k % kPictures];
+    const std::string& slice = slice_of(k, sets);
     std::string bytes;
-    if (k % kKeyEvery == 0U && backend() == RunBackend::GStreamer) {
-      for (const std::string& set : parameter_sets()) {
+    if (sends_sets(k, sets)) {
+      for (const std::string& set : sets_of(k, sets)) {
         bytes += packet(k, false, set);
       }
     }
     if (slice.size() <= 1400U) {
-      bytes = packet(k, true, slice);
+      bytes += packet(k, true, slice);
     }
     const std::size_t header = h265() ? 2U : 1U;
     for (std::size_t at = header; slice.size() > 1400U && at < slice.size(); at += 1397U) {
@@ -355,20 +458,22 @@ void film(t::ScriptStream& stream, std::uint32_t count) {
   }
 }
 
-std::vector<t::ScriptStep> camera_steps(std::uint32_t count = UINT32_MAX) {
+std::vector<t::ScriptStep> camera_steps(std::uint32_t count = UINT32_MAX,
+                                        Sets where = usual_sets()) {
   const auto reply = [](const std::string& headers, const std::string& body = {}) {
     return "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n" + headers +
            (body.empty() ? "" : "Content-Length: " + std::to_string(body.size()) + "\r\n") +
            "\r\n" + body;
   };
   const std::vector<std::string>& sets = parameter_sets();
-  const std::string format =
-      h265()
-          ? "a=rtpmap:96 H265/90000\r\na=framerate:30\r\na=fmtp:96 sprop-vps=" + base64(sets[0]) +
-                ";sprop-sps=" + base64(sets[1]) + ";sprop-pps=" + base64(sets[2])
-          : "a=rtpmap:96 H264/90000\r\na=framerate:30\r\na=fmtp:96 packetization-mode=1;"
-            "profile-level-id=42C01E;sprop-parameter-sets=" +
-                base64(sets[0]) + "," + base64(sets[1]);
+  std::string format = h265() ? "a=rtpmap:96 H265/90000\r\na=framerate:30"
+                              : "a=rtpmap:96 H264/90000\r\na=framerate:30\r\na=fmtp:96 "
+                                "packetization-mode=1;profile-level-id=42C01E";
+  if (where != Sets::InStream) {
+    format += h265() ? "\r\na=fmtp:96 sprop-vps=" + base64(sets[0]) +
+                           ";sprop-sps=" + base64(sets[1]) + ";sprop-pps=" + base64(sets[2])
+                     : ";sprop-parameter-sets=" + base64(sets[0]) + "," + base64(sets[1]);
+  }
   std::vector<t::ScriptStep> steps = {
       {"OPTIONS", reply("Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n"), "", false, ""},
       {"DESCRIBE",
@@ -380,13 +485,21 @@ std::vector<t::ScriptStep> camera_steps(std::uint32_t count = UINT32_MAX) {
        reply("Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: s1;timeout=60\r\n"), "",
        false, ""},
       {"PLAY", reply("Session: s1\r\n"), "", false, ""}};
-  steps.back().stream = [count](t::ScriptStream& stream) {
-    if (stream.wait_until([] { return built.load(); })) {
-      film(stream, count);
+  steps.back().stream = [count, where](t::ScriptStream& stream) {
+    // Without them in the SDP, Dataflow's build waits for the stream's.
+    if ((where == Sets::InStream && backend() == RunBackend::Dataflow) ||
+        stream.wait_until([] { return built.load(); })) {
+      film(stream, count, where);
     }
     stream.close();
   };
   return steps;
+}
+
+std::shared_ptr<Node> decoder_node() {
+  SimaDecodeOptions options;
+  options.type = h265() ? SimaDecodeType::H265 : SimaDecodeType::H264;
+  return nodes::SimaDecode(options);
 }
 
 Graph camera(const t::ScriptServer& server, int reconnect_every_s = 0) {
@@ -638,7 +751,7 @@ void nobody_pulls(bool decode) {
   g.connect(source, nodes::Output("units", OutputOptions::Latest()));
   if (decode) {
     Graph decoder;
-    decoder.add(nodes::SimaDecode());
+    decoder.add(decoder_node());
     g.connect(source, decoder);
     g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
   }
@@ -732,7 +845,7 @@ void beside_a_decoder() {
   Viewer viewer;
   const Graph branch = graphs::Branch("encoded", {"decode", "video"});
   Graph decoder("decode");
-  decoder.connect(nodes::Input("decode"), nodes::SimaDecode());
+  decoder.connect(nodes::Input("decode"), decoder_node());
   Graph video("video");
   video.connect(nodes::Input("video"), viewer.sender());
   Graph g;
@@ -771,7 +884,7 @@ void a_slow_reader(const std::string& row, Reader reader) {
   t::ScriptServer server(camera_steps());
   Graph decoder("decode");
   decoder.add(nodes::Input("decode"));
-  decoder.add(nodes::SimaDecode());
+  decoder.add(decoder_node());
   if (reader == Reader::Holds) {
     decoder.add(nodes::Queue(QueueOptions{4, OverflowPolicy::Block}));
   }
@@ -849,7 +962,7 @@ void two_into_one() {
     live.stream_id = "stream" + std::to_string(k);
     const Graph source = camera(k == 0U ? one : late, is_late ? 1 : 0);
     Graph decoder("decode");
-    decoder.connect(nodes::Input("decode"), nodes::SimaDecode());
+    decoder.connect(nodes::Input("decode"), decoder_node());
     g.connect(source, decoder);
     g.connect(source, viewers.at(k).sender(), live);
     g.connect(decoder, into, live);
@@ -876,6 +989,255 @@ void two_into_one() {
   require(run.last_error().empty(), "no error of the Run: " + run.last_error());
 }
 
+// The unit that GStreamer's parser makes of picture `k`, the stream's first one or not. In front of
+// the first one is what the SDP has. h264parse puts an access unit delimiter in front of every
+// unit, and h265parse, as H265Depacketize sets it, the parameter sets in front of each key picture
+// that comes without them.
+std::string unit_of(std::uint32_t k, bool first, Sets sets) {
+  std::string out;
+  const auto add = [&out](const std::vector<std::string>& nals) {
+    for (const std::string& nal : nals) {
+      out += std::string("\0\0\0\1", 4) + nal;
+    }
+  };
+  if (!h265()) {
+    add({"\x09\xf0"});
+  }
+  const bool described = first && sets != Sets::InStream;
+  if (described) {
+    add(parameter_sets());
+  }
+  if (sends_sets(k, sets) || (h265() && k % kKeyEvery == 0U && !described)) {
+    add(sets_of(k, sets));
+  }
+  add({slice_of(k, sets)});
+  return out;
+}
+
+// The caps text that GStreamer's parser states.
+std::string unit_caps() {
+  return (h265() ? "video/x-h265" : "video/x-h264") +
+         std::string(", stream-format=(string)byte-stream, alignment=(string)au, width=(int)320, "
+                     "height=(int)240, framerate=(fraction)30/1") +
+         (h265() ? "" : ", coded-picture-structure=(string)frame") +
+         ", chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
+         "parsed=(boolean)true" +
+         (h265() ? ", profile=(string)main, tier=(string)main, level=(string)3"
+                 : ", profile=(string)constrained-baseline, level=(string)3, "
+                   "lcevc=(boolean)false");
+}
+
+using Pictures = std::map<std::int64_t, std::uint32_t>; // by their time
+
+Sample taken(Run& run, const std::string& output, const std::string& row) {
+  Sample sample;
+  PullError error;
+  require(run.pull(output, kSoonMs, sample, &error) == PullStatus::Ok,
+          row + ": Output \"" + output + "\": " + error.message);
+  return sample;
+}
+
+// The threads that read a Run's Outputs and have not seen enough yet. Each one goes on to pull
+// until all have, or one has failed: an Output that keeps every sample holds the others back.
+std::atomic<int> readers{0};
+
+struct Reading {
+  Reading() = default;
+  Reading(const Reading&) = delete;
+  Reading& operator=(const Reading&) = delete;
+  ~Reading() {
+    readers = failed ? 0 : readers.load();
+  }
+  void on(Run& run, const std::string& output) {
+    failed = false;
+    for (--readers; readers > 0;) {
+      Sample sample;
+      (void)run.pull(output, 100, sample);
+    }
+  }
+  bool failed = true;
+};
+
+// The next `count` units of the Output: each picture of the camera, one after the other, byte for
+// byte as the parser gives it. GStreamer may miss some when the machine is slow, also the first
+// ones: what comes in front of the first whole one is left out there.
+Pictures units_of(Run& run, const std::string& output, Sets sets, const std::string& row,
+                  std::size_t count) {
+  const bool strict = backend() == RunBackend::Dataflow;
+  Reading reading;
+  Pictures out;
+  std::uint32_t next = 0;
+  for (int skipped = 0; out.size() < count;) {
+    const Sample unit = taken(run, output, row);
+    const std::vector<std::uint8_t> data = unit.tensors.at(0).copy_payload_bytes();
+    const std::string_view bytes(reinterpret_cast<const char*>(data.data()), data.size());
+    const std::uint32_t end = strict ? next + 1U : next + 60U;
+    std::uint32_t k = next;
+    while (k < end && bytes != unit_of(k, false, sets) &&
+           !(out.empty() && bytes == unit_of(k, true, sets))) {
+      ++k;
+    }
+    const std::string where = row + ": Output \"" + output + "\", picture " + std::to_string(k);
+    if (k == end && !strict && out.empty() && ++skipped < 40) {
+      continue;
+    }
+    require(k < end && (!strict || !out.empty() || bytes == unit_of(k, true, sets)),
+            where + ": not the parser's bytes, " + std::to_string(bytes.size()) + " of them");
+    require(unit.payload_type == PayloadType::Encoded && unit.caps_string == unit_caps(),
+            where + ": caps " + unit.caps_string);
+    // The H.264 camera's SPS states no rate: GStreamer's units have no duration then.
+    require(unit.duration_ns == (h265() || strict ? 33'333'333 : -1),
+            where + ": " + std::to_string(unit.duration_ns) + " ns");
+    require(out.empty() || unit.pts_ns > out.rbegin()->first, where + ": later than the last one");
+    if (strict) { // GStreamer's Samples have no such flag
+      require(unit.tensors.at(0).metadata().media->keyframe == (k % kKeyEvery == 0U),
+              where + ": the keyframe flag");
+    }
+    out.emplace(unit.pts_ns, k);
+    next = k + 1U;
+  }
+  reading.on(run, output);
+  return out;
+}
+
+// The next `count` decoded frames that show a picture of the camera.
+Pictures frames_of(Run& run, const std::string& row, std::size_t count) {
+  Reading reading;
+  Pictures out;
+  while (out.size() < count) {
+    const Sample frame = taken(run, "frames", row);
+    const std::optional<std::uint32_t> k = shown(frame.tensors.at(0));
+    require(k || backend() == RunBackend::GStreamer, row + ": a frame is a picture of the camera");
+    if (k) {
+      out.emplace(frame.pts_ns, *k);
+    }
+  }
+  reading.on(run, "frames");
+  return out;
+}
+
+// Every unit and the frame decoded from it have one time; on GStreamer those that came whole.
+void one_stream(const Pictures& units, const Pictures& others, const std::string& row) {
+  require(backend() == RunBackend::GStreamer || units == others,
+          row + ": every unit, and every frame, of one time");
+  const auto met = std::ranges::count_if(units, [&](const auto& unit) {
+    const auto other = others.find(unit.first);
+    require(other == others.end() || other->second == unit.second,
+            row + ": picture " + std::to_string(unit.second) + " has another one's time");
+    return other != others.end();
+  });
+  require(met >= 10, row + ": " + std::to_string(met) + " pictures on both");
+}
+
+// Units and frames at once, as a program with a thread for each.
+void one_tap(const std::string& row, Sets sets) {
+  t::ScriptServer server(camera_steps(UINT32_MAX, sets));
+  const Graph branch = graphs::Branch("encoded", {"units", "decode"});
+  Graph units("units");
+  units.connect(nodes::Input("units"), nodes::Output("units", OutputOptions::EveryFrame(4)));
+  Graph decoder("decode");
+  decoder.connect(nodes::Input("decode"), decoder_node());
+  Graph g;
+  g.connect(camera(server), branch);
+  g.connect(branch, units);
+  g.connect(branch, decoder);
+  g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
+  Run run = start(g);
+  constexpr std::size_t kCount = kOthersTo + 15U;
+  readers = 2;
+  auto frames = std::async(std::launch::async, [&] { return frames_of(run, row, kCount); });
+  const Pictures seen = units_of(run, "units", sets, row, kCount);
+  one_stream(seen, frames.get(), row);
+  stopped(run, row);
+}
+
+void a_tap(const std::string& row, Sets sets) {
+  // With the parameter sets in the SDP only, they come once, in front of the first unit. GStreamer
+  // may miss that one when the machine is slow, and then its decoder never starts: another try.
+  for (int left = backend() == RunBackend::GStreamer && sets == Sets::Described ? 4 : 0;; --left) {
+    try {
+      return one_tap(row, sets);
+    } catch (const std::exception& error) {
+      if (left == 0) {
+        throw;
+      }
+      std::cout << "[" << row << "] once more: " << error.what() << "\n";
+    }
+  }
+}
+
+// Two taps and a decoder behind a Queue, and another Queue behind the decoder. The taps are of a
+// Graph that was saved and loaded; the camera and its decoder have options that no saved Graph
+// keeps.
+void a_loaded_tap() {
+  const std::string row = "a loaded tap";
+  t::ScriptServer server(camera_steps());
+  Graph input;
+  input.add(nodes::Input("encoded"));
+  Graph made("taps");
+  made.connect(input, nodes::Output("units", OutputOptions::EveryFrame(4)));
+  made.connect(input, nodes::Output("others", OutputOptions::EveryFrame(4)));
+  const std::filesystem::path file =
+      std::filesystem::temp_directory_path() / ("a_loaded_tap." + std::to_string(::getpid()));
+  made.save(file.string());
+  Graph source = camera(server);
+  source.add(nodes::Queue(QueueOptions{8, OverflowPolicy::Block}));
+  Graph decoder;
+  decoder.add(decoder_node());
+  decoder.add(nodes::Queue(QueueOptions{4, OverflowPolicy::Block}));
+  Graph g;
+  g.connect(source, Graph::load(file.string()));
+  g.connect(source, decoder);
+  g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
+  std::filesystem::remove(file);
+  Run run = start(g);
+  readers = 3;
+  auto frames = std::async(std::launch::async, [&] { return frames_of(run, row, 35); });
+  auto others = std::async(std::launch::async,
+                           [&] { return units_of(run, "others", usual_sets(), row, 35); });
+  const Pictures seen = units_of(run, "units", usual_sets(), row, 35);
+  one_stream(seen, frames.get(), row);
+  one_stream(seen, others.get(), row);
+  stopped(run, row);
+}
+
+// The units go to an Output that keeps every one and that nobody pulls: it holds the decoder back,
+// and both go on when it is pulled. What the camera sent in between is lost, as ever when a program
+// is late.
+void a_full_tap() {
+  const std::string row = "a full tap";
+  t::ScriptServer server(camera_steps());
+  const Graph source = camera(server);
+  Graph decoder;
+  decoder.add(decoder_node());
+  Graph g;
+  g.connect(source, nodes::Output("units", OutputOptions::EveryFrame(4)));
+  g.connect(source, decoder);
+  g.connect(decoder, nodes::Output("frames", OutputOptions::EveryFrame(4)));
+  Run run = start(g);
+  constexpr int kMany = 60;
+  int before = 0;
+  for (Sample frame; before < kMany &&
+                     run.pull("frames", before == 0 ? kSoonMs : 2000, frame) == PullStatus::Ok;) {
+    ++before;
+  }
+  std::cout << "[" << row << "] the decoder waits for it after " << before << " frames\n";
+  // Of how many depends on the decoder, which may need more units than wait here to give a frame.
+  require(before < kMany, row + ": it holds the decoder back");
+  readers = 2;
+  const auto go_on = [&](const std::string& output) {
+    Reading reading;
+    for (int n = 0; n < kMany; ++n) {
+      (void)taken(run, output, row);
+    }
+    reading.on(run, output);
+  };
+  auto frames = std::async(std::launch::async, [&] { go_on("frames"); });
+  go_on("units");
+  frames.get();
+  stopped(run, row);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -885,33 +1247,38 @@ int main(int argc, char** argv) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;
   }
-  const bool decoder =
+  decoding =
       std::ranges::find(argv, argv + argc, std::string_view("--decoder"),
                         [](const char* arg) { return std::string_view(arg); }) != argv + argc;
   using Row = std::pair<const char*, void (*)()>;
   const std::vector<Row> rows =
-      decoder ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
-                                 {"a slow reader",
-                                  [] { a_slow_reader("a slow reader", Reader::Output); }},
-                                 {"a slow detector",
-                                  [] { a_slow_reader("a slow detector", Reader::Live); }},
-                                 {"a late decoder",
-                                  [] { a_slow_reader("a late decoder", Reader::Holds); }},
-                                 {"two into one", two_into_one},
-                                 {"nobody pulls, beside a decoder", [] { nobody_pulls(true); }}}
-              : std::vector<Row>{{"alone", alone},
-                                 {"beside units", beside_units},
-                                 {"two cameras", two_cameras},
-                                 {"nobody pulls", [] { nobody_pulls(false); }},
-                                 {"nobody there", nobody_there},
-                                 {"a camera away", a_camera_away},
-                                 {"a late camera", a_late_camera},
-                                 {"again", again}};
+      decoding
+          ? std::vector<Row>{{"beside a decoder", beside_a_decoder},
+                             {"a slow reader",
+                              [] { a_slow_reader("a slow reader", Reader::Output); }},
+                             {"a slow detector",
+                              [] { a_slow_reader("a slow detector", Reader::Live); }},
+                             {"a late decoder",
+                              [] { a_slow_reader("a late decoder", Reader::Holds); }},
+                             {"two into one", two_into_one},
+                             {"nobody pulls, beside a decoder", [] { nobody_pulls(true); }},
+                             {"a tap", [] { a_tap("a tap", Sets::Described); }},
+                             {"a tap, sets in the stream",
+                              [] { a_tap("in the stream", Sets::InStream); }},
+                             {"a tap, sets repeated", [] { a_tap("repeated", Sets::Repeated); }},
+                             {"a tap, sets changed", [] { a_tap("changed", Sets::Changed); }},
+                             {"a loaded tap", a_loaded_tap},
+                             {"a full tap", a_full_tap}}
+          : std::vector<Row>{{"alone", alone},
+                             {"beside units", beside_units},
+                             {"two cameras", two_cameras},
+                             {"nobody pulls", [] { nobody_pulls(false); }},
+                             {"nobody there", nobody_there},
+                             {"a camera away", a_camera_away},
+                             {"a late camera", a_late_camera},
+                             {"again", again}};
   return sima_test::run_test("unit_dataflow_camera_forward_test", [&] {
     for (const RtspCodec each : {RtspCodec::H264, RtspCodec::H265}) {
-      if (decoder && each == RtspCodec::H265) {
-        break; // the H.265 camera's pictures are none for a decoder
-      }
       codec = each;
       for (const auto& [name, row] : rows) {
         row();

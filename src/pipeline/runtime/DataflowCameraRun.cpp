@@ -1130,9 +1130,8 @@ struct ComponentPlan {
     }
   }
 
-  // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's: of H.264 or Motion
-  // JPEG (the compiler refuses a tap in a merge, and beside an H.265 decoder). A USB camera's JPEG
-  // pictures as start_encoded_usb describes them.
+  // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's (the compiler refuses
+  // a tap in a merge). A USB camera's JPEG pictures as start_encoded_usb describes them.
   void describe_units(std::size_t k) {
     const DataflowCameraConfig& camera = planned.chains[k];
     if (camera.unit_outputs.empty()) {

@@ -110,7 +110,7 @@ graph.connect(source, decoder)
 graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
 ```
 
-- **Codec.** The camera gives H.264 or H.265, and `Passthrough` names the same codec. For an H.265 camera, also set `RtspEncodedInputOptions::codec` and the decoder's `SimaDecodeOptions::type` to H.265; an `Output` of its access units cannot stand beside a decoder. Forwarding MJPEG needs the GStreamer backend.
+- **Codec.** The camera gives H.264 or H.265, and `Passthrough` names the same codec. For an H.265 camera, also set `RtspEncodedInputOptions::codec` and the decoder's `SimaDecodeOptions::type` to H.265. Forwarding MJPEG needs the GStreamer backend.
 - **What the viewer gets.** Each access unit as the camera made it, as soon as it arrives, with the camera's own time as its RTP time. Every keyframe has its SPS and PPS (for H.265 also its VPS) in front, so a viewer that joins later sees a picture from the next keyframe on. An `Output` of the same access units gets them there too, whatever `h264_parse_config_interval` says.
 - **A network slower than the camera.** The sender never slows the camera or the decoder. Up to 16 access units wait, or as many as a `Queue` in front of the sender holds (256 at most). Beyond that, the sender leaves out the newest one until there is room, and a new keyframe replaces all that wait. The viewer then sees errors until the next keyframe. `MeasureReport::counters.outputs_dropped` counts the access units that were not sent whole.
 - `async` has no effect. A link with `GraphLinkPolicy::RealtimeLatestByStream` in front of the sender is accepted and drops nothing.

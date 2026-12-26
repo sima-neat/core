@@ -227,12 +227,12 @@ struct DataflowCameraConfig {
   /// Of its decoded frames, or (DataflowSender::forwards) of its access units: the source then
   /// runs with a parameter_set_interval of -1, also for an Output of the units.
   std::vector<DataflowSender> senders;
-  /// A decoded chain's tap: the Outputs that take its access units (an IP camera's H.264 or Motion
-  /// JPEG units, a USB camera's JPEG pictures) beside the decoder (indexes into the Run's
-  /// outputs), and the parameter_set_interval of those units as GStreamer's chain hands them on
-  /// (H264Depacketize's h264parse: X < 0 -> 0, X -> X; a JPEG has none). With a tap the source
-  /// runs with that interval, unless a sender forwards the units: the decoder restarts from the
-  /// parameter sets it holds.
+  /// A decoded chain's tap: the Outputs that take its access units (an IP camera's units, a USB
+  /// camera's JPEG pictures) beside the decoder (indexes into the Run's outputs), and the
+  /// parameter_set_interval of those units as GStreamer's chain hands them on (H264Depacketize's
+  /// h264parse: X < 0 -> 0, X -> X; H265Depacketize's h265parse: -1; a JPEG has none). With a tap
+  /// the source runs with that interval, unless a sender forwards the units: the decoder restarts
+  /// from the parameter sets it holds.
   std::vector<std::size_t> unit_outputs;
   std::int32_t units_parameter_set_interval = 0;
 };

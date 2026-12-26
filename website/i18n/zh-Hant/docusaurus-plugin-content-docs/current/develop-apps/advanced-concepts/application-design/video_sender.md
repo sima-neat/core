@@ -110,7 +110,7 @@ graph.connect(source, decoder)
 graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
 ```
 
-- **編解碼器。** 攝影機須輸出 H.264 或 H.265，且 `Passthrough` 須指定相同的編解碼器。使用 H.265 攝影機時，也請將 `RtspEncodedInputOptions::codec` 與解碼器的 `SimaDecodeOptions::type` 設為 H.265；此時接收其存取單元的 `Output` 不能與解碼器並存。轉送 MJPEG 需要 GStreamer 後端。
+- **編解碼器。** 攝影機須輸出 H.264 或 H.265，且 `Passthrough` 須指定相同的編解碼器。使用 H.265 攝影機時，也請將 `RtspEncodedInputOptions::codec` 與解碼器的 `SimaDecodeOptions::type` 設為 H.265。轉送 MJPEG 需要 GStreamer 後端。
 - **檢視器收到的內容。** 每個存取單元都保持攝影機產生時的樣子，到達後立即傳送，並以攝影機自身的時間作為 RTP 時間。每個關鍵影格之前都有 SPS 與 PPS（H.265 還有 VPS），因此稍後加入的檢視器能從下一個關鍵影格開始看到畫面。接收相同存取單元的 `Output` 也會在該處收到它們，無論 `h264_parse_config_interval` 如何設定。
 - **比攝影機慢的網路。** 傳送器絕不會拖慢攝影機或解碼器。最多有 16 個存取單元等待，或等於傳送器前面的 `Queue` 所容納的數量（最多 256 個）。超過時，傳送器會略過最新的存取單元，直到有空位為止；新的關鍵影格則會取代所有等待中的單元。此時檢視器的畫面會有錯誤，直到下一個關鍵影格。`MeasureReport::counters.outputs_dropped` 會計算未能完整傳送的存取單元。
 - `async` 沒有作用。傳送器前面可以使用 `GraphLinkPolicy::RealtimeLatestByStream` 連結，它不會捨棄任何內容。

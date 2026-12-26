@@ -297,8 +297,7 @@ const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
 std::string dataflow_camera_caps(const DataflowCameraRun& run,
                                  std::uint32_t camera = DataflowCameraRun::kMerged, int fps = 0);
 // An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a
-// GStreamer pull of h264parse's units states no payload tag). H.264 only; a second codec adds its
-// cases.
+// GStreamer pull of h264parse's units states no payload tag).
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
 // A frame's duration from the frame rate of camera `camera` (kMerged: the run's own), or from the
 // rate `fps` they are limited to, when above 0, ns; -1 when no rate is known or, without a limit,

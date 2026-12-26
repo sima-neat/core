@@ -110,7 +110,7 @@ graph.connect(source, decoder)
 graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
 ```
 
-- **코덱.** 카메라는 H.264 또는 H.265를 제공해야 하며, `Passthrough`에는 같은 코덱을 지정합니다. H.265 카메라에서는 `RtspEncodedInputOptions::codec`과 디코더의 `SimaDecodeOptions::type`도 H.265로 설정하세요. 이때 액세스 유닛을 받는 `Output`은 디코더와 함께 연결할 수 없습니다. MJPEG를 그대로 전송하려면 GStreamer 백엔드가 필요합니다.
+- **코덱.** 카메라는 H.264 또는 H.265를 제공해야 하며, `Passthrough`에는 같은 코덱을 지정합니다. H.265 카메라에서는 `RtspEncodedInputOptions::codec`과 디코더의 `SimaDecodeOptions::type`도 H.265로 설정하세요. MJPEG를 그대로 전송하려면 GStreamer 백엔드가 필요합니다.
 - **뷰어가 받는 것.** 카메라가 만든 각 액세스 유닛을 도착하는 즉시, 카메라 자체의 시각을 RTP 시각으로 하여 전송합니다. 모든 키프레임 앞에 SPS와 PPS(H.265에서는 VPS도)가 있으므로 나중에 접속한 뷰어도 다음 키프레임부터 화면을 볼 수 있습니다. 같은 액세스 유닛을 받는 `Output`도 `h264_parse_config_interval` 값과 관계없이 같은 위치에서 SPS와 PPS를 받습니다.
 - **카메라보다 느린 네트워크.** 전송기는 카메라나 디코더를 느리게 하지 않습니다. 최대 16개, 또는 전송기 앞의 `Queue`가 담는 수(최대 256개)만큼의 액세스 유닛이 대기합니다. 이를 넘으면 자리가 날 때까지 가장 새로운 것을 전송에서 제외하며, 새 키프레임은 대기 중인 모든 것을 대체합니다. 그러면 뷰어의 화면은 다음 키프레임까지 깨져 보입니다. `MeasureReport::counters.outputs_dropped`는 완전히 전송되지 않은 액세스 유닛을 셉니다.
 - `async`는 효과가 없습니다. 전송기 앞의 `GraphLinkPolicy::RealtimeLatestByStream` 링크는 허용되며 아무것도 삭제하지 않습니다.

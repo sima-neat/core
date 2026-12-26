@@ -110,7 +110,7 @@ graph.connect(source, decoder)
 graph.connect(decoder, pyneat.nodes.output("frames"))  # or your model
 ```
 
-- **コーデック。** カメラは H.264 または H.265 を出力する必要があり、`Passthrough` には同じコーデックを指定します。H.265 カメラの場合は、`RtspEncodedInputOptions::codec` とデコーダーの `SimaDecodeOptions::type` も H.265 に設定します。このとき、アクセスユニットを受け取る `Output` をデコーダーと並べて接続することはできません。MJPEG の転送には GStreamer バックエンドが必要です。
+- **コーデック。** カメラは H.264 または H.265 を出力する必要があり、`Passthrough` には同じコーデックを指定します。H.265 カメラの場合は、`RtspEncodedInputOptions::codec` とデコーダーの `SimaDecodeOptions::type` も H.265 に設定します。MJPEG の転送には GStreamer バックエンドが必要です。
 - **ビューアーが受け取るもの。** カメラが作成した各アクセスユニットを、到着後すぐに、カメラ自身の時刻を RTP 時刻として送信します。すべてのキーフレームの前に SPS と PPS（H.265 では VPS も）が付くため、後から参加したビューアーも次のキーフレームから表示できます。同じアクセスユニットを受け取る `Output` でも、`h264_parse_config_interval` の値にかかわらず、同じ位置に SPS と PPS が付きます。
 - **カメラより遅いネットワーク。** センダーがカメラやデコーダーを遅くすることはありません。最大 16 個、またはセンダーの前の `Queue` が保持する数（最大 256）のアクセスユニットが待機します。それを超えると、空きができるまで最も新しいものを送信対象から外します。新しいキーフレームは、待機中のすべてを置き換えます。その場合、ビューアーの表示は次のキーフレームまで乱れます。`MeasureReport::counters.outputs_dropped` は、完全には送信されなかったアクセスユニットを数えます。
 - `async` は効果がありません。センダーの前の `GraphLinkPolicy::RealtimeLatestByStream` のリンクは受け付けられ、何も破棄しません。

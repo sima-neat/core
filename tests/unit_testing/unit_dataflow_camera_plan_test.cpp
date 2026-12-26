@@ -12,8 +12,7 @@
 //              two cameras, a camera and a public Input, a decoder fed RTP packets, two Queues
 //              behind the decoder, two parsers' timers on one stream, a parser in front of the
 //              decoder; and the encoded chains it carries: RtspEncodedInput's units to an
-//              Output, H264Depacketize then H264ParseAu(-1) to an Output; an encoded chain of
-//              H.265 or Motion JPEG (no decoder) refused
+//              Output, H264Depacketize then H264ParseAu(-1) to an Output
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
 //              a fragment)
 //   rates      a VideoRate behind a decoder or a CameraInput, and where it is refused
@@ -22,7 +21,8 @@
 //              value stated or left open and of any memory; one that asks for another format than
 //              the decoder's, a second one, one behind a Queue, behind a CameraInput, in front of
 //              the decoder or behind a converter refused
-//   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16,
+//   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried, to Outputs with or
+//              without a decoder beside them; H.265 NV16,
 //              Motion JPEG I420, a video conversion behind an NV16 decoder, a
 //              SimaDecode of single JPEG images, a decoder or parser of another codec than the
 //              depacketizer's, refused
@@ -72,8 +72,8 @@
 //              NV12 or NV16 Model goes on to the decoder behind one or two NV16 cameras and behind
 //              a merge of an NV12 and an NV16 camera; a pushed Input of NV12 frames beside NV16
 //              cameras is refused (into a Model or an Output);
-//              a tap beside a Motion JPEG decoder in front of a Model (an NV12 or NV16 decoder
-//              into a Model of its format) goes on to the camera as without the tap; an NV16
+//              a tap beside a Motion JPEG or an H.265 decoder in front of a Model (a decoder into
+//              a Model of its format) goes on to the camera as without the tap; an NV16
 //              decoder into an NV12 Model is misconfig.media_format, as without the tap; a USB
 //              "MJPEG" camera's JPEGs to an Output beside its SimaDecode, into an NV16 Model, go
 //              on to look for the camera; the example programs' graphs of a sender, a Model
@@ -1146,8 +1146,7 @@ void codec_rows() {
             error_codes::kOptionOutOfRange, "option RTPJpegDepacketize::payload_type = 200",
             "it is above 127, the largest RTP payload type");
   }
-  // An encoded chain (no decoder) of any codec is carried (step A: H.265 access units, JPEG
-  // pictures); a tap beside the decoder carries H.264 access units and JPEG pictures.
+  // An encoded chain (no decoder) and a tap beside the decoder are carried of any codec.
   const std::string source_node = "RTSPInput '" + camera().redacted() + "'";
   {
     Graph g;
@@ -1221,11 +1220,7 @@ void codec_rows() {
     g.connect(nodes::groups::RtspEncodedInput(o), branch);
     g.connect(branch, units);
     g.connect(branch, decoded_frames);
-    refused("codecs: a tap beside an H.265 decoder", std::move(g), error_codes::kPipelineShape,
-            "node RTSPInput '" + camera().redacted() + "'",
-            "it hands the camera's H.265 units to Outputs beside the decoder, and a tap beside "
-            "the decoder on this backend carries H.264 access units and Motion JPEG pictures "
-            "only");
+    carried("codecs: a tap beside an H.265 decoder", std::move(g));
   }
 }
 
@@ -1663,6 +1658,19 @@ void forwarding_rows() {
     g.connect(decode, nodes::Output("frames"));
     g.connect(decode, nodes::groups::VideoSender(sender_options({}, 1)));
     carried("forwards: beside a decoder, Outputs and a sender that encodes", std::move(g));
+  }
+  {
+    // Of an H.265 camera, the units to an Output and to a sender, the frames to an Output.
+    const Graph h265 = nodes::groups::RtspEncodedInput(encoded_options(RtspCodec::H265));
+    SimaDecodeOptions options;
+    options.type = SimaDecodeType::H265;
+    const auto decode = nodes::SimaDecode(options);
+    Graph g;
+    g.connect(h265, forwards(0, false, RtspCodec::H265));
+    g.connect(h265, nodes::Output("units"));
+    g.connect(h265, decode);
+    g.connect(decode, nodes::Output("frames"));
+    carried("forwards: H.265, beside a decoder and Outputs", std::move(g));
   }
   for (const bool branched : {true, false}) {
     const std::string how = branched ? ", through a Branch" : ", from the source";
@@ -2567,16 +2575,18 @@ void model_rows(const std::string& archive) {
     require_contains(text, "CameraInput: no USB camera with ID 'usb-0000:00:14.0-1'", row);
     std::cout << "[OK] " << row << "\n";
   }
-  // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
-  // frames go into a Model: carried, the build goes on to the camera as without the tap; a Model
-  // that reads NV12 frames takes the decoder's NV16 frames too, as without the tap.
-  const auto mjpeg_tap_into = [&](const Model& model, FormatTag out_format) {
+  // A tap beside a Motion JPEG or an H.265 camera's decoder (graphs::Branch behind
+  // RtspEncodedInput) whose frames go into a Model: carried, the build goes on to the camera as
+  // without the tap; a Model that reads NV12 frames takes the decoder's NV16 frames too, as without
+  // the tap.
+  const auto tap_into = [&](const Model& model, FormatTag out_format,
+                            RtspCodec codec = RtspCodec::MJPEG) {
     nodes::groups::RtspEncodedInputOptions o;
     o.url = camera().url();
-    o.codec = RtspCodec::MJPEG;
+    o.codec = codec;
     o.source_fps = 30;
     SimaDecodeOptions decode;
-    decode.type = SimaDecodeType::MJPEG;
+    decode.type = codec == RtspCodec::H265 ? SimaDecodeType::H265 : SimaDecodeType::MJPEG;
     decode.out_format = out_format;
     Graph branch = graphs::Branch("encoded", {"units", "decode"});
     Graph units("units");
@@ -2598,11 +2608,13 @@ void model_rows(const std::string& archive) {
   for (const auto& [row, graph] :
        {std::pair<const char*, std::function<Graph()>>{
             "model: a tap beside an NV16 Motion JPEG decoder into an NV16 YOLOv8",
-            [&] { return mjpeg_tap_into(nv16, FormatTag::NV16); }},
+            [&] { return tap_into(nv16, FormatTag::NV16); }},
         {"model: a tap beside an NV12 Motion JPEG decoder into an NV12 YOLOv8",
-         [&] { return mjpeg_tap_into(nv12, FormatTag::NV12); }},
+         [&] { return tap_into(nv12, FormatTag::NV12); }},
         {"model: a tap beside an NV16 Motion JPEG decoder into an NV12 YOLOv8",
-         [&] { return mjpeg_tap_into(nv12, FormatTag::NV16); }}}) {
+         [&] { return tap_into(nv12, FormatTag::NV16); }},
+        {"model: a tap beside an H.265 decoder into an NV12 YOLOv8",
+         [&] { return tap_into(nv12, FormatTag::NV12, RtspCodec::H265); }}}) {
     carried(row, graph());
   }
   // A pushed Input beside NV16 cameras stays refused: its frames are copied into an NV12 layout.

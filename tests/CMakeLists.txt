@@ -945,7 +945,7 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     simaneat_add_test(NAME ${_name}
       COMMAND unit_dataflow_camera_forward_test --backend=${_backend} --decoder)
     simaneat_append_ctest_env(${_name})
-    set_tests_properties(${_name} PROPERTIES TIMEOUT 180 RESOURCE_LOCK "accelerator-device")
+    set_tests_properties(${_name} PROPERTIES TIMEOUT 300 RESOURCE_LOCK "accelerator-device")
     set_property(TEST ${_name} APPEND PROPERTY LABELS "strict;unit;dataflow;modalix-only;codec")
   endforeach()
 endif()
@@ -4078,7 +4078,7 @@ install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/video/"
   DESTINATION share/sima-neat/test-assets/tests/assets/video
   COMPONENT extras
-  FILES_MATCHING PATTERN "*.mp4" PATTERN "*.h264" PATTERN "*.mjpeg"
+  FILES_MATCHING PATTERN "*.mp4" PATTERN "*.h264" PATTERN "*.h265" PATTERN "*.mjpeg"
 )
 install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/ssd-contract/"

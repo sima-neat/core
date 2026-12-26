@@ -64,6 +64,32 @@ def without_header_sets(name: str) -> None:
     path.write_bytes(data[:at] + box + data[at + size:])
 
 
+def camera_h265(name: str, first: int, count: int, more: str = "") -> None:
+    """An H.265 camera's stream of 320x240 pictures as unit_dataflow_camera_forward_test makes its
+    H.264 ones: grey, and in the last row of blocks the key picture marks the first one and each
+    picture behind it the next one. A few pixels at the top are of this picture alone, so that no two
+    slices are the same. Without loss, a key picture every 10, no reordering."""
+    data = bytearray()
+    for number in range(first, first + count):
+        behind = number % 10
+        key = number - behind
+        own = bytes(random.Random(number).choices(range(64, 192), k=32))
+        data += own + bytes([128]) * (320 * 224 - len(own))
+        for upper in (True, False):
+            marks = [16 + key + k if upper else 235 - key - k for k in range(behind + 1)]
+            row = b"".join(bytes([luma]) * 16 for luma in marks + [250] * (19 - behind))
+            data += row * 8
+        data += bytes([128]) * (320 * 240 // 2)
+    ffmpeg("-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "320x240", "-r", "30", "-i", "-", "-c:v",
+           "libx265", "-x265-params", "log-level=error:lossless=1:keyint=10:min-keyint=10:"
+           "scenecut=0:bframes=0:ref=1:open-gop=0:info=0:slices=1:wpp=0:pools=1:frame-threads=1"
+           + more, "-f", "hevc", name, data=bytes(data))
+    # x265 states level 8.5 for a stream without loss; this one is of level 3.
+    path = HERE / name
+    level = bytes.fromhex("9000000300000300")
+    path.write_bytes(path.read_bytes().replace(level + b"\xff", level + b"\x5a"))
+
+
 def main() -> None:
     encode("numbers.mp4")
     ffmpeg("-i", "numbers.mp4", "-c", "copy", "-movflags", "frag_keyframe+empty_moov",
@@ -95,6 +121,10 @@ def main() -> None:
     jpegs("numbers.mjpeg", 48, "4:2:0")
     jpegs("numbers_422.mjpeg", 8, "4:2:2")
     encode("h265.mp4", "-c:v", "libx265", "-x265-params", "log-level=error", count=8)
+    camera_h265("camera.h265", 0, 200)
+    # Its pictures 20 to 39 with another SPS and PPS.
+    camera_h265("camera_other_sets.h265", 20, 20,
+                ":sao=0:strong-intra-smoothing=0:signhide=0")
     for name in ("other.mp4", "smaller.mp4", "films.txt"):
         (HERE / name).unlink()
 

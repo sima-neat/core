@@ -1371,8 +1371,8 @@ Qualification qualify(const DataflowGraphView& view) {
     // and a decoded chain may hand its access units to Outputs beside the decoder (a tap, as
     // graphs::Branch behind RtspEncodedInput does), from any node after the depacketizer:
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
-    // (RTPJpegDepacketize the same; a tap beside an H.265 decoder is refused). From the same places
-    // the units go to the video senders that forward them, beside a decoder, Outputs or neither.
+    // (H265Depacketize and RTPJpegDepacketize the same). From the same places the units go to the
+    // video senders that forward them, beside a decoder, Outputs or neither.
     // A file's chain is FileInput -> Queue* -> VideoTrackSelect, an HTTP camera's HttpSource ->
     // Queue* -> MultipartJpegDemux, and each goes on to the decoder only (no tap).
     // A USB CameraInput of format "MJPEG" stands where the depacketizer does: CameraInput -> Queue*
@@ -2408,13 +2408,6 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                   "it hands its access units to Outputs beside a decoder whose frames go into a "
                   "merge of several cameras, and a tap beside the decoder is carried only for a "
                   "camera of its own on this backend"};
-          return;
-        }
-        if (camera->codec == DataflowCameraConfig::Codec::H265) {
-          *why = {nullptr, "node " + camera->source_text,
-                  "it hands the camera's H.265 units to Outputs beside the decoder, and a tap "
-                  "beside the decoder on this backend carries H.264 access units and Motion JPEG "
-                  "pictures only"};
           return;
         }
         // A tap beside the decoder: the source runs with the tap's interval.
