@@ -5941,7 +5941,7 @@ NB_MODULE(_pyneat_core, m) {
             "Match the inputs of a Model of several inputs by capture time: connect a branch to "
             "every input of Model.graph(route), and each run of the Model reads one item of each, "
             "captured at most this many milliseconds apart, the closest ones. Works as "
-            "OutputOptions.match_within_ms. None: no matching.",
+            "OutputOptions.match_within_ms. None: connected inputs go by equal frame_id.",
             "Inputs whose last item is used again: the Model's input name (Graph.inputs() of "
             "Model.graph()) and how old that item may be in milliseconds (None: any age). Assign a "
             "whole dict; the value read back is read-only.");

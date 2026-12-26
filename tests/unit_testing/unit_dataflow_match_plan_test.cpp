@@ -765,6 +765,23 @@ void combine_into_model_rows() {
         *std::ranges::find_if(config.inputs, [](const auto& any) { return !any.models.empty(); });
     require(in.models.size() == 1U && in.match_links == (itself ? 2U : 1U), "its links");
   }
+  // One Input into both inputs of a Model without match_within: its item is the frame.
+  {
+    const Model same(sima_test::image_model_package("same", {{"left", canvas}, {"right", canvas}},
+                                                    {{1, 4, 6, 2}}),
+                     options);
+    const auto one_input = nodes::Input("one");
+    const Graph graph = same.graph();
+    Graph app;
+    for (const std::string& name : graph.inputs()) {
+      const auto named = nodes::Output(name);
+      app.connect(one_input, named).connect(named, graph);
+    }
+    app.connect(graph, nodes::Output("out"));
+    const runtime::DataflowRunConfig config = plan(app);
+    require(behind(config).in_turn() && !behind(config).waits() && config.inputs[0].timed_match,
+            "one Input into both");
+  }
   // A Model of one input: what the refusal says to do is planned (the Node above).
   require_contains(refusal(straight(one, small)),
                    "it takes one tensor, and Output \"pair\" gives 2: put a Node that reads all of "
@@ -929,12 +946,35 @@ void matched_model_rows(const std::string& package) {
   }
   std::map<std::string, std::chrono::milliseconds> every = reuse;
   every[names[0]] = 100ms;
-  refused(
-      behind(model.graph(), n), kShape,
-      "inputs \"" + names[n - 1U] + "\" and \"" + names[n - 2U] + "\" of " + subject +
-          " come from different branches, and nothing says which of their items belong together",
-      "set RouteOptions::match_within to match them by capture time, or push all inputs "
-      "together with Model::build");
+  // Without match_within the items of a frame are those of one frame_id, whatever was connected
+  // first: a result is of the Model's first input.
+  {
+    const runtime::DataflowRunConfig config = plan(behind(model.graph(), n));
+    require(config.matched.size() == 1U && config.matched[0].matches.size() == 1U, "one Session");
+    const runtime::DataflowMatchConfig& match = config.matched[0].matches[0];
+    require(match.model && match.waits() && match.policy == CombinePolicy::ByFrame, "by frame_id");
+    std::string expected = match.name + "(";
+    for (std::size_t i = 0; i < n; ++i) {
+      expected += (i == 0U ? "" : " ") + names[i];
+    }
+    require_text(text(config, match), expected + ")->[objects]");
+  }
+  {
+    const Graph by_frame = model.graph();
+    Graph app;
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto source = nodes::Input(names[i]);
+      app.connect(source, by_frame);
+      if (i == 0U) {
+        app.connect(source, nodes::Output("beside"));
+      }
+    }
+    app.connect(by_frame, objects);
+    refused(app, kShape,
+            "Input \"" + names[0] + "\" feeds something else beside " + subject +
+                ", which would wait for the Model's other inputs",
+            "give it an Input of its own, and push each item into both");
+  }
   refused(behind(graph, n - 1U), kShape,
           "nothing reaches input \"" + names[n - 1U] + "\" of " + subject + "; its inputs are " +
               listed,

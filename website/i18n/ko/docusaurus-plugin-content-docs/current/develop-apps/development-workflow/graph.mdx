@@ -464,6 +464,8 @@ render_inputs_graph = pyneat.graphs.combine(
 - **텐서를 검사하는 시점:** 모든 `Input`이 형상을 선언하면 `Graph::build`에서, 그렇지 않으면 첫 프레임을 완성하는 push에서 검사합니다.
 - **짝이 된 항목의 다른 목적지:** 나란히 놓인 `Output`과 이런 노드 줄로, 개수에 제한 없이 보낼 수 있습니다. 각각이 모든 프레임을 받습니다. 그중 하나의 결과를 아무도 pull하지 않으면 그 큐가 가득 차고, 그러면 나머지도 그것을 기다립니다. 각 줄의 마지막 노드의 결과는 `Output`으로 갑니다.
 
+입력이 여러 개인 `Model`에는 `Combine`이 필요 없습니다. 각 입력에 `Input`을 연결하면 [`frame_id`가 같은 항목이 함께 들어갑니다](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
+
 `match_within`으로 매칭한 항목을 노드에서 사용하려면 `Output`에서 끝내고, pull한 것을 그 노드가 있는 `Graph`에 push하세요.
 
 ### 분기 및 병합 예제 완료

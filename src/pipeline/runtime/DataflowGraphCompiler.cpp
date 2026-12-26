@@ -440,7 +440,8 @@ struct Qualification {
   // matches.
   CameraGraph camera;
   // An Output that sets match_within, or a combine_policy (`policy`: ByFrame or ByPts), or a Model
-  // whose RouteOptions set match_within (`model`), and what is connected to it.
+  // whose inputs come from different branches (`model`): matched by its RouteOptions' match_within,
+  // or without it by frame_id (`policy`: ByFrame). And what is connected to it.
   struct Match {
     // What gives a branch's items: the vertex, and which Input (of `inputs`), Model (of `models`)
     // or camera (of camera.chains) that is.
@@ -567,9 +568,14 @@ Qualification qualify(const DataflowGraphView& view) {
     if (q.mistake) {
       return q;
     }
-    if (model.match.match_within) {
+    if (model.match.match_within || (model.inputs.size() > 1U && !connected.empty())) {
+      // Without match_within the inputs of a frame are those of one frame_id, as on GStreamer.
       model_matches = true;
-      q.matches.push_back({.vertex = model.vertex, .name = model.model, .model = &model});
+      q.matches.push_back(
+          {.vertex = model.vertex,
+           .name = model.model,
+           .policy = model.match.match_within ? CombinePolicy::None : CombinePolicy::ByFrame,
+           .model = &model});
     } else if (!model.image_inputs.empty()) {
       q.mistake = several_images({model.model, true});
       return q;
@@ -1388,12 +1394,13 @@ Qualification qualify(const DataflowGraphView& view) {
         const std::string& name = match.branches[k].name;
         if (camera(source) != camera(other) || (camera(source) && other.index != source.index)) {
           q.mistake = {error_codes::kPipelineShape,
-                       "Output \"" + match.name + "\" combines by " +
+                       match.subject().text() + " combines by " +
                            (match.policy == CombinePolicy::ByFrame ? "frame_id" : "pts_ns") +
                            ", and \"" + name + "\" and \"" +
                            match.branches[k == 0U ? 1U : 0U].name +
                            "\" number their frames separately",
-                       "set OutputOptions::match_within to match them by capture time"};
+                       "set " + std::string(match.model ? "RouteOptions" : "OutputOptions") +
+                           "::match_within to match them by capture time"};
           return;
         }
         if (camera(source) ||
@@ -1410,8 +1417,10 @@ Qualification qualify(const DataflowGraphView& view) {
         if (feeds > 0U) {
           q.mistake = {error_codes::kPipelineShape,
                        (source.from == From::Input ? "Input \"" : "the Input of \"") + name +
-                           "\" feeds something else beside the Combine \"" + match.name +
-                           "\", which would wait for the Combine's other inputs",
+                           "\" feeds something else beside " +
+                           (match.model ? "model \"" : "the Combine \"") + match.name +
+                           "\", which would wait for the " +
+                           (match.model ? "Model's" : "Combine's") + " other inputs",
                        "give it an Input of its own, and push each item into both"};
           return;
         }
@@ -1439,14 +1448,6 @@ Qualification qualify(const DataflowGraphView& view) {
                     " takes on this backend what is pushed into Inputs and the results of the "
                     "Nodes and Models behind them: end in Output \"" +
                     match.name + "\", and push what you pull from it into a Graph with that Node");
-        return;
-      }
-      if (std::ranges::count(match.sources, match.sources.front().vertex, &Source::vertex) ==
-          std::ssize(match.sources)) {
-        decline(match.subject().text(), "its branches are all node " + match.branches.front().from +
-                                            ", and " + node +
-                                            " takes on this backend one of each: give each branch "
-                                            "an Input of its own");
         return;
       }
     }
@@ -2812,6 +2813,9 @@ bool plan_matched_model(const DataflowGraphView& view, const Qualification& q,
       }
     }
   }
+  if (match.in_turn()) { // a result has the identity of the Model's first input
+    std::ranges::sort(match.branches, {}, &DataflowMatchConfig::Branch::item);
+  }
   const auto once = std::find_if(match.branches.begin(), match.branches.end(),
                                  [](const auto& branch) { return !branch.reuse; });
   std::rotate(match.branches.begin(), once, std::next(once));
@@ -3083,6 +3087,7 @@ void fit_matched_input(DataflowRunConfig& config, std::size_t i) {
         if (branch.from != DataflowMatchConfig::From::Input || branch.source != i) {
           continue;
         }
+        input.timed_match |= match.in_turn() && !match.waits();
         if (match.node) {
           fit_node_input(input, match);
         } else if (match.model) {

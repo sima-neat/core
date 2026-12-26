@@ -346,6 +346,11 @@ void DataflowInputPort::load_route() {
             ? run_.config.feed_depth(run_.config.outputs[config_.outputs.front()], queue)
             : static_cast<std::uint32_t>(run_.config.run.queue_depth) + queue};
   }
+  if (routes_ == 0U && config_.timed_match) { // by its first link into a match
+    routes_ = 1;
+    first_route_link_ = static_cast<std::uint32_t>(config_.outputs.size());
+    feed_depths_ = {static_cast<std::uint32_t>(run_.config.run.queue_depth)};
+  }
   if (routes_ != 0U) {
     publish_times_ = std::make_unique<DataflowPublishTimes[]>(routes_);
   }

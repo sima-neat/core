@@ -322,7 +322,8 @@ scores = run.pull_result("scores", 1000)
 - **結果の時刻は、最も古い項目の時刻です。**`frame_id`、`stream_name`、[属性](/develop-apps/advanced-concepts/frame_attributes#pushed-frames)は、最初に接続したブランチのものです。
 - **保存した 1 つのビューと対応付けるには、その項目を再利用します**：`route.reuse_last = {{"encoding1", any_age}, {"descriptors1", any_age}}`。ここで `any_age = std::chrono::milliseconds::max()` です。Python では `route.reuse_last = {"encoding1": None, "descriptors1": None}` とします。これらの項目は、最初のフレームより遅くない時刻を付けて先に push してください。その前にほかの入力へ push したものからは結果が得られません。タイムアウトした pull は、まだ項目を渡していない入力の名前を示します。この場合、結果の `frame_id`、`stream_name`、属性は、`reuse_last` に含まれない最初のブランチのものです。
 - **`TensorMemory::DSP` のテンソルを push してください。**モデルはコピーせずに読み取ります。CPU メモリのテンソルは push で拒否されます。
-- 時刻を使わずにすべての入力をまとめて push するには、`match_within` を設定せずに `Model::build` を使用します。
+- **`match_within` を設定しない場合、入力は `frame_id` で組になります**：`Model::graph()` のすべての入力に `Input` を接続し、1 つのフレームの項目を同じ `frame_id` で、任意の順序で push してください。相手のない項目は待機しますが、ほかの項目を止めません。相手が来なければ結果は得られません。Dataflow バックエンドでは、`frame_id` のない push は拒否され、結果の `frame_id`、`stream_name`、属性はモデルの最初の入力のものになります。このような `Input` は、ほかへは渡せません。
+- 時刻も番号も使わずにすべての入力をまとめて push するには、`match_within` を設定せずに `Model::build` を使用します。
 
 ### モデルに画像を前処理させる {#model-images}
 

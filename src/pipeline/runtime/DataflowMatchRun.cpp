@@ -569,11 +569,13 @@ void DataflowMatchRun::bind(df::Session& running) {
                            .times = v == 0U ? nullptr : fed.port->publish_times(v - 1U)});
       }
     }
-    for (Fetched& output : outputs) { // of Nodes behind a Combine of this Input alone
-      if (output.match != kNoMatch && !output.times) {
-        const DataflowMatchConfig& match = *matches[output.match].config;
-        output.times =
-            match.node && match.branches.front().source == i ? fed.port->publish_times() : nullptr;
+    for (Fetched& output : outputs) { // of what is behind a Combine of this Input alone
+      if (output.match == kNoMatch || output.times || !matches[output.match].model) {
+        continue;
+      }
+      const DataflowMatchConfig& match = *matches[output.match].config;
+      if (match.in_turn() && match.branches.front().source == i) {
+        output.times = fed.port->publish_times();
       }
     }
   }
@@ -768,7 +770,9 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
                     : config.inputs[i].names.empty() ? "input " + std::to_string(i)
                                                      : config.inputs[i].names.front());
   }
-  if (std::ranges::any_of(matched.matches, &DataflowMatchConfig::node)) {
+  const bool any_behind = std::ranges::any_of(
+      matched.matches, [](const DataflowMatchConfig& any) { return any.node || any.model; });
+  if (any_behind) {
     run->times = std::make_unique<DataflowPublishTimes>();
   }
   const auto first_frame_plans = [](const DataflowMatchConfig& any) {
@@ -776,8 +780,7 @@ void make_dataflow_combine(DataflowMatchRun* run, const DataflowRunConfig& confi
   };
   // A Model is loaded at the build.
   const bool at_build =
-      match.of_models() || (std::ranges::any_of(matched.matches, &DataflowMatchConfig::node) &&
-                            std::ranges::none_of(matched.matches, first_frame_plans));
+      match.of_models() || (any_behind && std::ranges::none_of(matched.matches, first_frame_plans));
   const auto make = [&config, &matched, ports, run, inputs, at_build,
                      first_frame_plans](const char* where, DataflowCombine::Items frame) {
     using Site = pipeline_internal::DataflowErrorSite;

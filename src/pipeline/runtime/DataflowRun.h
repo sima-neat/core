@@ -274,6 +274,8 @@ struct DataflowInputConfig {
   bool matched_images = false;
   /// A Node behind a match reads its items: one tensor each.
   bool matched_by_node = false;
+  /// A Combine of its own items alone: the push keeps when each was published for what is behind.
+  bool timed_match = false;
   /// What takes its items (MatchSubject::text, "node X"), where that decodes boxes and takes no
   /// image geometry from them.
   std::string fixed_decode;

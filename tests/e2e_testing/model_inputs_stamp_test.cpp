@@ -10,7 +10,8 @@
 //                        running time there.
 // Then the same Model with RouteOptions::match_within: an Input per input, each pushed alone, and
 // every result is, byte for byte, the one Model::build gives for the tensors that belong together.
-// GStreamer refuses that build.
+// GStreamer refuses that build. And without match_within, on both backends: the items of one
+// frame_id are a frame, in whatever order they are pushed.
 // A missing package fails the test; nothing here skips.
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -276,6 +277,57 @@ void matched_inputs(Model& model) {
   both.close();
 }
 
+// An Input per input and no match_within: the items of one frame_id run together.
+void inputs_of_one_frame_id(Model& model) {
+  constexpr std::size_t kFrames = 4;
+  const std::vector<TensorSpec> specs = model.input_specs();
+  std::vector<TensorList> frames;
+  std::vector<Bytes> expected;
+  Model::Runner runner = model.build(frame_of(specs));
+  for (std::uint32_t f = 0; f < kFrames; ++f) {
+    frames.push_back(frame_of(specs, 7U + f));
+    require(runner.push(frames.back()), "a frame of all inputs");
+    const Result<TensorList> out = internal::ModelAccess::run(runner).pull(kTimeout);
+    require(out.ok(), "a frame of all inputs: its result");
+    expected.push_back(bytes_of(*out));
+  }
+  runner.close();
+  const Graph graph = model.graph();
+  const std::vector<std::string> names = graph.inputs();
+  Run run = matched(graph, /*reversed=*/true).build(RunOptions{});
+  const auto push = [&](std::size_t input, std::size_t f) {
+    const auto id = static_cast<std::int64_t>(50U + f);
+    require(
+        run.push(names[input], TensorList{at(frames[f][input], input ? 0 : 7, id, names[input])}),
+        "a push into " + names[input] + ": " + run.last_error());
+  };
+  const auto check_frame = [&](std::size_t f) {
+    const std::string what = "by frame_id, frame " + std::to_string(f);
+    const Result<TensorList> out = run.pull("results", kTimeout);
+    require(out.ok(), what + ": " + (out.ok() ? "" : out.error().message));
+    require(bytes_of(*out) == expected[f], what + ": not the bytes that Model::build gives");
+    const Stamp& stamp = out->front().stamp();
+    std::cout << "[" << sima_test::backend_name() << "] " << what << ": "
+              << sima_test::stamp_text(stamp) << "\n";
+    require(stamp.frame_id == static_cast<std::int64_t>(50U + f), what + ": its frame_id");
+    if (sima_test::on_dataflow()) { // the first input's, and the oldest capture time
+      sima_test::require_stamp(stamp, at(frames[f][0], 0, stamp.frame_id, names[0]).stamp(), what);
+    }
+  };
+  push(0, 0); // its partner never comes
+  for (const std::size_t f : {1U, 2U, 3U}) {
+    push(0, f);
+  }
+  for (const std::size_t f : {3U, 1U, 2U}) { // in the order in which the frames become whole
+    push(1, f);
+    check_frame(f);
+  }
+  run.close_input();
+  const Result<TensorList> none = run.pull("results", kTimeout);
+  require(!none.ok(), "a result of half a frame");
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("model_inputs_stamp_test", [] {
@@ -301,6 +353,7 @@ RUN_BACKEND_TEST("model_inputs_stamp_test", [] {
     }
   }
   runner.close();
+  inputs_of_one_frame_id(model);
   if (sima_test::on_dataflow()) {
     matched_inputs(model);
   } else {

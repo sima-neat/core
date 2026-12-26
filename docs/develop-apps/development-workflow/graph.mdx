@@ -473,6 +473,8 @@ What a `Combine` of two or more `Input`s gives can go on into a processing node 
 - **When the tensors are checked:** by `Graph::build` when every `Input` declares its shape, otherwise by the push that completes the first frame.
 - **What else the matches feed:** any number of `Output`s and of such lines of nodes, beside each other. Each of them gets every frame. When nobody pulls the results of one, its queue fills, and then the others wait for it. The results of the last node of a line go to `Output`s.
 
+A `Model` of several inputs needs no `Combine`: connect an `Input` to each of them, and [the items of one `frame_id` go in together](/develop-apps/development-workflow/match-by-capture-time#model-inputs).
+
 To use the matches of `match_within` in a node, end them in an `Output`, and push what you pull into a `Graph` with that node.
 
 ### Complete branching and merging example

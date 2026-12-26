@@ -438,6 +438,8 @@ render_inputs_graph = pyneat.graphs.combine(
 - **テンソルが検査される時点：** すべての `Input` が形状を宣言している場合は `Graph::build`、それ以外の場合は最初のフレームをそろえる push です。
 - **組になった項目のほかの行き先：** 並べて置いた任意の数の `Output` と、このようなノードの列です。それぞれがすべてのフレームを受け取ります。そのうち 1 つの結果を誰も pull しないと、そのキューがいっぱいになり、ほかのものもそれを待ちます。各列の最後のノードの結果は `Output` に渡されます。
 
+複数の入力を持つ `Model` に `Combine` は不要です。それぞれの入力に `Input` を接続すると、[同じ `frame_id` の項目が一緒に渡されます](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
+
 `match_within` で対応付けた項目をノードで使うには、`Output` で終わらせ、pull したものを、そのノードを持つ `Graph` に push してください。
 
 ### ブランチ作成とマージの完全な例

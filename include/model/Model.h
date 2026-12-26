@@ -542,7 +542,8 @@ public:
     /// Match the inputs of a Model of several inputs by capture time: connect a branch to every
     /// input of `Model::graph()`, and each run of the Model reads one item of each, captured at
     /// most this far apart (`Stamp::source_time`), the closest ones. Works as
-    /// `OutputOptions::match_within`. Unset: no matching. Runs on the Dataflow backend.
+    /// `OutputOptions::match_within`. Unset: connected inputs go by equal `frame_id`. Runs on the
+    /// Dataflow backend.
     std::optional<std::chrono::milliseconds> match_within{};
     /// Inputs whose last item is used again, and how old it may be, as `OutputOptions::reuse_last`:
     /// the key is the Model's input name (`Graph::inputs()` of `Model::graph()`).

@@ -153,14 +153,6 @@ std::optional<MatchMistake> model_inputs_mistake(const MatchSubject& model,
                    "connect a branch to every input");
     }
   }
-  if (!options.match_within) {
-    return shape("inputs " + quoted(connected[0]) + " and " + quoted(connected[1]) + " of " +
-                     model.text() +
-                     " come from different branches, and nothing says which of "
-                     "their items belong together",
-                 "set RouteOptions::match_within to match them by capture time, or push all inputs "
-                 "together with Model::build");
-  }
   return std::nullopt;
 }
 

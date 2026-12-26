@@ -456,6 +456,8 @@ render_inputs_graph = pyneat.graphs.combine(
 - **何時檢查張量：** 若每個 `Input` 都宣告其形狀，由 `Graph::build` 檢查；否則由湊齊第一個影格的 push 檢查。
 - **配對後的項目還能傳往何處：** 可同時傳往任意數量並列的 `Output` 與這類節點列。每一個都會收到每個影格。若沒有人 pull 其中一個的結果，它的佇列會填滿，其他的便會等待它。每列最後一個節點的結果會傳入 `Output`。
 
+具有多個輸入的 `Model` 不需要 `Combine`：將一個 `Input` 連接到每個輸入，[`frame_id` 相同的項目便會一起傳入](/develop-apps/development-workflow/match-by-capture-time#model-inputs)。
+
 若要在節點中使用 `match_within` 匹配的項目，請讓匹配在 `Output` 結束，再將 pull 取得的內容 push 到含有該節點的 `Graph`。
 
 ### 完整的分支與合併範例
