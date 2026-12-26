@@ -1027,8 +1027,10 @@ void refusals_name_a_way_out() {
     const std::size_t stage =
         g.append_runtime_vertex_for_internal_graph_(graph::nodes::Map([](Sample&) {}, "stage"));
     (void)stage;
-    require_refused(g, error_codes::kPipelineShape,
-                    "a GenAI model runs outside a graph on this backend: call run or stream");
+    require_refused(
+        g, error_codes::kPipelineShape,
+        "step Map with other nodes in its Graph is not carried by the Dataflow backend: "
+        "build the GenAI fragment as a Graph of its own");
   }
   {
     Graph from("from");

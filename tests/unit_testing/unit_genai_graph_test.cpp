@@ -6,9 +6,15 @@
 #include "genai/GenAIInternal.h"
 #include "genai/GraphFragments.h"
 #include "genai/VisionLanguageModel.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
+#include "pipeline/RunExport.h"
 #include "support/backend_selection.h"
+#include "support/gstreamer_footprint.h"
 #include "support/pull_sample.h"
 #include "test_utils.h"
 
@@ -448,6 +454,256 @@ void unread_notices() {
   }
 }
 
+// ---- what both backends give alike --------------------------------------------------------------
+
+std::string fields(const neat::Sample& sample) {
+  std::string out = sample.port_name + "/" + sample.stream_label + " frame " +
+                    std::to_string(sample.frame_id) + " stream '" + sample.stream_id + "' pts " +
+                    std::to_string(sample.pts_ns) + " for " + std::to_string(sample.duration_ns) +
+                    " attributes " + std::to_string(sample.attributes.size());
+  if (sample.kind == neat::SampleKind::Bundle) {
+    for (const neat::Sample& field : sample.fields) {
+      out += "\n  " + fields(field);
+    }
+    return out;
+  }
+  return out + ": " +
+         (sample.kind == neat::SampleKind::TensorSet ? sample.tensors.at(0) : sample.tensor.value())
+             .to_text();
+}
+
+// What `call` throws; "" when it throws nothing.
+std::string thrown(const std::function<void()>& call) {
+  try {
+    call();
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return {};
+}
+
+neat::Graph fragment(const std::string& name = "vision_language") {
+  g_script = std::make_shared<Script>();
+  return genai::graphs::VisionLanguage(std::make_shared<genai::VisionLanguageModel>("model"), {},
+                                       name);
+}
+
+void stamps(sima_test::Reference& reference) {
+  Program program;
+  neat::Sample image = neat::make_tensor_sample("image", Program::image(3));
+  image.frame_id = 41;
+  image.stream_id = "camera";
+  require(program.run->push("image", image), "push(image)");
+  for (const std::string name : {"stamped", "plain"}) {
+    neat::Sample prompt = program.prompt(name);
+    if (name == "stamped") {
+      prompt.frame_id = 42;
+      prompt.stream_id = "chat";
+      prompt.pts_ns = 7'000;
+      prompt.duration_ns = 11;
+      prompt.attributes["k"] = "v";
+    }
+    require(program.run->push("prompt", prompt), "push(prompt)");
+    for (int k = 0; k < 5; ++k) {
+      reference.equal(name + ", token " + std::to_string(k),
+                      fields(sima_test::pull_sample(*program.run, "tokens", kPullMs).value()));
+    }
+    reference.equal(name + ", done",
+                    fields(sima_test::pull_sample(*program.run, "done", kPullMs).value()));
+  }
+  reference.equal("encoded",
+                  fields(sima_test::pull_sample(*program.run, "encoded", kPullMs).value()));
+}
+
+// The step waits while `tokens` is full; nothing of the answer is lost and `done` follows it.
+void unread_tokens(sima_test::Reference& reference) {
+  Program program;
+  program.show(1);
+  program.ask("long");
+  neat::Sample out;
+  reference.equal("done behind unread tokens", program.run->pull("done", 300, out, nullptr));
+  std::string text;
+  for (int k = 0; k < 40; ++k) {
+    text += program.pull("tokens");
+  }
+  reference.equal("the tokens after them", text);
+  require(program.pull("done") == text, "done has the same text");
+  reference.equal("the Run goes on", program.run->running());
+}
+
+void mistakes(sima_test::Reference& reference) {
+  Program program;
+  program.ask("no image yet", 5);
+  reference.equal("a prompt without an image",
+                  fields(sima_test::pull_sample(*program.run, "error", kPullMs).value()));
+  program.show(1);
+  program.ask("fail", 6);
+  reference.equal("the model's error",
+                  fields(sima_test::pull_sample(*program.run, "error", kPullMs).value()));
+  program.ask("next");
+  require(program.answer() == about(1, "next"), "the prompt after a mistake");
+  reference.equal("last_error", program.run->last_error());
+
+  neat::Run& run = *program.run;
+  const neat::TensorList text{neat::Tensor::from_text("x")};
+  reference.equal("no such Input", thrown([&] { (void)run.push("question", text); }));
+  neat::Sample out;
+  neat::PullError error;
+  reference.equal("no such Output", run.pull("answer", 0, out, &error));
+  reference.equal("no such Output, its text", error.message);
+  reference.equal("a push without a name", thrown([&] { (void)run.push(text); }));
+  reference.equal("a pull without a name", run.pull(0, out, &error));
+  reference.equal("a pull without a name, its text", error.message);
+  reference.equal("an empty tensor",
+                  thrown([&] { (void)run.push("prompt", neat::TensorList{neat::Tensor{}}); }));
+  neat::Graph seeded;
+  seeded.add(fragment());
+  reference.equal("a build with a first item", thrown([&] { (void)seeded.build(text); }));
+  reference.equal("Graph::run", thrown([&] { (void)seeded.run(text); }));
+  reference.equal("two in one Graph", thrown([&] {
+                    neat::Graph two;
+                    const neat::Graph first = fragment("first");
+                    const neat::Graph second = fragment("second");
+                    two.add(first);
+                    two.add(second);
+                    (void)two.build();
+                  }));
+}
+
+void the_end(sima_test::Reference& reference) {
+  Program program;
+  program.show(1);
+  program.ask("one");
+  program.ask("two");
+  program.run->close_input();
+  reference.equal("a push after close_input", program.run->push("prompt", program.prompt("three")));
+  reference.equal("its error", program.run->last_error());
+  require(program.answer() == about(1, "one") && program.answer() == about(1, "two"),
+          "the prompts before the end");
+  (void)program.pull("encoded");
+  for (const char* output : {"tokens", "done", "encoded", "error"}) {
+    neat::Sample out;
+    neat::PullError error;
+    reference.equal(std::string(output) + " after the end",
+                    program.run->pull(output, kPullMs, out, &error));
+    reference.equal(std::string(output) + ", its text", error.message);
+  }
+}
+
+void callbacks() {
+  Program program;
+  std::mutex mutex;
+  std::string tokens;
+  int answers = 0;
+  std::condition_variable changed;
+  program.run->on_output("tokens", [&](neat::TensorList item) {
+    std::lock_guard lock(mutex);
+    tokens += item.at(0).to_text();
+  });
+  program.run->on_output("done", [&](const neat::TensorList&) {
+    std::lock_guard lock(mutex);
+    ++answers;
+    changed.notify_all();
+  });
+  program.show(1);
+  program.ask("one");
+  program.ask("two");
+  const std::string expected = about(1, "one") + about(1, "two");
+  std::unique_lock lock(mutex);
+  while (answers < 2 || tokens != expected) { // two callbacks, each with a thread of its own
+    require(expected.starts_with(tokens), "the callback's tokens: " + tokens);
+    require(changed.wait_for(lock, std::chrono::milliseconds(20)) == std::cv_status::no_timeout ||
+                program.run->running(),
+            "the Run ended: " + program.run->last_error());
+  }
+  lock.unlock();
+  program.run->stop();
+}
+
+// describe, validate, save and load, measurement and the JSON report.
+void reports(sima_test::Reference& reference, const std::string& scratch) {
+  neat::Graph app;
+  app.add(fragment());
+  reference.equal("describe", app.describe());
+  reference.equal("describe_backend", app.describe_backend());
+  const neat::GraphReport report = app.validate();
+  reference.equal("validate", report.error_code);
+  reference.note("validate says", report.repro_note);
+  const std::string path = scratch + ".graph.json";
+  const std::string saved = thrown([&] { app.save(path); });
+  reference.equal("save", saved);
+  if (saved.empty()) {
+    reference.equal("load", thrown([&] { (void)neat::Graph::load(path).build(); }));
+  }
+  std::filesystem::remove(path);
+
+  Program program;
+  neat::MeasureScope scope = program.run->start_measurement();
+  program.show(1);
+  program.ask("one");
+  (void)program.pull("encoded");
+  (void)program.answer();
+  const neat::MeasureReport measured = scope.stop();
+  reference.equal("inputs measured", measured.counters.inputs_pushed);
+  reference.equal("outputs measured", measured.counters.outputs_pulled);
+  reference.note("the measurement's warnings", measured.warnings);
+  std::string error;
+  const std::string json = neat::run_to_json(*program.run, {}, &error);
+  reference.equal("run_to_json", error);
+  require_contains(json, "GenAIVisionLanguage", "run_to_json names the step");
+}
+
+// ---- Dataflow -----------------------------------------------------------------------------------
+
+// A step beside other nodes is refused, and what the refusal says to do works.
+void beside_other_nodes() {
+  neat::InputOptions frame;
+  frame.payload_type = neat::PayloadType::Image;
+  frame.format = "NV12";
+  frame.width = 64;
+  frame.height = 48;
+  const auto to_rgb = [] {
+    return neat::nodes::ColorConvert({.output_format = neat::ImageFormat::RGB});
+  };
+  neat::Graph camera;
+  camera.add(neat::nodes::Input("frame", frame));
+  camera.add(to_rgb());
+  camera.add(neat::nodes::Output("image"));
+  neat::Graph both;
+  both.connect(camera, fragment());
+  require_neat_error([&] { (void)both.build(); }, neat::error_codes::kPipelineShape,
+                     "push it into the Input \"image\" of the GenAI Run");
+  require_contains(both.validate().repro_note, "as a Graph of its own", "validate says the same");
+
+  neat::Graph images;
+  images.add(neat::nodes::Input("frame", frame));
+  images.add(to_rgb());
+  images.add(neat::nodes::Output("rgb"));
+  neat::Run front = images.build();
+  Program program;
+  const std::vector<std::uint8_t> grey(64 * 48 * 3 / 2, 128);
+  for (int k = 0; k < 20; ++k) {
+    neat::Tensor nv12 = neat::Tensor::from_vector(grey, {static_cast<std::int64_t>(grey.size())},
+                                                  neat::TensorMemory::DSP);
+    nv12.layout = neat::TensorLayout::HW;
+    nv12.shape = {48, 64};
+    nv12.strides_bytes = {64, 1};
+    neat::ImageSpec spec;
+    spec.format = neat::ImageSpec::PixelFormat::NV12;
+    nv12.semantic.image = spec;
+    nv12.planes = {{neat::PlaneRole::Y, {48, 64}, {64, 1}, 0},
+                   {neat::PlaneRole::UV, {24, 64}, {64, 1}, 64 * 48}};
+    require(front.push("frame", neat::TensorList{nv12}), "push(frame): " + front.last_error());
+    neat::Sample rgb;
+    neat::PullError error;
+    require(front.pull("rgb", kPullMs, rgb, &error) == neat::PullStatus::Ok,
+            "pull(rgb): " + error.message);
+    require(program.run->push("image", rgb), "push(image): " + program.run->last_error());
+    program.ask("frame " + std::to_string(k));
+    require_contains(program.answer(), "frame " + std::to_string(k), "the answer");
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -466,5 +722,23 @@ int main(int argc, char** argv) {
     row("stop", stop_ends_the_answer);
     row("one text", one_text);
     row("notices", unread_notices);
+    sima_test::Reference reference =
+        only.empty() ? sima_test::Reference::from_args(argc, argv) : sima_test::Reference{};
+    row("stamps", [&] { stamps(reference); });
+    row("tokens", [&] { unread_tokens(reference); });
+    row("mistakes", [&] { mistakes(reference); });
+    row("end", [&] { the_end(reference); });
+    row("callbacks", callbacks);
+    row("reports", [&] {
+      reports(reference, sima_test::arg_value(argc, argv, "reference", "unit_genai_graph_test"));
+    });
+    if (sima_test::on_dataflow()) {
+      row("beside", beside_other_nodes);
+      require(sima_test::gstreamer_footprint().empty(),
+              "GStreamer in a Dataflow process: " + sima_test::gstreamer_footprint().text());
+    }
+    if (only.empty()) {
+      reference.finish();
+    }
   });
 }

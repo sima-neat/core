@@ -409,6 +409,27 @@ bool needs_seed(const DataflowRunConfig& config,
   return !binding && !config.graph_run;
 }
 
+// The plan of a Graph that is one GenAI step between public Inputs and Outputs; none for any other
+// graph. It has no pipeline on either backend: Core's graph runtime runs it, the step's thread and
+// the queues around it, and Dataflow has no Session to build for it. Throws what is wrong with it.
+std::optional<ExecutionGraphPlan> genai_step_plan(const Graph& graph, const RunOptions& opt,
+                                                  const DataflowSeed& seed, const char* where) {
+  if (!DataflowGraphAccess::genai(graph)) {
+    return std::nullopt;
+  }
+  const SessionBuildWithoutGstreamer without_gstreamer;
+  ExecutionGraphPlan plan = compile_public_graph(graph, opt, std::nullopt);
+  if (!is_lone_genai_step(plan)) {
+    return std::nullopt;
+  }
+  if (!seed.tensors.empty() || !seed.unsupported.empty()) {
+    throw_no_default_input(where);
+  }
+  return plan;
+}
+
+constexpr const char* kGenAIStep = "one GenAI step, run by a thread of its own";
+
 std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, RunMode mode,
                                     const DataflowSeed& seed, const char* where,
                                     const SeedForms& forms = {}) {
@@ -418,6 +439,19 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
       DataflowGraphAccess::model_origin(graph);
   BuildProgress progress(graph, !seed.tensors.empty() || !seed.unsupported.empty(),
                          origin && origin->record_plan && forms.gstreamer_build);
+  if (std::optional<ExecutionGraphPlan> plan = genai_step_plan(graph, opt, seed, where)) {
+    progress.planned();
+    const SessionBuildWithoutGstreamer without_gstreamer;
+    RunCoreStartOptions start;
+    start.run_options = opt;
+    start.mode = mode;
+    start.graph_options =
+        graph_runtime_options_from_run_options(opt, DataflowGraphAccess::verbose(graph), mode);
+    auto core = RunCore::start(std::move(*plan), std::move(start));
+    trace_choice(where, "dataflow", kGenAIStep);
+    progress.done();
+    return core;
+  }
   const std::string call = origin ? origin->call : std::string(where ? where : "Graph::build");
   CheckedPlan checked = checked_plan(graph, opt, seed, where, call);
   if (mode == RunMode::Sync && checked.config.run.output_memory == OutputMemory::Auto &&
@@ -558,6 +592,12 @@ std::string sound_note(const DataflowRunConfig& config, const CheckedPlan& check
 // is built. Throws what that build throws.
 GraphReport validate_impl(const Graph& graph, DataflowSeed seed, const char* where) {
   seed.trial = true;
+  if (genai_step_plan(graph, RunOptions{}, seed, where)) {
+    GraphReport report;
+    report.pipeline_string = std::string("Dataflow: ") + kGenAIStep;
+    report.repro_note = std::string(where) + ": the Dataflow backend finds no error in this graph.";
+    return report;
+  }
   const CheckedPlan checked = checked_plan(graph, RunOptions{}, seed, where, where);
   const DataflowRunConfig& config = checked.config;
   for (std::size_t i = 0; i < config.inputs.size(); ++i) { // a seed's: see checked_plan

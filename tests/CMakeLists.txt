@@ -1117,14 +1117,22 @@ endif()
 # classes that the fragments call: their sources are therefore compiled into the test.
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND AND
     NOT unit_genai_graph_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set(_genai_args --backend=gstreamer)
+  if (SIMANEAT_DATAFLOW_LINKED)
+    simaneat_backend_pair_args(unit_genai_graph_test _genai_args)
+  endif()
   add_pipeline_test(unit_genai_graph_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_genai_graph_test.cpp
       ${PROJECT_SOURCE_DIR}/src/genai/GraphFragments.cpp
       ${PROJECT_SOURCE_DIR}/src/genai/nodes/SpeechTranscriberNode.cpp
       ${PROJECT_SOURCE_DIR}/src/genai/nodes/VisionLanguageNode.cpp
-    ARGS --backend=gstreamer)
+    ARGS ${_genai_args})
   set_tests_properties(unit_genai_graph_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_genai_graph_test APPEND PROPERTY LABELS "unit")
+  if (SIMANEAT_DATAFLOW_LINKED)
+    set_property(TEST unit_genai_graph_test APPEND PROPERTY LABELS "dataflow")
+    simaneat_add_backend_pair(unit_genai_graph_test)
+  endif()
 endif()
 
 # CombinePolicy::ByFrame and ByPts of pushed Inputs: the same bundles on both backends, what the

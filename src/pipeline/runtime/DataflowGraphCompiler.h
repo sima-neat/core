@@ -50,6 +50,9 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
   static const VerboseOptions& verbose(const Graph& graph);
   static bool connected(const Graph& graph);
 
+  // Whether the Graph has a GenAI step.
+  static bool genai(const Graph& graph);
+
   // Whether the Graph is a camera graph (a node of it is an RTSPInput): what Graph::run takes to
   // the build on Dataflow.
   static bool camera(const Graph& graph);
@@ -102,6 +105,10 @@ struct DataflowSeed {
 InputOptions dataflow_seed_input_options(const Graph& graph);
 
 #if defined(SIMANEAT_WITH_DATAFLOW)
+
+// The error of a seed for a graph of several Inputs or none: GStreamer's own rule and text
+// (connected_default_input_segment_or_throw).
+[[noreturn]] void throw_no_default_input(const char* where);
 
 // The Run configuration of `graph` under `opt` when the graph qualifies (public Inputs feeding
 // public Outputs, themselves or through Models, each Output fed by one of them) and Dataflow

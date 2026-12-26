@@ -291,6 +291,10 @@ bool DataflowGraphAccess::connected(const Graph& graph) {
   return graph.composition_ && !graph.composition_->is_linear();
 }
 
+bool DataflowGraphAccess::genai(const Graph& graph) {
+  return graph.composition_ && graph.composition_->has_runtime_vertices();
+}
+
 bool DataflowGraphAccess::camera(const Graph& graph) {
   if (!graph.composition_) {
     return false;
@@ -598,10 +602,13 @@ Qualification qualify(const DataflowGraphView& view) {
     return q;
   }
   if (!view.runtime_stages.empty()) {
-    // The library's runtime stages are its GenAI ones.
-    decline("runtime stage " + view.runtime_stages.front(),
-            "a GenAI model runs outside a graph on this backend: call run or stream of the "
-            "VisionLanguageModel or ASRModel itself");
+    // The library's runtime stages are its GenAI ones. One alone is built before this is asked
+    // (genai_step_plan in DataflowBackendSelect.cpp).
+    decline("step " + view.runtime_stages.front() + " with other nodes in its Graph",
+            "build the GenAI fragment as a Graph of its own and the other nodes as a second Graph "
+            "with an Output, both in this program. For images, end the second Graph in "
+            "nodes::ColorConvert({.output_format = ImageFormat::RGB}) and nodes::Output(\"rgb\"), "
+            "pull each image from \"rgb\" and push it into the Input \"image\" of the GenAI Run");
     return q;
   }
   const std::size_t n = view.vertices.size();
@@ -3580,6 +3587,12 @@ bool plan_dataflow_input_route(DataflowInputConfig& input, std::vector<std::shar
   return input.model != nullptr;
 }
 
+void throw_no_default_input(const char* where) {
+  throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
+                           ": graph has no unambiguous default input; build without a seed or "
+                           "make the connected graph topology unambiguous");
+}
+
 InputOptions dataflow_seed_input_options(const Graph& graph) {
   const DataflowGraphView view = DataflowGraphAccess::view(graph);
   const Qualification q = qualify(view);
@@ -3624,10 +3637,7 @@ std::optional<DataflowRunConfig> plan_dataflow_run(const Graph& graph, const Run
     return std::nullopt;
   }
   if (!seed.tensors.empty() && q.inputs.size() != 1U) {
-    // GStreamer's own rule and text (connected_default_input_segment_or_throw).
-    throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
-                             ": graph has no unambiguous default input; build without a seed or "
-                             "make the connected graph topology unambiguous");
+    throw_no_default_input(where);
   }
   DataflowNotCarried declined;
   DataflowRunConfig config = derive_config(graph, view, q, opt, seed.tensors, &declined);
