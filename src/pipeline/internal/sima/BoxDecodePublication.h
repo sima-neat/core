@@ -19,7 +19,10 @@ enum class BoxDecodeWireFormat {
   LegacyFeaturePointsV0,
   // SegmentationMasksHeaderV1 prefix (header, records, padding). The fifth
   // input spec describes masks the producer writes in place after the prefix.
-  MasksV1
+  MasksV1,
+  // SegmentationPoseHeaderV1 prefix (header, records, poses, padding). As with
+  // MasksV1, the fifth input spec describes masks written in place after it.
+  MasksPoseV1
 };
 struct BoxDecodePublication {
   ::simaai::scheduler::client::KernelExecutable executable;
