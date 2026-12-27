@@ -656,16 +656,21 @@ RUN_TEST(
                       v1_masks[144 * 192 - 1] == 1 && v1_masks[144 * 192] == 2 &&
                       v1_masks.back() == 2,
                   "MSP1 mask base or stride is wrong");
-          const auto capped = decode_segmentation_pose(TensorList{v1}, 0, 0, 1, strict).front();
-          require(capped.boxes.shape[0] == 1 && capped.masks.shape[0] == 1 &&
-                      capped.keypoints.shape[0] == 1,
-                  "top_k must cap every MSP1 region");
           require(tensor_float_values(decode_bbox(TensorList{v1}, 0, 0, 0, strict).front()) ==
                       tensor_float_values(headerless.boxes),
                   "decode_bbox must read MSP1 records");
-          require(decode_bbox(TensorList{v1}, 0, 0, 1, strict).front().shape[0] == 1,
-                  "decode_bbox top_k must cap MSP1 records");
         }
+        const auto capped = decode_segmentation_pose(TensorList{v1}, 0, 0, 1, false).front();
+        require(capped.boxes.shape[0] == 1 && capped.masks.shape[0] == 1 &&
+                    capped.keypoints.shape[0] == 1 &&
+                    throws_with(
+                        [&]() { (void)decode_segmentation_pose(TensorList{v1}, 0, 0, 1, true); },
+                        "exceeds"),
+                "MSP1 top_k must cap non-strict and reject strict decoding");
+        require(
+            decode_bbox(TensorList{v1}, 0, 0, 1, false).front().shape[0] == 1 &&
+                throws_with([&]() { (void)decode_bbox(TensorList{v1}, 0, 0, 1, true); }, "exceeds"),
+            "decode_bbox top_k must cap non-strict and reject strict MSP1 counts");
         require(decode_bbox_tensor(v1, 0, 0, 1, false).boxes.size() == 1U &&
                     throws_with([&]() { (void)decode_bbox_tensor(v1, 0, 0, 1, true); }, "exceeds"),
                 "expected_topk must clamp or reject MSP1 counts");

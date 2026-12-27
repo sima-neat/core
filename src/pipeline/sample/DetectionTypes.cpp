@@ -113,14 +113,13 @@ SegmentationPoseHeaderV1 masks_pose_v1_header(const std::vector<uint8_t>& bytes)
   return header;
 }
 
-std::size_t limited_v1_count(std::size_t count, int expected_topk, bool strict, int row_cap,
-                             const char* kind) {
+std::size_t limited_v1_count(std::size_t count, int expected_topk, bool strict, const char* kind) {
   if (expected_topk > 0 && count > static_cast<std::size_t>(expected_topk)) {
     if (strict)
       throw std::runtime_error(std::string(kind) + " count exceeds expected topk");
     count = static_cast<std::size_t>(expected_topk);
   }
-  return row_cap > 0 ? std::min(count, static_cast<std::size_t>(row_cap)) : count;
+  return count;
 }
 
 // Reads `count` records that the caller has already bounded by the payload.
@@ -156,30 +155,28 @@ ParsedBoxRecords read_box_records(const uint8_t* base, std::size_t count, int im
 }
 
 ParsedBoxRecords parse_masks_v1_records(const std::vector<uint8_t>& bytes, int img_w, int img_h,
-                                        int expected_topk, bool strict, int row_cap = 0) {
+                                        int expected_topk, bool strict) {
   const auto header = masks_v1_header(bytes);
-  const auto count = limited_v1_count(header.count, expected_topk, strict, row_cap, "masks V1");
+  const auto count = limited_v1_count(header.count, expected_topk, strict, "masks V1");
   // An empty mask publishes an all-zero box; keep its score and mask index.
   return read_box_records(bytes.data() + header.records_offset, count, img_w, img_h,
                           /*keep_empty=*/true);
 }
 
 ParsedBoxRecords parse_masks_pose_v1_records(const std::vector<uint8_t>& bytes, int img_w,
-                                             int img_h, int expected_topk, bool strict,
-                                             int row_cap = 0) {
+                                             int img_h, int expected_topk, bool strict) {
   const auto header = masks_pose_v1_header(bytes);
-  const auto count =
-      limited_v1_count(header.count, expected_topk, strict, row_cap, "masks-pose V1");
+  const auto count = limited_v1_count(header.count, expected_topk, strict, "masks-pose V1");
   return read_box_records(bytes.data() + header.records_offset, count, img_w, img_h,
                           /*keep_empty=*/strict);
 }
 
 ParsedBoxRecords parse_bbox_records(const std::vector<uint8_t>& bytes, int img_w, int img_h,
-                                    int expected_topk, bool strict, int row_cap = 0) {
+                                    int expected_topk, bool strict) {
   if (is_masks_v1_payload(bytes))
-    return parse_masks_v1_records(bytes, img_w, img_h, expected_topk, strict, row_cap);
+    return parse_masks_v1_records(bytes, img_w, img_h, expected_topk, strict);
   if (is_masks_pose_v1_payload(bytes))
-    return parse_masks_pose_v1_records(bytes, img_w, img_h, expected_topk, strict, row_cap);
+    return parse_masks_pose_v1_records(bytes, img_w, img_h, expected_topk, strict);
   ParsedBoxRecords out;
   if (bytes.size() < sizeof(uint32_t)) {
     if (strict)
@@ -213,11 +210,6 @@ ParsedBoxRecords parse_bbox_records(const std::vector<uint8_t>& bytes, int img_w
       header =
           static_cast<uint32_t>(std::min<std::size_t>(header, static_cast<size_t>(expected_topk)));
     }
-  }
-  // expected_topk is the capacity bound that strict mode enforces; row_cap is the caller's
-  // optional row limit: it keeps the leading wire records and never rejects a buffer.
-  if (row_cap > 0) {
-    header = static_cast<uint32_t>(std::min<std::size_t>(header, static_cast<size_t>(row_cap)));
   }
 
   return read_box_records(bytes.data() + sizeof(uint32_t), header, img_w, img_h,
@@ -403,8 +395,10 @@ std::size_t extended_extension_bytes(const std::string& format) {
   }
   return 0;
 }
-BoxDecodeResult decode_bbox_tensor_impl(const simaai::neat::Tensor& tensor, int img_w, int img_h,
-                                        int expected_topk, bool strict, int row_cap) {
+} // namespace
+
+BoxDecodeResult decode_bbox_tensor(const simaai::neat::Tensor& tensor, int img_w, int img_h,
+                                   int expected_topk, bool strict) {
   if (!read_feature_format(tensor).empty()) {
     throw std::runtime_error(
         "bbox tensor is a SuperPoint feature payload; use decode_superpoint_tensor");
@@ -435,14 +429,8 @@ BoxDecodeResult decode_bbox_tensor_impl(const simaai::neat::Tensor& tensor, int 
                      : static_cast<int>(std::min<std::size_t>(
                            capacity, static_cast<std::size_t>(std::numeric_limits<int>::max())));
   }
-  out.boxes = parse_bbox_records(out.raw, img_w, img_h, parse_topk, strict, row_cap).boxes;
+  out.boxes = parse_bbox_bytes(out.raw, img_w, img_h, parse_topk, strict);
   return out;
-}
-} // namespace
-
-BoxDecodeResult decode_bbox_tensor(const simaai::neat::Tensor& tensor, int img_w, int img_h,
-                                   int expected_topk, bool strict) {
-  return decode_bbox_tensor_impl(tensor, img_w, img_h, expected_topk, strict, /*row_cap=*/0);
 }
 
 OrientedDecodeTensors decode_obb_tensor(const Tensor& tensor) {
@@ -578,8 +566,7 @@ simaai::neat::TensorList decode_bbox(const simaai::neat::TensorList& bbox_tensor
           "decode_bbox: input tensor " + std::to_string(i) +
           " is not a BBOX tensor (no detection tag and not a rank-1 UInt8 buffer)");
     }
-    BoxDecodeResult decoded = decode_bbox_tensor_impl(in, img_w, img_h, /*expected_topk=*/0, strict,
-                                                      /*row_cap=*/top_k);
+    BoxDecodeResult decoded = decode_bbox_tensor(in, img_w, img_h, top_k, strict);
     out.push_back(boxes_to_tensor(decoded.boxes));
   }
   return out;
@@ -709,8 +696,7 @@ SegmentationPoseDecodeTensors decode_segmentation_pose_tensor(const simaai::neat
     throw std::runtime_error("masks V1 payload carries no keypoints; use decode_segmentation");
   if (is_masks_pose_v1_payload(bytes)) {
     const auto header = masks_pose_v1_header(bytes);
-    const ParsedBoxRecords parsed = parse_masks_pose_v1_records(
-        bytes, img_w, img_h, /*expected_topk=*/0, strict, /*row_cap=*/top_k);
+    const ParsedBoxRecords parsed = parse_masks_pose_v1_records(bytes, img_w, img_h, top_k, strict);
     SegmentationPoseDecodeTensors out;
     out.boxes = boxes_to_tensor(parsed.boxes);
     out.masks = masks_to_tensor(bytes, parsed.record_indices, header.masks_offset,
