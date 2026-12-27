@@ -6,6 +6,7 @@ import subprocess
 import sys
 from urllib.request import Request, urlopen
 
+from snap_fallback import fallback_branch
 from published_artifact import ENVIRONMENT_HOSTS, PublicationResolutionError, acquire, valid_branch
 
 
@@ -40,8 +41,9 @@ def branch_is_unpublished(branch, environment):
 
 
 def acquire_scheduler(cli, core, branch, spec, environment, output, *, package_path=''):
-    """Try the snap branch then develop; pins, tags and verification stay strict."""
-    policy = json.loads((Path(core) / 'deps/manifest.json').read_text())['scheduler']
+    """Try the snap branch then its platform fallback; pins, tags and verification stay strict."""
+    manifest = json.loads((Path(core) / 'deps/manifest.json').read_text())
+    policy = manifest['scheduler']
     snap = policy == {'policy': 'snap'} or policy == ''
     tag = current_core_tag(core) if snap else ''
     if snap:
@@ -62,12 +64,12 @@ def acquire_scheduler(cli, core, branch, spec, environment, output, *, package_p
         raise ValueError('Unsupported explicit Scheduler dependency policy')
     # PCIe's explicit revision override remains strict, even under branch snap.
     selected_spec = spec or selected_spec
-    fallback = snap and not tag and selected_spec == 'latest' and branch != 'develop'
+    fallback = fallback_branch(manifest) if snap and not tag and selected_spec == 'latest' else None
     try:
         return acquire(cli, 'scheduler', branch, selected_spec, environment, output, package_path=package_path)
     except PublicationResolutionError:
-        if not fallback or not branch_is_unpublished(branch, environment):
+        if not fallback or fallback == branch or not branch_is_unpublished(branch, environment):
             raise
         repository = 'scheduler' + ('/' + package_path if package_path else '')
-        print(f'No published branch for {repository}@{branch}:{selected_spec}; retrying develop:latest.', file=sys.stderr)
-    return acquire(cli, 'scheduler', 'develop', 'latest', environment, output, package_path=package_path)
+        print(f'No published branch for {repository}@{branch}:{selected_spec}; retrying {fallback}:latest.', file=sys.stderr)
+    return acquire(cli, 'scheduler', fallback, 'latest', environment, output, package_path=package_path)

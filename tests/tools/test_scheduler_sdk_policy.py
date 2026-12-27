@@ -344,3 +344,48 @@ def test_current_core_requires_its_declared_scheduler_build():
     wrong = dict(neighbour, **{'sysroot-version': manifest_receipt.receipt(neighbour)})
     with pytest.raises(ValueError, match='Core firmware declaration'):
         policy.validate(wrong, core)
+
+
+@pytest.mark.parametrize('firmware, expected', [(None, 'develop'), ('3.1.0_develop_B3393', '3.1.0-prep')])
+def test_unpublished_branch_uses_matching_scheduler_and_llima(tmp_path, monkeypatch, firmware, expected):
+    import scheduler_dependency as scheduler
+
+    manifest = {'scheduler': {'policy': 'snap'}, 'platform-version': '3.1.0'}
+    if firmware:
+        manifest['elxr_version'] = firmware
+    (tmp_path / 'deps').mkdir()
+    (tmp_path / 'deps/manifest.json').write_text(json.dumps(manifest))
+    attempts = []
+
+    def acquire(cli, repo, branch, spec, environment, output, **kwargs):
+        attempts.append(branch)
+        if branch == 'topic':
+            raise scheduler.PublicationResolutionError(1, 'resolve')
+
+    monkeypatch.setattr(scheduler, 'current_core_tag', lambda core: '')
+    monkeypatch.setattr(scheduler, 'branch_is_unpublished', lambda *args: True)
+    monkeypatch.setattr(scheduler, 'acquire', acquire)
+    scheduler.acquire_scheduler('cli', tmp_path, 'topic', '', 'production', tmp_path)
+    assert attempts == ['topic', expected]
+
+    source = (ROOT / 'build.sh').read_text()
+    fetch = source[source.index('fetch_neat_llima_vulcan_artifacts()'):source.index('ensure_neat_llima()')]
+    script = """
+set -eu
+REPO_ROOT=$1
+NEAT_DEPS_MANIFEST=deps/manifest.json
+NEAT_LLIMA_SNAP_POLICY=ON
+NEAT_LLIMA_SNAP_TAG_POLICY=OFF
+NEAT_VULCAN_ENV=production
+NEAT_LLIMA_VULCAN_REPOSITORY=llima
+NEAT_VULCAN_BASE_URL=
+SIMA_CLI_BIN=cli
+require_sima_cli_neat_install() { :; }
+cli() {
+  echo "$*" >> calls
+  [[ "$*" != *"llima@topic:latest"* ]] || return 1
+  echo '{"ref":"resolved","resolved_spec":"123456789abc"}'
+}
+""" + fetch + '\nfetch_neat_llima_vulcan_artifacts topic:latest package'
+    subprocess.run(['bash', '-c', script, 'test', str(ROOT)], cwd=tmp_path, check=True)
+    assert f'llima@{expected}:latest' in (tmp_path / 'calls').read_text().splitlines()[1]

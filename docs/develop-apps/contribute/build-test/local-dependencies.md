@@ -215,7 +215,9 @@ The normal Vulcan build resolves the Scheduler policy in `deps/manifest.json`
 through `sima-cli`, then downloads the selected immutable publication. As with
 LLiMa, branch `snap` first tries the current Core branch. If resolution fails and
 Scheduler's published branch index confirms that branch is absent, it reports
-the fallback and retries `develop:latest`. Other lookup failures remain errors,
+the fallback. If the manifest pins `elxr_version`, Scheduler and LLiMa retry
+the prep branch for `platform-version` (for example, `3.1.0-prep:latest`).
+Otherwise they retry `develop:latest`. Other lookup failures remain errors,
 including an unavailable or invalid branch index. Tag snaps and explicit
 branch/commit selectors never fall back. Device and PCIe-host acquisition share
 this policy; PCIe `--scheduler-spec <commit>` also remains strict. Downloads,
