@@ -294,6 +294,11 @@ GraphReport Graph::validate(const ValidateOptions& opt) const {
 }
 
 GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) const {
+  return validate_internal(opt, input, nullptr);
+}
+
+GraphReport Graph::validate_internal(const ValidateOptions& opt, const cv::Mat& input,
+                                     const simaai::neat::Tensor* source) const {
   gst_init_once();
 
   const auto nodes = linear_nodes_snapshot("Graph::validate(input)");
@@ -435,7 +440,9 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
   auto allocation = pipeline_internal::legacy_input_memory_target(src_opt);
   if (allocation == pipeline_internal::InputMemoryTarget::Unspecified)
     allocation = composition_->vertices.front().input_allocation;
-  const SampleSpec spec = infer_input_spec(src_opt, input, "Graph::validate(input)", allocation);
+  const SampleSpec spec =
+      source ? infer_input_spec(src_opt, *source, "Graph::validate(input)")
+             : infer_input_spec(src_opt, input, "Graph::validate(input)", allocation);
   src_opt.max_bytes = resolve_appsrc_max_bytes(src_opt, spec);
 
   GstCaps* caps = caps_from_spec(spec);

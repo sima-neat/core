@@ -2,6 +2,7 @@
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/MultipartJpegDemux.h"
 #include "nodes/io/HttpSource.h"
+#include "pipeline/ErrorCodes.h"
 
 #include "test_utils.h"
 
@@ -35,13 +36,9 @@ int main() {
     require(http->element_names(9).size() == 1, "HttpSource element_names size mismatch");
     require(http->element_names(9).front() == "n9_souphttpsrc", "HttpSource element name mismatch");
 
-    bool empty_http_threw = false;
-    try {
-      (void)simaai::neat::nodes::HttpSource(simaai::neat::HttpSourceOptions{});
-    } catch (const std::invalid_argument&) {
-      empty_http_threw = true;
-    }
-    require(empty_http_threw, "HttpSource should reject empty location");
+    require_neat_error(
+        [] { (void)simaai::neat::nodes::HttpSource(simaai::neat::HttpSourceOptions{}); },
+        simaai::neat::error_codes::kOptionOutOfRange, "HttpSource: location must not be empty");
 
     simaai::neat::MultipartJpegDemuxOptions demux_opt;
     demux_opt.boundary = "frame";

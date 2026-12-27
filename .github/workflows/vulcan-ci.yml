@@ -133,6 +133,16 @@ jobs:
             | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
           python3 scripts/ci/check_translation_freshness.py pr --base "${bases[@]}"
 
+      # The docs site build treats every Doxygen warning as an error; run it
+      # here so incomplete API comments fail the branch instead of develop.
+      - name: Build Doxygen API reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen graphviz
+          doxygen docs/doxygen/Doxyfile
+
       - name: Test localization tooling
         shell: bash
         run: |
@@ -226,6 +236,8 @@ jobs:
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
           "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
+          # The unquoted glob runs every tests/tools/test_*.py. Do not pass the folder instead: pytest
+          # then drops check_kernel_runner_default.py, which its file-name rule does not collect.
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \
@@ -233,42 +245,8 @@ jobs:
             tests/test_prepare_model_browser_fixture.py \
             tests/test_build_pyneat_wheel.py \
             tests/test_resolve_compiler_cache.py \
-            tests/tools/test_internals_package_boundary.py \
-            tests/tools/check_kernel_runner_default.py \
-            tests/tools/test_build_dependencies.py \
-            tests/tools/test_install_neat_framework_native_restore.py \
-            tests/tools/test_cleanup_devkit_storage.py \
-            tests/tools/test_neat_model_compiler_discovery.py \
-            tests/tools/test_core_dist_contract.py \
-            tests/tools/test_tutorial_model_wrapper.py \
-            tests/tools/test_package_buildinfo.py \
-            tests/tools/test_build_install_sanity.py \
-            tests/tools/test_core_inventory_soname.py \
-            tests/tools/test_native_platform_baseline.py \
-            tests/tools/test_offline_core.py \
-            tests/tools/test_offline_pcie_discovery.py \
-            tests/tools/test_offline_pcie_assembly.py \
-            tests/tools/test_offline_release_identity.py \
-            tests/tools/test_offline_pcie_ci.py \
-            tests/tools/test_offline_pcie_install.py \
-            tests/tools/test_offline_pcie_host_process.py \
-            tests/tools/test_offline_pcie_deploy.py \
-            tests/tools/test_pcie_local_candidate.py \
-            tests/tools/test_pcie_build_options.py \
-            tests/tools/test_required_test_coverage.py \
-            tests/tools/test_ci_weekly_preparation.py \
-            tests/tools/test_devkit_sharding.py \
-            tests/tools/test_install_test_dependencies.py \
-            tests/tools/test_docs_native_prerequisites.py \
-            tests/tools/test_ci_hygiene_cohort.py \
-            tests/tools/test_published_artifact.py \
-            tests/tools/test_ci_dependency_setup.py \
-            tests/tools/test_scheduler_sdk_policy.py \
-            tests/tools/test_guarded_ctest_configuration.py \
-            tests/tools/test_codec_stream_registration.py \
-            tests/tools/test_vulcan_ci_docs_only.py \
-            tests/tools/test_cpp_tidy_scope.py \
-            tests/tools/test_vulcan_ci_notification.py
+            tests/tools/test_*.py \
+            tests/tools/check_kernel_runner_default.py
 
   detect-changes:
     if: ${{ !inputs.offline_source_run_id }}
@@ -1620,6 +1598,40 @@ jobs:
             # The weekly yolov8s_boxdecode scenario reads the prepared Model Browser YOLOv8s.
             export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           fi
+          # SIMA_MPK_EXTRACT_ROOT and SIMA_GST_REGISTRY_DIR stay unset here, so ModelPack extracts
+          # under its first writable default base (an NVMe mount, /data/simaai/coprocessing/models,
+          # ${TMPDIR:-/tmp}/simaai/coprocessing/models, then ./tmp/model_extract) and GStreamer keeps
+          # its registry in /tmp. Record that state read-only, with the installed image the YOLOv8s
+          # scenario reads. A base that does not exist yet is shown by its nearest existing parent,
+          # which ModelPack would create it under. The bases and registry caches are listed again
+          # when the step ends. These listings cover the whole matrix, not one scenario process:
+          # ModelPack can create a base and then reject it when its write probe fails, and
+          # GStreamer reuses an unchanged registry cache without writing it. A base or cache that
+          # changed during the step is therefore a candidate, not proof of what one process used.
+          echo "Default storage for the matrix: user=$(id -un) uid=$(id -u) TMPDIR=${TMPDIR:-<unset>}" \
+            "SIMA_MPK_EXTRACT_ROOT=${SIMA_MPK_EXTRACT_ROOT:-<unset>}" \
+            "SIMA_GST_REGISTRY_DIR=${SIMA_GST_REGISTRY_DIR:-<unset>}" \
+            "GST_REGISTRY_1_0=${GST_REGISTRY_1_0:-<unset>}"
+          grep '^/dev/nvme' /proc/mounts || echo "No /dev/nvme mounts"
+          extraction_bases() {
+            for base in $(awk '$1 ~ /^\/dev\/nvme/ {print $2 "/simaai/coprocessing/models"}' /proc/mounts) \
+              /data/simaai/coprocessing/models "${TMPDIR:-/tmp}/simaai/coprocessing/models" \
+              "${PWD}/tmp/model_extract"; do
+              dir="${base}"
+              while [[ ! -e "${dir}" ]]; do dir="$(dirname "${dir}")"; done
+              echo "${base}: $(ls -ld --time-style=full-iso "${dir}")"
+              if [[ "${1:-}" == "with-fs" ]]; then
+                df -PT "${dir}" | tail -n 1 || true
+              fi
+            done
+          }
+          registry_caches() {
+            ls -l --time-style=full-iso /tmp/sima_gst_registry_*.bin || echo "No /tmp registry cache"
+          }
+          extraction_bases with-fs
+          registry_caches
+          trap 'echo "Matrix storage at exit:"; extraction_bases; registry_caches' EXIT
+          sha256sum "$(cat _work/extras_prefix.txt)/share/sima-neat/test-assets/tests/images/people.jpg" || true
           python3 tests/perf/tools/run_perf_matrix.py \
             --prebuilt-tests-dir "${TEST_DIR}" \
             --results-dir "${GITHUB_WORKSPACE}/_work/perf-results" \

@@ -1,6 +1,6 @@
 ---
 title: "EV74 비주얼 프런트엔드 노드"
-description: "FeatureHistogram, GriderFast, TrackDescriptor, TrackKLT의 공개 Graph 계약"
+description: "FeatureHistogram, GriderFast, TrackDescriptor, TrackKLT, MetoakDepth의 공개 Graph 계약"
 sidebar_position: 8
 ---
 
@@ -16,10 +16,11 @@ EV74 연산은 공개 `Graph` 노드 팩터리로 사용하세요. 서로 맞는
 | `nodes::GriderFast` / `pyneat.nodes.grider_fast` | 격자에 분산된 FAST 특징점 |
 | `nodes::TrackDescriptor` / `pyneat.nodes.track_descriptor` | FAST 특징점과 BRIEF 기술자 |
 | `nodes::TrackKLT` / `pyneat.nodes.track_klt` | 피라미드 KLT 추적 및 선택적인 현재 프레임 특징 검출 |
+| `nodes::MetoakDepth` (C++ 전용) | 이름이 지정된 텐서 6개를 받아 RGB, 깊이, XYZ를 출력합니다. 카메라 캡처는 하지 않습니다 |
 
 ## 텐서 계약
 
-이미지 텐서의 논리적 형태는 `[B,H,W]`이며 `B`는 `batch_size`입니다. 배치를 이미지 높이에 합치지 마세요. 장치 입력은 별도 할당 또는 유효한 공유 저장소 뷰를 사용할 수 있습니다. CPU 복사 우회 방법은 필요하지 않습니다.
+아래 표의 배치 처리 노드 4개에서 이미지 텐서의 논리적 형태는 `[B,H,W]`이며, `B`는 `batch_size`입니다. 배치 차원을 이미지 높이에 합치지 마십시오. 장치에 있는 입력은 독립적으로 할당된 메모리나 유효한 공유 스토리지 뷰를 사용할 수 있습니다. CPU 복사는 필요하지 않습니다. Metoak의 배치 크기는 1이고 입력의 첫 축에 배치 차원이 없습니다. 아래 Metoak 깊이 계약을 참조하십시오.
 
 | 노드 | 입력 | 기본 공개 출력 |
 | --- | --- | --- |
@@ -163,7 +164,7 @@ ctest --test-dir "$CORE_TEST_DIR" \
 
 ## Metoak 깊이 (C++)
 
-`nodes::MetoakDepth`는 기존 `MetoakDepthOptions` API를 복원합니다.
+`nodes::MetoakDepth`는 `MetoakDepthOptions`를 받습니다.
 이름이 지정된 텐서 6개를 입력받아 RGB, 깊이, XYZ를 함께 공개합니다.
 이 노드는 카메라 캡처가 아닌 EV74 연산을 수행하므로 카메라 없이 합성 텐서를 사용할 수 있습니다.
 
@@ -197,6 +198,6 @@ depth.height = 360;
 graph.add(nodes::MetoakDepth(depth));
 ```
 
-기존 `debug`, `num_buffers`, `element_name` 필드를 그대로 사용할 수 있습니다.
+옵션에는 `debug`, `num_buffers`, `element_name`이 포함됩니다.
 `num_buffers = 0`은 그래프의 기본 용량을 사용하며 양수는 이 단계의 실행 용량을 지정합니다.
-복원된 공개 API는 C++이며 Python Metoak 팩토리는 추가하지 않습니다.
+Python용 Metoak 팩터리는 제공되지 않습니다.

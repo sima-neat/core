@@ -43,7 +43,6 @@ slug: /develop-apps/contribute/agentic-workflow
 
 ## Додаткові матеріали
 
-- «Introducing Neat» — §0.1 поглибленого огляду проєктування.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — програмний підсумок плану.
 - [`NeatError`](/reference/cppapi/classes/simaai-neat-neaterror) — структурований тип помилки.
 - [`Model`](/reference/cppapi/classes/simaai-neat-model) — завантажений архів моделі та розібраний контракт MPK.

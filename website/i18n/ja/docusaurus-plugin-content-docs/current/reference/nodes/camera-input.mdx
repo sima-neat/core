@@ -23,6 +23,8 @@ sidebar_position: 2
 
 ## クイックスタート
 
+これらの例では厳密なゼロコピーを使用します。カメラは各フレームのプレーンが連続して並んだ単一の DMA-BUF を渡す必要があります。ブリッジはそのフレームをコピーせずに転送します。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -38,7 +40,6 @@ opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
 opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -61,7 +62,6 @@ opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
 opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -114,9 +114,93 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | `insert_queue` | `true` | アロケーターのネゴシエーションとゼロコピー検証の後に、小さなライブソースキューを挿入します。 |
 | `leaky_queue` | `true` | キューをダウンストリームで「リーキー」にし、リアルタイムのグラフが、古いバックログよりも新しいフレームを優先するようにします。|
 | `queue_depth` | `2` | 。`insert_queue` が true の場合に、キューに格納できる最大バッファー数。|
-| `allow_cpu_fallback` | `false` | `false` の場合、カメラの DMA-BUF を転送し、コピーが必要なフレームがあれば失敗します。`true` に設定するのは、Neat のプライベートブリッジがそのようなフレームを CMA DMA-BUF にコピーできるようにする場合のみです。|
+| `allow_cpu_fallback` | `false` | 条件を満たすカメラの DMA-BUF はコピーせずに転送します。転送できないフレームがある場合、C++ で `true`、Python で `True` を指定してブリッジによるコピーを明示的に許可しない限り、失敗します。 |
+| `auto_exposure` | 未設定 | `true` または `false` で自動露出と自動ゲインをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
+| `auto_white_balance` | 未設定 | `true` または `false` で自動ホワイトバランスをオンまたはオフにします。未設定の場合は libcamera の動作のままです。|
+| `exposure_time_us` | 未設定 | マイクロ秒単位の露出時間で、`0` より大きい値です。`auto_exposure = false` が必要です。|
+| `analogue_gain` | 未設定 | アナログゲインの要求値は `1` 以上です。`auto_exposure = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
+| `digital_gain` | 未設定 | デジタルゲインで、Modalix カメラが報告する最小値の `1` 以上です。`auto_exposure = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
+| `color_gains` | 未設定 | 赤と青のゲインをこの順に `0` 以上で指定します。Modalix カメラは `0` から `4095`、デフォルト `256` と報告します。`auto_white_balance = false` が必要です。ゲインの効果は Platform 3.1.0 でのみ測定しており、Platform 3.0.1 では未検証です。 |
 
 `capture_buffer_count` は、`CameraInputOptions` のフィールドではなく、`CameraInputWithCaptureBuffers` への引数です。デフォルト値は `0` であり、これによりカメラのパイプライン自身のデフォルトが維持されます。カメラのパイプラインは、その制限を検証します。Neat のプロバイダーは、最大 `128` までをサポートします。
+
+## カメラ制御 {#camera-controls}
+
+6 つのカメラ制御フィールドはいずれも省略可能です。6 つすべてが未設定の場合、Neat はカメラの制御を libcamera に任せます。照明が変化しても画像を安定させたい場合や、スティッチングのために複数のカメラを揃えたい場合などは、フィールドを設定して固定値を要求します。
+
+手動の値を使うには、同じオプションで対応する自動モードをオフにする必要があります。`exposure_time_us`、`analogue_gain`、`digital_gain` には `auto_exposure = false` が、`color_gains` には `auto_white_balance = false` が必要です。Modalix カメラは、対応する自動モードがオフのときにだけこれらの値を読み取ります。自動モードが未設定または `true` の場合、Neat はモードを代わりにオフにするのではなく、その値を拒否します。2 つの系統は独立しているため、ホワイトバランスを固定したまま自動露出を使うこともできます。
+
+制御はグラフの開始時に適用されます。グラフの実行中に Neat が制御を変更することはできず、カメラが使用している露出時間やゲインを読み戻すこともできません。未設定のフィールドは何も設定しません。`auto_exposure` をオフにしても、自動露出が選んだ値は保持されません。未設定の露出時間やゲインにはカメラ固有の固定値が使われます（以下で測定したカメラでは、ゲイン 1、露出時間約 0.1 ms）。再現性のある画像を得るには、必要な値をすべて設定してください。開始直後の最初のフレームは要求した値が適用される前のものである場合があり、`auto_exposure = false` ではその後も明るさが変わり続けることがあります。以下で測定したカメラでは、明るさを当てにする前に約 2 秒待ってください。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+neat::CameraInputOptions opt;
+opt.auto_exposure = false;
+opt.exposure_time_us = 5000;
+opt.analogue_gain = 2.0F;
+opt.digital_gain = 1.0F;
+opt.auto_white_balance = false;
+opt.color_gains = std::pair<float, float>{256.0F, 320.0F};  // red, blue
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt));
+graph.add(neat::nodes::Output("frames"));
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+opt = pyneat.CameraInputOptions()
+opt.auto_exposure = False
+opt.exposure_time_us = 5000
+opt.analogue_gain = 2.0
+opt.digital_gain = 1.0
+opt.auto_white_balance = False
+opt.color_gains = (256.0, 320.0)  # red, blue
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt))
+graph.add(pyneat.nodes.output("frames"))
+```
+
+</CodeTab>
+</CodeTabs>
+
+Python では、フィールドに `None` を代入すると未設定に戻ります。
+
+Neat は各値を変更せずに、同じ意味の `libcamerasrc` プロパティ（`ae-enable`、`awb-enable`、`exposure-time`、`analogue-gain`、`digital-gain`、`colour-gains`）に渡します。Neat が確認するのは、値が有限であること、露出時間が正であること、両方のゲインが `1` 以上であること、カラーゲインが負でないことだけです。アナログゲインの最小値は libcamera による制御の定義に、デジタルゲインの最小値は Modalix カメラが報告する値に基づきます。これらの値はカメラへの要求であり、保証ではありません。
+
+- Neat は値を変換しません。Modalix カメラは、アナログゲインとデジタルゲインの範囲を `1` から `1024`（デフォルト `1`）、赤と青のゲインの範囲を `0` から `4095`（デフォルト `256`）と報告します。例の値はこれらの範囲内にありますが、推奨値ではありません。
+- 赤または青のゲイン `0` はそのまま渡されます。これで自動ホワイトバランスが再びオンになることはありません。
+- カメラは値を独自の刻みに丸めたり、センサーが対応する範囲に制限したりすることがあります。その際に警告は出ません。
+- 制御をサポートしていないカメラはその制御を無視します。`libcamerasrc` は警告をログに出力しますが、表示されるのは `GST_DEBUG=2` 以上の場合だけで、Neat はこれをエラーとして報告しません。グラフがビルドされて実行できても、カメラが制御を受け入れたことにはなりません。
+
+Platform 3.1.0 の開発ビルド（ビルド 3120、libcamera 0.7.2）で、OmniVision OG05C10 と Sony IMX568 のカメラを使い、1920x1080 NV12 を 30 fps で要求して測定した結果は次のとおりです。
+
+- 露出時間: OG05C10 のセンサー信号は時間に比例しました（250 µs から 7000 µs）。各センサーの上限を超える要求には、その上限が使われました。OG05C10 で 7851 µs、IMX568 で 18161 µs です。
+- アナログゲインとデジタルゲイン: OG05C10 のセンサー信号では、アナログゲイン `1.5`、`2`、`4` で `1` の 1.52 倍、2.00 倍、3.99 倍の信号になりました。IMX568 は両方のゲインレジスタを要求値の 20·log10 に設定しました（`2` = 6 dB）。より大きな要求にはセンサーの最大値が使われました（OG05C10 のアナログゲインは 31.25、IMX568 は両方のゲインとも 15.5）。`CameraInput` が受け取る処理済みフレームでは、`254` 以上の値は無視され、ゲインは 1 のままでした。OG05C10 の RAW センサーストリームでは、代わりに最大値が使われました。OG05C10 にはデジタルゲインがないため、`digital_gain` は効果がありませんでした。
+- 赤と青のゲイン（OG05C10）: `256` はゲイン 1 で、ゲインを指定せずに自動ホワイトバランスをオフにした場合と同じ画像になりましたが、その照明で中立なホワイトバランスではありませんでした。`512` でそのチャンネルが強まり、`128` で弱まり、`0` では自動ホワイトバランスがオフのままチャンネルがなくなりました。1.0 を基準とする値はほぼゼロとして働き、`(1.5, 1.5)` では緑色の画像になりました。
+- 最初のフレーム: OG05C10 では、報告されるゲインが 2 フレーム目から、露出時間が 3 フレーム目から変わり、赤と青のゲインは最初のフレームから効きました。IMX568 では最初の十数フレームがほぼ黒く、その次のフレームは一部しか露光されていないことがありました。自動露出がオフでも画像処理は適応を続けるため、明るさが落ち着くまで最大で約 2 秒かかり、露出時間やゲインには比例しませんでした。
+- 同じ設定の新しい実行では、OG05C10 の平均の明るさが 0.3 % 以内で一致しました。
+- 6 つの制御のいずれについても、カメラが制限または無視した値を含め、`GST_DEBUG=2` で制御が未サポートまたは拒否されたという警告は表示されませんでした。
+
+センサーが異なれば制限や刻みも異なり、プラットフォームのバージョンが異なれば値の扱いも異なる場合があります。Platform 3.0.1 のカメラライブラリはゲインの小数部分を切り捨ててからカメラに渡すため、`1.5` のような小数のゲインはそこでは適用されない可能性があります。これらの測定は Platform 3.0.1 を対象としていません。
+
+DevKit でカメラがサポートする内容を確認し、Neat の外で設定を試して警告が出ないか確認します。`cam -l` はカメラ ID を一覧表示します。`camera_name` に渡す ID を `CAMERA` に設定してください。
+
+<ShellCommand prompt="devkit">
+cam -l
+cam -c "$CAMERA" --list-controls
+gst-inspect-1.0 libcamerasrc
+GST_DEBUG=2 gst-launch-1.0 -e libcamerasrc camera-name="$CAMERA" ae-enable=false exposure-time=5000 ! \
+  'video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1' ! \
+  identity eos-after=30 ! fakesink
+</ShellCommand>
+
+固定設定に頼る前に、実際に使う照明の下でフレームを確認してください。
 
 ## 入力と出力の契約
 
@@ -125,12 +209,12 @@ node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
 | 入力ロール | ソースノード。このグラフはカメラからフレームを取得します。アプリケーションがこのノードにサンプルを送信することはありません。|
 | 出力メディアの種類は|、`video/x-raw`です。|
 | 出力形式 | は、通常 `NV12` 形式の `format` です。|
-| メモリコントラクト | カメラ自身のDMA-BUFが、コピーなしで下流に転送されます。フォールバックが有効になっている場合、1つのDMA-BUFではないフレームは、後続のCVU/MLAステージのためにCMA DMA-BUFにコピーされます。|
+| メモリコントラクト | ブリッジは条件を満たすフレームを元の DMA-BUF のまま転送します。フォールバックを有効にすると、転送できないフレームだけを後続の CVU/MLA ステージ向けに CMA DMA-BUF へコピーします。 |
 | 確実性を高める | 要求されたオプションに基づいて静的なヒントを提供します。ランタイムにおける上限のネゴシエーションは、カメラスタックに依存します。|
 
 ## ゼロコピーとフォールバック
 
-`allow_cpu_fallback = false` はデフォルト設定であり、厳密なゼロコピーを要求します。カメラは各フレームを自身の DMA-BUF に書き込み、下流のすべてのステージはその同じメモリを読み取ります。Neat はカメラのメモリを所有しないため、`libcamerasrc` のプロパティは必要ありません。物理的に連続した DMA-BUF であれば、どれも有効な EV74 入力であり、CMA ヒープまたはカメラの連続キャプチャアロケーター（`videobuf2_dma_contig`）に由来する場合は、Neat の EV74 受け入れチェックがそれを受け入れます。
+`allow_cpu_fallback = false` が既定です。ブリッジはカメラの DMA-BUF をそのまま転送し、コピーが必要な場合は失敗します。Neat のメモリを選択するために `libcamerasrc` のプロパティを設定する必要はありません。後続の EV74 は引き続き DMA-BUF を検査します。検査対象には、CMA ヒープやカメラの連続キャプチャアロケーター（`videobuf2_dma_contig`）などのエクスポーターも含まれます。
 
 Neat は、常に独自のカメラブリッジを capsfilter の直後、ライブキューの直前に配置します。ブリッジは、`GST_QUERY_ALLOCATION` を介してソースに `GstVideoMeta` を付加するよう要求し、各平面が 1 つの DMA-BUF 内で連続して並んでいるフレームを単一のメモリとして転送します。その際、すべてのコンシューマーが解放するまでカメラのバッファーを保持します。厳密モードでは、この方法で転送できないフレームはパイプラインを失敗させます。フォールバックが有効な場合は、代わりに CMA DMA-BUF にコピーされます。
 
@@ -138,7 +222,8 @@ Neat は、常に独自のカメラブリッジを capsfilter の直後、ライ
 
 ブリッジはカメラ自身のバッファーを転送するため、下流のステージがまだ保持しているフレームごとに、libcamera のキャプチャリングのバッファーが 1 つずつ使用中のままになります（Platform 3.0 の IMX477 で 1080p NV12 の場合は 8 バッファー）。その数だけフレームを保持するグラフは、フレームを破棄するのではなくキャプチャを停止させるため、取り出したフレームは速やかに解放してください。
 
-`allow_cpu_fallback = true` を明示的に設定して、フレームが、各平面が連続して並んだ 1 つの DMA-BUF ではない場合に、すでに存在するブリッジがコピーできるようにします。ブリッジは、そのような DMA-BUF であるフレームは引き続きそのまま転送します。それ以外の場合は、カメラフレームをプライベートプールの CMA DMA-BUF にコピーし、ダウンストリームステージが期待するメタデータをアタッチします。このプールは、`queue_depth` によって制限されるのではなく、必要に応じて最大 128 バッファーまで拡張されます。これにより、ダウンストリームのリーキーキューが古いフレームを破棄しても、ブリッジが最初に停止することはありません。
+転送できないフレームも扱う必要がある場合、C++ では `allow_cpu_fallback = true`、Python では `allow_cpu_fallback = True` を明示的に設定してください。ブリッジは条件を満たすフレームを引き続きそのまま転送します。それ以外のフレームはプライベートプールの CMA DMA-BUF にコピーし、後続のステージが必要とするメタデータを付加します。
+プールの上限は `queue_depth` ではなく、必要に応じて最大 128 バッファーまで拡張されます。このため、後続のリーキーキューが古いフレームを破棄する前に、ブリッジが停止することはありません。
 
 fallback という名前は、ブリッジが OS/libcamera バッファを受け入れることができることを意味します。リサイズ、カラー変換、または正規化を CPU に移動する必要があるわけではありません。これらの操作は、可能な限り、モデル管理された CVU プリプロセスに含めてください。
 
@@ -165,8 +250,10 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 | エラー | 考えられる原因 |
 | --- | --- |
 | `build.plugin_missing` | ランタイムプラグインセットに、`libcamerasrc` または `neatcamerabridge` が含まれていません。|
+| `misconfig.option_out_of_range` | カメラ制御の値が範囲外であるか、対応する自動モードが `false` に設定されていません。メッセージにはフィールド名と値が示されます。|
+| `build.property_invalid` | ビルド時に、インストールされている `libcamerasrc` に要求されたカメラ制御のプロパティがないか、その値を設定できません。その制御を未設定にするか、対応するカメラプラグインをインストールしてください。|
 | `misconfig.media_caps` / `not-negotiated` | カメラは、要求されたフォーマット、解像度、またはフレームレートをサポートしていません。|
 | `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | カメラが要求された解像度またはピクセルフォーマットを提供していないため、`libcamerasrc` のネゴシエーションが失敗しました。サポートされているサイズでキャプチャしてください。モデルグラフではモデルの前処理でサイズを変更し、それ以外のグラフでは `VideoScale` の後に `CapsRaw` を使用してください。|
-| 厳密なゼロコピーエラーが発生しました。| `allow_cpu_fallback` は false に設定されており、カメラが、各平面が連続して並んだ 1 つの DMA-BUF ではないフレームを渡しました。|
+| 厳密なゼロコピーエラー | ブリッジがフレームをコピーせずに転送できず、`allow_cpu_fallback` が無効です。フレームのプレーンが単一の DMA-BUF 内に連続して並んでいるか確認してください。 |
 | プルタイムアウト | カメラからフレームが送信されなかった、グラフにバックプレッシャーがかかっている、またはカメラスタックがストリーミングを停止しました。|
 | 緑色、紫色、または色味が強いフレーム | フレーム形式またはモデルのプリプロセスにおけるカラー変換が正しくないか、すでにカメラのISP/libcamera出力に色味が適用されている可能性があります。まず、`NV12`形式でキャプチャを行い、Neatで検証してください。|

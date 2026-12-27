@@ -20,6 +20,30 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | 每個 `gst_parse_launch` 失敗都匹配 `build.parse_launch` | `build.plugin_missing`、`build.property_invalid` 或 `build.pipeline_syntax` | 處理特定的建構錯誤碼。將 `build.parse_launch` 作為未分類的解析器失敗的後備方案。 |
 | 對於傳播的匯流排故障，執行 `runtime.pull` |。根本原因代碼，例如 `misconfig.media_caps`、`io.rtsp_connection_failed` 或 `resource.output_pool_exhausted` |。處理這些根本原因代碼，並保留一個預設分支。`runtime.pull` 仍然是針對沒有特定原因的本地拉取失敗的後備方案。|
 
+`Run::push` 和 `Run::try_push` 明確拒絕提交時，現在會擲出 `NeatError`。
+輸入缺失或數量錯誤時使用 `misconfig.input_shape`，輸入端點缺失或不明確時使用
+`misconfig.pipeline_shape`，執行個體已關閉、處於同步模式或無法安全傳遞零複製影格時，
+則使用 `runtime.push`。請勿再比對舊有的 `[runtime.pull]` 前綴。
+因背壓或呼叫 `close_input()` 後輸入端關閉而原先傳回 false 的情況，仍會傳回 false。
+若沒有更明確的錯誤，`Run::last_error()` 會以 `[runtime.push]` 說明此輸入拒絕。
+
+`Run::run` 和 `Model::Runner::run` 對輸入驗證與提交使用相同的錯誤代碼。
+例如，呼叫 `close_input()` 後提交輸入，如果沒有更明確的原因，就會擲出代碼為 `runtime.push`
+的 `NeatError`。等待輸出時發生的錯誤（包括逾時）維持不變。
+
+無效的推論終止階段與前處理設定，會在原有的驗證時點擲出 `NeatError`。視訊群組
+`RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`，以及工廠函式
+`SimaEncode`、`RTSPInput`（`pyneat.nodes.rtsp_input`）、`HttpSource`（`pyneat.nodes.http_source`）、
+`MultipartJpegDemux`（`pyneat.nodes.multipart_jpeg_demux`）的無效選項也是如此。
+`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
+提交或選項錯誤，請改用 `except pyneat.NeatError` 並依 `error_code` 分流。在 C++ 中，請捕捉
+`NeatError` 並讀取 `report().error_code`；`std::invalid_argument` 不再捕捉這些錯誤，
+但 `std::runtime_error` 仍可捕捉。
+
+`Graph::load` 現在會將已儲存模型片段中某些無效的前處理值回報為 `misconfig.option_out_of_range`，
+而不是 `io.parse`，例如 `quantization_step` 為 0，或 `layout_convert.perm` 含有重複或負數的軸。
+訊息會指出片段索引與檔案。檔案讀取程式本身拒絕的 `resize` 設定（例如未知的 `interpolation` 值）仍回報為 `io.parse`。
+
 請使用 C++ 或 Python 的常數，而不是重複使用字串字面量。務必保留一個預設路徑，以供較新版本的 Neat Library 提供的程式碼使用。
 
 ## 公開常數
@@ -39,14 +63,19 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
 | `build.property_invalid` | `error_codes::kPropertyInvalid` | `pyneat.ERROR_PROPERTY_INVALID` |
 | `runtime.pull` | `error_codes::kRuntimePull` | `pyneat.ERROR_RUNTIME_PULL` |
+| `runtime.push` | `error_codes::kRuntimePush` | `pyneat.ERROR_RUNTIME_PUSH` |
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -72,9 +101,9 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 
 | 程式碼 | 觸發時 | 處理方式 |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | 此圖的拓撲結構無效，或缺少輸入/輸出邊界。| 請更正圖的連接，以及必要的 `Input` 或 `Output` 節點。|
-| 在框架驗證期間，覆蓋大小寫或相鄰節點合約是不相容的。`misconfig.caps` | 請調整宣告的格式、尺寸、速率和相鄰節點合約。| |
-| `misconfig.input_shape` | 輸入的張量與預期的形狀或資料類型不符。| 請提供預期的輸入，或透過模型選項來設定模型預處理。|
+| `misconfig.pipeline_shape` | 圖形拓撲、輸入端點選擇、模型階段選擇或管線選項組合無效。 | 使用可用的輸入或階段名稱、修正圖形連線，或選擇相容的選項。 |
+| `misconfig.caps` | caps 覆寫、相鄰節點契約或 RTSP 或 HTTP MJPEG 影格率設定未通過框架驗證。 | 對齊宣告的格式、尺寸或速率。若要轉換影格率，請啟用 `use_videorate` 並視需要設定 `video_rate_fps`。 |
+| `misconfig.input_shape` | 輸入缺失、數量錯誤，或不符合預期的形狀、配置或資料類型。 | 提供所需數量且形狀、配置與資料類型相符的輸入，或設定模型前處理。 |
 | `misconfig.sample_attributes` | 樣本屬性的鍵或值含有 NUL 位元組或無效的 UTF-8 編碼。 | 鍵和值都必須使用有效的 UTF-8 編碼，且不得含有 NUL 位元組。 |
 | `misconfig.runtime_abi_mismatch` | Neat 和已安裝的執行階段外掛程式使用不相容的 ABI。| 請安裝相符的 Neat Library 和執行階段外掛程式版本。|
 | `misconfig.graph_element_name` | 自訂片段包含一個無法指定穩定節點名稱的元素。| 請為自訂元素指定穩定且獨一無二的名稱。|
@@ -82,7 +111,9 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.media_format` | 連接的階段需要不相容的媒體格式。| 請設定一個通用的格式，或新增明確的格式轉換。|
 | `misconfig.input_capacity` | 來源影像超過已設定的預處理輸入容量。| 請增加 `input_max_width` 和 `input_max_height`，或在模型階段之前縮放來源影像。|
 | `misconfig.tensor_dtype_missing` | 張量合約缺少其資料類型或格式。| 在上游張量合約中宣告一個受支援的資料類型。|
-| `misconfig.option_out_of_range` | 某個選項對於目前的輸入合約而言無效。| 請將該選項設定為診斷訊息中顯示的範圍內的值。|
+| `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援。 | 使用診斷訊息指出的支援值或範圍。 |
+| `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
 
 ## 建構失敗
 
@@ -98,9 +129,12 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | 程式碼 | 觸發時 | 處理方式 |
 | --- | --- | --- |
 | `runtime.pull` | 由於缺少更具體的錯誤碼，拉取操作失敗。| 請檢查隨附的報告以及第一個上游錯誤。|
+| `runtime.push` | 輸入提交遭拒，且沒有更明確的原因。 | 確認執行個體及其輸入端仍開啟，呼叫 `Run::run` 以同步執行，或提供可安全傳遞的影格。 |
 | `runtime.element_failed` | 管線的某個階段在沒有更明確分類的情況下停止。| 請修正已報告的階段設定及其上游輸入。|
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成。 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證。 |
 | `runtime.unexpected_eos` | 管線在產生必要輸出之前就已達到資料流結束 (EOS)。| 請檢查輸入資料，確認是否過早達到資料流結束，並確認已提供足夠的輸入資料。|
+| `runtime.kernel_binding` | 核心緩衝區繫結不符合已準備的合約。 | 檢查緩衝區範圍、對齊、存取權限、是否保有擁有權，以及所選裝置能否存取。 |
+| `runtime.kernel_dependency` | 上游相依作業在核心執行前失敗。 | 請修正上游錯誤。不要使用受到相依作業失敗影響的輸出。 |
 
 ## I/O 錯誤
 

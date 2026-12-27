@@ -50,6 +50,8 @@ graph.run();  // Blocks until EOS or error.
 
 當您的應用程式擁有迴圈時，請使用 `Graph.build(...)`。
 
+此範例由應用程式提供有限的輸入，且圖形只有一個輸出。關閉輸入後，傳入 `-1` 會在不設逾時的情況下等待下一筆樣本或輸出關閉。發生錯誤時會擲出例外。
+
 ```cpp
 auto run = graph.build();
 
@@ -62,7 +64,7 @@ while (have_more_inputs()) {
 }
 
 run.close_input();
-while (auto out = run.pull("classes", /*timeout_ms=*/1000)) {
+while (auto out = run.pull("classes", /*timeout_ms=*/-1)) {
   consume(*out);
 }
 run.close();

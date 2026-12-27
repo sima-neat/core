@@ -81,9 +81,9 @@ Sample BoxDecode(const Sample& inputs, const simaai::neat::Model& model,
 /**
  * @brief Run BoxDecode and parse each output into typed bounding boxes.
  *
- * This is the structured-result companion to `BoxDecode(...)`. It preserves the
- * list-only public API rule: pass `Sample{sample}` for a single inference
- * output, and read `results.front()` when only one result is expected.
+ * This is the structured-result companion to `BoxDecode(...)`. To pass one inference
+ * output, create an empty `Sample batch` and call `batch.push_back(sample)`. This keeps
+ * a Bundle as one batch entry. Read `results.front()` when only one result is expected.
  */
 BoxDecodeResultList BoxDecodeResults(const Sample& inputs, const simaai::neat::Model& model,
                                      const BoxDecodeOptions& opt);

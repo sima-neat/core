@@ -24,9 +24,7 @@
 <text x="76" y="248" class="fmono fln">1</text>
 <text x="104" y="248" class="fmono fcode" xml:space="preserve">graph = pyneat.graphs.combine([&quot;left&quot;, &quot;rig…</text>
 <text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve">expected = args.streams * args.frames</text>
-<text x="76" y="300" class="fmono fln">3</text>
-<text x="104" y="300" class="fmono fcode" xml:space="preserve">run = graph.build()</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve">run = graph.build()</text>
 </g>
 <g id="code1" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 2 · Push streams</text>
@@ -48,9 +46,9 @@
 <text x="76" y="300" class="fmono fln">3</text>
 <text x="104" y="300" class="fmono fcode" xml:space="preserve">  raise RuntimeError(f&quot;timed out waiting fo…</text>
 <text x="76" y="326" class="fmono fln">4</text>
-<text x="104" y="326" class="fmono fcode" xml:space="preserve">fields = len(bundle.fields)</text>
+<text x="104" y="326" class="fmono fcode" xml:space="preserve">fields = bundle.fields</text>
 <text x="76" y="352" class="fmono fln">5</text>
-<text x="104" y="352" class="fmono fcode" xml:space="preserve">if fields != 2:</text>
+<text x="104" y="352" class="fmono fcode" xml:space="preserve">field_count = len(fields)</text>
 </g>
 </g>
 <g filter="url(#fsh)">

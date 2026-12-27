@@ -22,14 +22,20 @@ int main() {
     in.width = rgb.cols;
     in.height = rgb.rows;
     in.depth = rgb.channels();
+    // A non-live input lets validation preroll the synthetic frame.
+    in.is_live = false;
     graph.add(simaai::neat::nodes::Input(in));
     graph.add(simaai::neat::nodes::Output());
 
     // CORE LOGIC
     // STEP validate-graph
-    // validate() checks the Graph before build() and prints any caps problems.
-    auto report = graph.validate();
+    // This push graph needs a representative input for validation.
+    const auto report = graph.validate(simaai::neat::ValidateOptions{}, rgb);
     std::cout << "validate.error_code=" << report.error_code << "\n";
+    if (!report.error_code.empty()) {
+      std::cerr << "[FAIL] Graph::validate: " << report.repro_note << "\n";
+      return 1;
+    }
     // END STEP
 
     // STEP run-with-measurement
@@ -38,7 +44,7 @@ int main() {
     run_opt.output_memory = simaai::neat::OutputMemory::Owned;
     auto run = graph.build(std::vector<cv::Mat>{rgb}, run_opt);
     simaai::neat::MeasureOptions measure_opt;
-    measure_opt.title = "tutorial 011 diagnosis";
+    measure_opt.title = "tutorial 012 diagnosis";
     auto scope = run.start_measurement(measure_opt);
     simaai::neat::TensorList out = run.run(std::vector<cv::Mat>{rgb}, /*timeout_ms=*/1000);
     if (out.empty())

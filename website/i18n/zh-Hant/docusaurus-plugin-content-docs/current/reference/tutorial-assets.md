@@ -15,38 +15,48 @@ slug: /reference/tutorial-assets
 
 ## 模型封存檔覆寫
 
-當儲存庫內的測試或輔助指令碼需要模型封存檔的路徑，但又不想每次都修改指令時，請使用這些環境變數：
+對於使用共用測試資料解析程式的 C++ 和 Python 模型測試，請設定個別模型的環境變數或共用的備援變數：
 
-| 變數 | 用法 |
+| 變數 | 用途 |
 | --- | --- |
-| `SIMA_RESNET50_TAR` | 針對 ResNet-50 教學和測試，提供每個模型的個別覆寫設定。|
-| `SIMA_MODEL_TAR` | 這是用於模型測試和範例的共享預設模型封存檔。|
-| 當腳本支援時，針對 YOLO 樣式的偵測教學和測試，可以針對每個模型進行覆寫設定。| `SIMA_YOLO_TAR` |
-| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | 教學測試使用的 ResNet-50 封存檔。C++ 教學的 CTest 執行和 Python 教學測試會將它以 `--model` 傳遞給教學程式。|
-| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | 教學測試使用的 YOLOv8s 封存檔，使用方式相同。|
-
-教學指令仍然接受明確的參數。對於單次執行，建議使用 `--model <path>`；如果多個指令需要共享同一個成品，則使用環境變數。
+| `SIMA_RESNET50_TAR` | 使用 ResNet-50 測試資料的測試所需的封存檔。 |
+| `SIMA_YOLO_TAR` | 使用 YOLOv8s 測試資料的測試所需的封存檔。 |
+| `SIMA_MODEL_TAR` | 未設定個別模型的變數時，測試使用的備援封存檔。 |
 
 <ShellCommand prompt="sdk|devkit">
 export SIMA_RESNET50_TAR=/path/to/resnet_50.tar.gz
 export SIMA_YOLO_TAR=/path/to/yolo_v8s.tar.gz
+</ShellCommand>
+
+教學測試使用另一組變數，並透過 `--model` 將封存檔傳給教學程式：
+
+| 變數 | 用途 |
+| --- | --- |
+| `SIMA_NEAT_TUTORIAL_MODEL_RESNET` | C++ 教學的 CTest 執行與 Python 教學測試使用的 ResNet-50 封存檔。 |
+| `SIMA_NEAT_TUTORIAL_MODEL_YOLO` | C++ 教學的 CTest 執行與 Python 教學測試使用的 YOLOv8s 封存檔。 |
+| `SIMA_NEAT_TUTORIAL_MODEL_MIPI` | 以 `SIMA_NEAT_TEST_MIPI_CAMERA=1` 啟用的相機教學 pytest 所需的模型封存檔。 |
+
+<ShellCommand prompt="sdk|devkit">
 export SIMA_NEAT_TUTORIAL_MODEL_RESNET=/path/to/resnet_50.tar.gz
 export SIMA_NEAT_TUTORIAL_MODEL_YOLO=/path/to/yolo_v8s.tar.gz
 </ShellCommand>
 
-若未設定教學測試變數，C++ 教學的 CTest 執行會使用 `/tmp/resnet_50.tar.gz` 和 `/tmp/yolo_v8s.tar.gz`。準備方式請參閱[教學設定](/tutorials/before-you-run)。
+使用預設的教學模型目錄且未設定教學覆寫變數時，ResNet-50 和 YOLOv8s 的 C++ 教學 CTest 分別使用 `/tmp/resnet_50.tar.gz` 和 `/tmp/yolo_v8s.tar.gz`。準備方式請參閱[教學設定](/tutorials/before-you-run)。
+
+直接執行教學程式時，請明確傳入 `--model <path>`。
 
 ## 常見的程式碼庫路徑
 
-儲存庫內的測試和範例通常會搜尋以下目錄： `tmp/` 位於儲存庫的根目錄中。最常見的路徑如下：
+下列路徑相對於資源的根目錄。這些路徑只供表中列出的測試或輔助程式使用，不是模型封存檔的通用搜尋路徑。
 
-| 資產 | 常用的程式碼目錄路徑 |
+| 測試或輔助程式 | 資源路徑 |
 | --- | --- |
-| ResNet-50 模型封存檔 | `tmp/resnet_50.tar.gz` |
-| YOLOv8s 模型封存檔 | `tmp/yolo_v8s.tar.gz` |
-| COCO 範例圖片 | `tmp/coco_sample.jpg` |
+| 僅搜尋本機的 C++ ResNet-50 測試資料輔助程式 | `tmp/resnet_50_mpk.tar.gz` |
+| 僅搜尋本機的 C++ YOLOv8s 測試資料輔助程式 | `tmp/yolo_v8s_mpk.tar.gz` |
+| YOLOv8s 算繪整合測試（未傳入模型引數時的預設路徑） | `tmp/yolo_v8s.tar.gz` |
+| COCO 範例影像輔助程式 | `tmp/coco_sample.jpg` |
 
-已安裝的教學程式可以從「extras」資料夾中執行。在這種情況下，如果模型和圖片的路徑不在 `/tmp` 之下，請明確地傳遞這些路徑。
+您可以從 extras 資料夾執行已安裝的教學程式。直接執行時，請明確傳入模型和影像的路徑。
 
 ## 模型提取控制項
 

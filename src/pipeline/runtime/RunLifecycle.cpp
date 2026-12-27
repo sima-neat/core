@@ -186,6 +186,32 @@ void runtime::RunCore::stop() {
       }
     }
   }
+  if (st->pipeline.bus_watch_thread.joinable()) {
+    // The watch ends within one poll of stop_requested; the bound covers one still reporting.
+    constexpr int kBusWatchStopTimeoutMs = 2000;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kBusWatchStopTimeoutMs);
+    while (!st->pipeline.bus_watch_done.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (st->pipeline.bus_watch_done.load(std::memory_order_acquire)) {
+      st->pipeline.bus_watch_thread.join();
+    } else {
+      if (abort_on_hung_stop_threads()) {
+        std::fprintf(stderr,
+                     "[PIPELINE] stop: bus watch did not exit after %dms; aborting "
+                     "(SIMA_PIPELINE_ABORT_ON_HUNG_STOP_THREADS=1)\n",
+                     kBusWatchStopTimeoutMs);
+        std::terminate();
+      }
+      std::fprintf(stderr,
+                   "[PIPELINE] stop: bus watch did not exit after %dms; detaching it and "
+                   "continuing\n",
+                   kBusWatchStopTimeoutMs);
+      st->pipeline.bus_watch_thread.detach();
+    }
+  }
   if (st->pipeline.input_thread.joinable()) {
     const int timeout_ms =
         std::max(0, pipeline_internal::env_int("SIMA_PIPELINE_INPUT_THREAD_STOP_TIMEOUT_MS", 2000));
@@ -269,7 +295,8 @@ void runtime::RunCore::close() {
   }
   const int drain_ms = pipeline_internal::env_int("SIMA_PIPELINE_DRAIN_BEFORE_TEARDOWN_MS", 1500);
   const int drain_min_outputs = pipeline_internal::env_int("SIMA_PIPELINE_DRAIN_MIN_OUTPUTS", 1);
-  if (drain_ms > 0 && st->pipeline.supports_pull && !st->pipeline.stream.can_push() &&
+  if (drain_ms > 0 && !st->stop_started && st->pipeline.supports_pull &&
+      !st->pipeline.supports_push &&
       st->outputs_pulled.load(std::memory_order_relaxed) <= drain_min_outputs) {
     // EOS must reach stateful decoder/encoder elements while the pipeline is
     // still running.  Stopping first destroys their channels and turns the
@@ -334,15 +361,6 @@ void runtime::RunCore::close() {
         if (!mf_str.empty()) {
           oss << "Model fragments: " << mf_str << "\n";
         }
-        if (!diag->next_cpu_decisions.empty()) {
-          oss << "Next CPU decisions:\n";
-          for (const auto& d : diag->next_cpu_decisions) {
-            oss << "  - node=" << d.node_index << " kind=" << d.node_kind;
-            if (!d.node_label.empty())
-              oss << " label=" << d.node_label;
-            oss << " next_cpu=" << d.next_cpu << " applied=" << (d.applied ? "1" : "0") << "\n";
-          }
-        }
       }
 
       const int queue2_depth = (diag && diag->queue2_enabled)
@@ -366,21 +384,7 @@ void runtime::RunCore::close() {
         oss << "num_buffers_mla=" << num_mla << "\n";
       }
 
-      RunStats run_stats;
-      run_stats.inputs_enqueued = st_ref.inputs_enqueued.load();
-      run_stats.inputs_dropped = st_ref.inputs_dropped.load();
-      run_stats.inputs_pushed = st_ref.inputs_pushed.load();
-      run_stats.outputs_ready = st_ref.outputs_ready.load();
-      run_stats.outputs_pulled = st_ref.outputs_pulled.load();
-      run_stats.outputs_dropped = st_ref.outputs_dropped.load();
-      {
-        std::lock_guard<std::mutex> lock(st_ref.latency_mu);
-        if (st_ref.latency_count > 0) {
-          run_stats.avg_latency_ms = st_ref.latency_mean_ms;
-          run_stats.min_latency_ms = st_ref.latency_min_ms;
-          run_stats.max_latency_ms = st_ref.latency_max_ms;
-        }
-      }
+      const RunStats run_stats = st_ref.stats();
 
       oss << "RunStats: inputs_enqueued=" << run_stats.inputs_enqueued
           << " inputs_dropped=" << run_stats.inputs_dropped
