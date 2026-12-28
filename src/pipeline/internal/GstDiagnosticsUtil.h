@@ -84,8 +84,8 @@ public:
   BusErrorObserver(const BusErrorObserver&) = delete;
   BusErrorObserver& operator=(const BusErrorObserver&) = delete;
 
-  // Throws the errors seen since the last call as throw_if_bus_error() would. Takes no pipeline
-  // or teardown lock, so it is safe while the stream is stopping.
+  // Throws the errors seen since the last call, or a stalled decoder pool, as throw_if_bus_error()
+  // would. Takes no pipeline or teardown lock, so it is safe while the stream is stopping.
   void throw_if_error(const std::shared_ptr<DiagCtx>& diag, const char* where);
   // Stops recording and drops what was not reported. Call it when the last reader ends.
   void close();

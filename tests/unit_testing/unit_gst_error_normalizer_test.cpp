@@ -647,6 +647,17 @@ void require_decoder_pool_shortfall_escalation() {
         },
         error_codes::kOptionOutOfRange, "num_buffers");
   }
+  {
+    // A source-built run without an Output only observes its bus, as the sink watches do.
+    ShortfallFixture fixture("shortfall_observed", 5, 3);
+    const auto observer = pipeline_internal::BusErrorObserver::attach(fixture.pipeline);
+    require(observer != nullptr, "the observer must attach to the fixture's bus");
+    fixture.post_warning();
+    observer->throw_if_error(diag, "shortfall_observed");
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    require_neat_error([&] { observer->throw_if_error(diag, "shortfall_observed"); },
+                       error_codes::kOptionOutOfRange, "num_buffers");
+  }
   for (const bool output_follows : {true, false}) {
     // A slow producer: the window has passed since the warning with 7 of the pool's 8 frames in.
     // The eighth starts the window, so only a full window without output after it is a stall.

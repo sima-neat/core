@@ -991,10 +991,12 @@ struct BusErrorObserver::Seen {
   std::mutex mu;
   std::vector<GstMessage*> errors; // owned references
   bool closed = false;
+  GWeakRef pipeline; // for a decoder pool stall, which posts only a WARNING (#1562)
 
   ~Seen() {
     for (GstMessage* msg : errors)
       gst_message_unref(msg);
+    g_weak_ref_clear(&pipeline);
   }
 };
 
@@ -1005,12 +1007,22 @@ std::shared_ptr<BusErrorObserver> BusErrorObserver::attach(GstElement* pipeline)
 
   auto observer = std::shared_ptr<BusErrorObserver>(new BusErrorObserver());
   observer->seen_ = std::make_shared<Seen>();
+  g_weak_ref_init(&observer->seen_->pipeline, pipeline);
   observer->bus_ = bus;
   // The signal runs on the posting thread and leaves the message on the bus. The handler owns
   // a reference to Seen, so an emission still running after the disconnect stays valid.
   gst_bus_enable_sync_message_emission(bus);
-  const auto on_error = +[](GstBus*, GstMessage* msg, gpointer data) {
+  const auto on_message = +[](GstBus*, GstMessage* msg, gpointer data) {
     Seen& seen = **static_cast<std::shared_ptr<Seen>*>(data);
+    if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_WARNING) {
+      GstElement* pipeline = GST_ELEMENT(g_weak_ref_get(&seen.pipeline));
+      note_bus_warning(pipeline, msg);
+      if (pipeline)
+        gst_object_unref(pipeline);
+      return;
+    }
+    if (GST_MESSAGE_TYPE(msg) != GST_MESSAGE_ERROR)
+      return;
     std::lock_guard<std::mutex> lock(seen.mu);
     // drain_bus() posts a popped ERROR back, which emits the signal for it a second time.
     if (seen.closed || std::find(seen.errors.begin(), seen.errors.end(), msg) != seen.errors.end())
@@ -1020,7 +1032,7 @@ std::shared_ptr<BusErrorObserver> BusErrorObserver::attach(GstElement* pipeline)
   const auto drop_seen =
       +[](gpointer data, GClosure*) { delete static_cast<std::shared_ptr<Seen>*>(data); };
   observer->handler_ =
-      g_signal_connect_data(bus, "sync-message::error", G_CALLBACK(on_error),
+      g_signal_connect_data(bus, "sync-message", G_CALLBACK(on_message),
                             new std::shared_ptr<Seen>(observer->seen_), drop_seen, GConnectFlags{});
   return observer;
 }
@@ -1053,8 +1065,15 @@ void BusErrorObserver::throw_if_error(const std::shared_ptr<DiagCtx>& diag, cons
     std::lock_guard<std::mutex> lock(seen_->mu);
     messages.swap(seen_->errors);
   }
-  if (messages.empty())
-    return;
+  if (messages.empty()) {
+    GstElement* pipeline = GST_ELEMENT(g_weak_ref_get(&seen_->pipeline));
+    GstMessage* stall = pipeline ? pop_error_for_decoder_pool_shortfall(pipeline) : nullptr;
+    if (pipeline)
+      gst_object_unref(pipeline);
+    if (!stall)
+      return;
+    messages.push_back(stall);
+  }
   throw_error_messages(std::move(messages), nullptr, diag, where);
 }
 
