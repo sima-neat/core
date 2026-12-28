@@ -126,6 +126,10 @@ model = pyneat.Model(model_path, options)
 </CodeTab>
 </CodeTabs>
 
+:::tip
+Для `InputKind::Image` (`pyneat.InputKind.Image`) додайте модель між публічними входом і виходом графа викликом `graph.add(model)`. Модель надає маршрут, вибраний для її архіву й параметрів. Ланцюжок Preproc → MLA → DetessDequant класифікатора не є шаблоном для всіх моделей зображень. Якщо явно складаєте етапи, спершу перевірте визначений маршрут. Вхід зображення не забороняє явних етапів: етапи Preproc, MLA і DetessDequant того самого `Model` також збираються, якщо вони є в його маршруті. Див. **Перевірка плану маршруту** та **Використання моделі в графі** нижче.
+:::
+
 Дотримуйтеся чіткості налаштувань: не встановлюйте значення за замовчуванням або застарілі поля, якщо вони не змінюють контракт, який вам потрібен. Якщо метадані тензора або зображення вже містять інформацію про вихідний формат, уникайте повторення цієї інформації, якщо тільки на сторінці не пояснюється, чому це необхідно.
 
 ### Довідник полів декодування виявлення
@@ -689,6 +693,31 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+Ви можете налаштувати runner без початкового входу, не передаючи список вхідних даних. Для типового маршруту використовуйте `model.build(options)` у C++ або `model.build(run_options=options)` у Python. Щоб налаштувати runner для певного маршруту, передайте обидва об’єкти параметрів:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build_with_route_options(route, options)
+```
+
+</CodeTab>
+</CodeTabs>
+
 Передайте у збірку початковий зразок (seed), коли фактичний вхід має підтвердити сумісність форми, формату або корисних даних ще до першого робочого push:
 
 <CodeTabs>
@@ -964,7 +993,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | Упаковані рамки як тензори | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | Упаковані рамки як типізовані записи | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | Упакована поза | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| Упакована сегментація | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| Упакована сегментація | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. За наявності метаданих попередньої обробки рамки подано в пікселях джерела, а маски YOLO — у сітці моделі. Див. [Як накладати маски YOLO](/reference/boxdecode_decode_types#overlay-yolo-masks). |
 
 Використовуйте декодування тензорів, коли наступний етап потребує тензорів. Використовуйте типізоване декодування, коли коду застосунку потрібні записи з `x1`, `y1`, `x2`, `y2`, `score` та `class_id`.
 

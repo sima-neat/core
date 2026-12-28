@@ -203,7 +203,7 @@ for spec in model.output_specs():
 | 以張量形式打包的框 | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 每個輸入一個 float32 `[N, 6]` 張量：`x1`、`y1`、`x2`、`y2`、`score`、`class_id` |
 | 以類型記錄形式打包的一個框張量 | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | 包含 `boxes` 記錄和保留原始位元組的 `BoxDecodeResult` |
 | 打包的姿勢 | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 框加上關鍵點 |
-| 打包的分割 | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 框加上遮罩 |
+| 打包的分割 | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 邊界框與遮罩。有預處理中繼資料時，邊界框以來源像素為單位，YOLO 遮罩使用模型網格。請參閱[疊加 YOLO 遮罩](/reference/boxdecode_decode_types#overlay-yolo-masks) |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)

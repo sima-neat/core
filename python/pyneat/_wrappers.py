@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from operator import index
 from warnings import warn
 
 _LEGACY_MEMORY_NAMES = {"a65": "cpu", "ev74": "dsp", "cvu": "dsp", "sima_cvu": "dsp"}
@@ -130,6 +131,44 @@ def _tensor_list_from_sequence(core, value, *, copy: bool = False, layout=None,
           memory=memory,
       ))
   return out
+
+
+class _RequestList(list):
+  """A request collection that converts inserted values before modifying the list."""
+
+  __slots__ = ("_convert",)
+
+  def __init__(self, convert, values=()):
+    self._convert = convert
+    super().__init__([convert(item) for item in values])
+
+  def append(self, value):
+    super().append(self._convert(value))
+
+  def insert(self, position, value):
+    super().insert(position, self._convert(value))
+
+  def extend(self, values):
+    super().extend([self._convert(item) for item in values])
+
+  def __setitem__(self, position, value):
+    if isinstance(position, slice):
+      value = [self._convert(item) for item in value]
+    else:
+      value = self._convert(value)
+    super().__setitem__(position, value)
+
+  def __iadd__(self, values):
+    self.extend(values)
+    return self
+
+  def __imul__(self, count):
+    count = index(count)
+    if count > 0:
+      self.extend(list(self) * (count - 1))
+    else:
+      self.clear()
+    return self
 
 
 def install_wrappers(core) -> None:

@@ -34,6 +34,7 @@
 #include "pipeline/internal/sima/TensorSemanticsUtil.h"
 #include "pipeline/internal/sima/stagesemantics/SsdRecipeId.h"
 #include "pipeline/internal/sima/SuperPointContract.h"
+#include <simaai/scheduler/client/error.h>
 #include <simaai/scheduler/client/frame_layout.h>
 #include <ev/ev_tensor_abi.h>
 
@@ -597,6 +598,8 @@ struct ManifestBuildDiagnostics {
   // The first error's specific code; empty (or a first error without one) selects
   // misconfig.pipeline_shape.
   std::string error_code;
+  /// First structured kernel error behind `errors`, if one of them has it.
+  std::optional<::simaai::scheduler::client::Error> preparation_error;
 };
 
 /// Parse a GStreamer launch string into a list of `PipelineElementSpec`s.

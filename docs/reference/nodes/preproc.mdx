@@ -318,14 +318,18 @@ For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mappi
 
 Important metadata fields include:
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: the source frame
+- `resized_width` / `resized_height`: the model canvas, padding included
+- `scaled_width` / `scaled_height`: the image content placed on the canvas
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: the Letterbox margins around that content
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` transform fields
+- `affine_*`: the model-to-original transform; for Crop and ROI inputs, use it rather than
+  the sizes and pads
 - `roi_list_enabled`, `rois`, `roi_affines`, and ROI count/capacity fields
+
+Tensors computed from the frame, such as a model's outputs, can carry the same
+`semantic.preprocess`; see [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks).
 
 ## Troubleshooting
 

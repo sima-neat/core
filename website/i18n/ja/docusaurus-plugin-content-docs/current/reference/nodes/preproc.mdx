@@ -318,14 +318,16 @@ YOLO のポーズ推定とセグメンテーションでは、`SimaBoxDecode` �
 
 重要なメタデータフィールドには、以下のようなものがあります。
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: ソースフレーム
+- `resized_width` / `resized_height`: パディングを含むモデルキャンバス
+- `scaled_width` / `scaled_height`: キャンバス上に配置された画像領域
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: その画像領域の周囲の Letterbox の余白
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` 変換フィールド
+- `affine_*`: モデル座標から元画像座標への変換。Crop と ROI の入力では、サイズやパディングではなくこれを使用します
 - `roi_list_enabled`、`rois`、`roi_affines`、およびROIの数/容量フィールド
+
+フレームから計算されたテンソル（モデルの出力など）も同じ `semantic.preprocess` を持つことがあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください。
 
 ## トラブルシューティング
 

@@ -202,7 +202,7 @@ for spec in model.output_specs():
 | Запаковані рамки (boxes) у вигляді тензорів | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Один тензор float32 `[N, 6]` на кожен вхід: `x1`, `y1`, `x2`, `y2`, `score`, `class_id` |
 | Один тензор запакованих рамок як типізовані записи | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `BoxDecodeResult` із записами `boxes` і збереженими сирими байтами |
 | Запакована поза | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Рамки та ключові точки |
-| Запакована сегментація | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Рамки та маски |
+| Запакована сегментація | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | Рамки й маски. За наявності метаданих попередньої обробки рамки подано в пікселях джерела, а маски YOLO — у сітці моделі. Див. [Як накладати маски YOLO](/reference/boxdecode_decode_types#overlay-yolo-masks) |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)

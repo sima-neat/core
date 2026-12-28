@@ -135,7 +135,7 @@ NV12 텐서에는 평면이 있으므로 `to_numpy()`나 DLPack 내보내기를 
 | 그래프 진단 기능을 제어합니다. | `VerboseOptions` | 먼저 실제 운영 환경에서의 결과물을 확인합니다. 문제 해결을 위한 증거를 수집할 때만 디버그 출력을 활성화합니다. |
 | 출력 대기열 동작을 선택하세요. | `OutputOptions::Latest()`, `EveryFrame(...)` 또는 `Clocked(...)` | 신선도, 완벽함 또는 지정된 배송 시간을 선택하세요. |
 | 실시간 그래프 조각을 연결합니다. | `GraphLinkOptions`와 함께 `RealtimeLatestByStream`을 사용합니다. | 각 스트림을 최신 상태로 유지하면서 디코딩된 프레임의 전송을 제어합니다. |
-| 바인딩된 콜백 작업 | `callback_timeout_ms` | C++ 콜백 스타일의 출력 처리 방식을 사용하여 콜백 함수의 실행 속도가 느려 그래프 문제로 오인되는 상황을 방지합니다. |
+| 소스 출력 가져오기 대기 시간 설정 | `callback_timeout_ms` | 한 번의 가져오기 호출에 적용되는 대기 시간입니다. 시간 제한에 도달하면 다시 시도하며, 콜백 자체의 실행 시간은 제한하지 않습니다. |
 | 고급 실행을 조정합니다. | `advanced_execution` | 기본 그래프에 측정된 기준선이 설정된 후에만 사용하십시오. |
 | A65 커널 실행 스레드 제한 | `kernel_runner_a65_workers` | 기본값 `2`, 허용 범위 `1`–`64`. 그래프의 수치 연산 A65 단계에 적용되며 EV74나 MLA에는 적용되지 않습니다. |
 
@@ -281,6 +281,31 @@ print(report.to_json())
 </CodeTabs>
 
 `ValidateOptions.parse_launch`는 생성된 파이프라인 문자열을 확인합니다. `ValidateOptions.enforce_names`는 이름이 지정되지 않았거나 예상치 못한 요소를 감지합니다. 그래프 옵션을 변경하기 전에 보고서를 참조하십시오. 먼저 증거를 확인하고, 그 후에 세부 설정을 조정하십시오.
+
+### 애플리케이션 입력으로 그래프 검증 {#validate-with-app-input}
+
+선형 푸시 그래프에서는 `InputOptions`와 일치하는 프레임 하나를 전달하세요. Python 오버로드에는 `Tensor` 또는 DLPack 호환 값 하나만 담긴 리스트나 튜플을 전달합니다.
+
+```python
+import numpy as np
+import pyneat
+
+options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
+options.format = pyneat.Format.RGB
+options.width, options.height, options.depth = 32, 24, 3
+options.is_live = False
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.input("in", options))
+graph.add(pyneat.nodes.output("out"))
+
+frame = np.zeros((24, 32, 3), dtype=np.uint8)
+report = graph.validate(pyneat.ValidateOptions(), [frame])
+print(report.to_json())
+```
+
+행 패딩 없이 조밀한 HW 또는 HWC로 배치된 1채널 또는 3채널 `uint8` 이미지, 또는 `float32` 텐서를 사용하세요. 원시 배열의 형상으로 레이아웃을 판별할 수 없다면 레이아웃을 지정한 `Tensor`를 전달하세요. 검증 과정에서 CHW를 전치하지 않습니다. 이미지 입력에는 위 예제처럼 `payload_type`을 `Image`로 설정하세요. `Auto`로 두면 이미지 형식이 없는 배열은 텐서로 읽힙니다. `InputOptions.format`을 명시한 이미지 입력에서는 이미지 형식을 지정한 `Tensor`가 `run()`과 마찬가지로 그 형식과 일치해야 하며, 일치하지 않으면 `NeatError`가 발생합니다. 바인딩에서는 호환되는 CPU 스토리지를 복사 없이 참조할 수 있지만, 네이티브 검증은 프리롤용으로 입력을 준비할 수 있습니다. `parse_launch=False`일 때는 구조만 검사하며, 입력을 실제로 받을 수 있는지는 확인하지 않습니다.
 
 ## 그래프 작성
 
@@ -753,9 +778,34 @@ adapter.connect("raw", "image");                   // pass data directly between
 | `graph.custom(...)` | C++과 파이썬 | 선형 그래프에 백엔드 조각을 연결해야 합니다. |
 | `nodes::Custom(...)` / `pyneat.nodes.custom(...)` | C++과 파이썬 | 명시적인 토폴로지 내부에 사용자 지정 노드가 필요합니다. |
 | `run_rtsp(...)` | C++과 파이썬 | 이 그래프는 RTSP를 통해 H.264 출력을 제공해야 합니다. |
-| `set_tensor_callback(...)` | C++ | C++ 코드는 풀 루프 대신 콜백 기반의 텐서 소비 방식을 사용해야 합니다. 콜백 지연 시간이 중요한 경우 `GraphOptions.callback_timeout_ms`와 함께 사용하십시오. |
+| `set_tensor_callback(...)` | C++ 및 Python | 가져오기 루프를 작성하지 않고 소스 그래프의 단일 텐서 출력을 받습니다. |
 
 우선 공개 노드와 그룹을 사용하는 것이 좋습니다. 해당 작업에 사용할 안정적인 노드가 없을 때만 사용자 지정 조각을 사용하는 것을 고려하십시오.
+
+### 콜백으로 소스 출력 받기 {#consume-source-output-with-a-callback}
+
+샘플마다 텐서 하나를 출력하는 소스 그래프에서는 콜백을 등록한 후 `graph.run_source()` 또는 입력 없는 `graph.run()`을 호출하세요. 콜백은 호출한 스레드에서 실행됩니다. 계속 받으려면 `True`, 중단하려면 `False`를 반환하세요. 콜백은 출력과 스토리지를 공유하는 소유권 있는 `Tensor` 값을 받습니다. 이 값을 보관하면 스토리지도 유지됩니다.
+
+```python
+graph = pyneat.Graph()
+graph.custom_with_role(
+    "videotestsrc num-buffers=1 ! video/x-raw,format=RGB,width=320,height=240",
+    pyneat.InputRole.Source,
+)
+graph.add(pyneat.nodes.output("out"))
+
+def show_shape(tensor):
+    print(tensor.shape)
+    return False
+
+graph.set_tensor_callback(show_shape)
+try:
+    graph.run_source()
+finally:
+    graph.set_tensor_callback(None)
+```
+
+콜백의 설정과 해제는 실행 사이에만 하세요. 콜백 안에서 같은 그래프의 소스 실행을 다시 시작하지 마세요. 사용이 끝나면 `None`으로 콜백을 해제하세요. 특히 콜백이 그래프를 참조하는 경우에 필요합니다. 콜백에서 발생한 Python 예외는 호출자에게 전달됩니다. 그래프에 콜백이 저장되지 않으므로 그래프를 불러온 뒤 다시 등록하세요.
 
 ### 그래프 정의를 저장하고 다시 로드합니다.
 

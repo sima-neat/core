@@ -250,7 +250,6 @@ bool pipeline_or_graph_debug_enabled();
 bool push_ref_debug_enabled();
 bool push_fail_debug_enabled();
 bool push_fail_detail_enabled();
-bool drop_holder_after_push_enabled();
 bool inputstream_push_timing_enabled();
 bool eos_debug_enabled();
 bool appsink_cb_debug_enabled();
@@ -277,7 +276,6 @@ std::string push_fail_context(const char* where, const Sample& msg, const Sample
                               const InputOptions& opt,
                               const std::optional<int64_t>& input_seq_override,
                               const std::optional<int64_t>& orig_input_seq_override);
-void maybe_drop_holder_after_push(const simaai::neat::Tensor& tensor, const char* where);
 
 void apply_default_port_name(Sample& out, const InputOptions& opt);
 void log_appsink_sample_refs(const char* tag, GstSample* sample, std::size_t queue_size);

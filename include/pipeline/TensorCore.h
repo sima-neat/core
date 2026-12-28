@@ -330,19 +330,34 @@ struct PreprocessAffine {
  * When the framework's preprocess stage resizes/letterboxes/normalizes an input image, it
  * records what it did into this struct and attaches it as `Tensor::semantic.preprocess`. The
  * downstream BoxDecode (and any user code) uses these fields to map model-space coordinates
- * (e.g., detected boxes in 640×640) back to original image coordinates.
+ * (e.g., detected boxes in 640×640) back to original image coordinates. Tensors computed from
+ * that frame, such as a model's outputs, can carry the same optional facts.
  *
  * The `affine_*` fields encode the full 2×3 affine transform from model input coordinates
  * to original image coordinates, matching preprocess publication and ROI affine metadata.
+ * For Crop and ROI inputs the affine is the mapping to use; the sizes and pads do not imply it.
+ * Unwritten `affine_*` fields read as the identity, so an identity can also mean that no
+ * transform was published. Code that must tell the two apart can treat an identity as a transform
+ * only when the placement confirms it: the source (the selected ROI, or the whole frame) sits
+ * unscaled at the same position on the canvas. An unscaled Crop that removes exactly one row, one
+ * column or both has a real identity that this check cannot confirm. BoxDecode applies its own
+ * rule per decode profile.
+ *
+ * Sizes, per resize mode and publisher (the canvas is the model input, padding included):
+ * - Preproc, every mode: `resized_*` is the canvas, `scaled_*` the placed content, pads around it.
+ * - Older producers, Letterbox: `resized_*` is the content before padding and `scaled_*` is 0.
+ * - `InputOptions::preprocess_meta`, Crop: `scaled_*` is the source scaled to cover the canvas,
+ *   before the crop.
+ * On each axis the canvas is `(scaled > 0 ? scaled : resized) + pads`; for Crop it is `resized_*`.
  * @ingroup tensors
  */
 struct PreprocessRuntimeMeta {
   int original_width = 0;  ///< Width of the source frame in pixels before preprocess.
   int original_height = 0; ///< Height of the source frame in pixels before preprocess.
-  int resized_width = 0;   ///< Width after the resize step (before any padding).
-  int resized_height = 0;  ///< Height after the resize step (before any padding).
-  int scaled_width = 0;    ///< Width after scaling (resize × additional scale factor).
-  int scaled_height = 0;   ///< Height after scaling (resize × additional scale factor).
+  int resized_width = 0;   ///< Canvas width from Preproc; see the size rules above.
+  int resized_height = 0;  ///< Canvas height from Preproc; see the size rules above.
+  int scaled_width = 0;    ///< Placed content width from Preproc; see the size rules above.
+  int scaled_height = 0;   ///< Placed content height from Preproc; see the size rules above.
   int pad_left = 0;        ///< Letterbox padding added on the left edge, in pixels.
   int pad_right = 0;       ///< Letterbox padding added on the right edge, in pixels.
   int pad_top = 0;         ///< Letterbox padding added on the top edge, in pixels.
@@ -425,7 +440,7 @@ struct Semantic {
   std::optional<DetectionSpec> detection;    ///< Set for detection-decoder outputs (BBOX, etc.).
   std::optional<FeatureSpec> feature;        ///< Set for feature-extractor outputs.
   std::optional<PreprocessRuntimeMeta>
-      preprocess; ///< Set when the tensor was produced by a preprocess stage.
+      preprocess; ///< Set when the tensor, or the frame it was computed from, was preprocessed.
 };
 
 /**
@@ -520,7 +535,8 @@ struct TensorBuffer {
   Device device{};                         ///< Where the buffer is accessible.
   std::size_t size_bytes = 0;              ///< Total backing-memory size in bytes.
   std::shared_ptr<void>
-      holder; ///< Lifetime guard (shared_ptr that owns/refcounts the underlying memory).
+      holder; ///< Lifetime guard (shared_ptr that owns/refcounts the underlying memory). A copy
+              ///< does not guarantee a zero-copy output's loan credit; keep the Tensor for that.
   void* data =
       nullptr; ///< Optional direct pointer (some storage kinds set this; others rely on `map_fn`).
   std::function<Mapping(MapMode)>
@@ -536,7 +552,8 @@ struct TensorBuffer {
    *
    * If the storage has a custom `map_fn`, calls it. Otherwise, returns a Mapping wrapping
    * the bare `data` pointer. Always sets `keepalive` to the buffer's `holder` so the
-   * Mapping safely outlives buffer destruction.
+   * Mapping safely outlives buffer destruction. It does not guarantee a zero-copy output's
+   * loan credit; a Mapping from `Tensor::map` keeps it.
    */
   Mapping map(MapMode mode) const {
     Mapping mapping;

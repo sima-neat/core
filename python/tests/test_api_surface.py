@@ -2030,6 +2030,8 @@ def test_error_code_constants_present():
     "ERROR_INPUT_CAPACITY": "misconfig.input_capacity",
     "ERROR_TENSOR_DTYPE_MISSING": "misconfig.tensor_dtype_missing",
     "ERROR_OPTION_OUT_OF_RANGE": "misconfig.option_out_of_range",
+    "ERROR_KERNEL_REQUEST": "misconfig.kernel_request",
+    "ERROR_KERNEL_UNSUPPORTED": "misconfig.kernel_unsupported",
     "ERROR_PARSE_LAUNCH": "build.parse_launch",
     "ERROR_PIPELINE_SYNTAX": "build.pipeline_syntax",
     "ERROR_PLUGIN_MISSING": "build.plugin_missing",
@@ -2039,6 +2041,8 @@ def test_error_code_constants_present():
     "ERROR_RUNTIME_ELEMENT_FAILED": "runtime.element_failed",
     "ERROR_OUTPUT_TIMEOUT": "runtime.output_timeout",
     "ERROR_UNEXPECTED_EOS": "runtime.unexpected_eos",
+    "ERROR_KERNEL_BINDING": "runtime.kernel_binding",
+    "ERROR_KERNEL_DEPENDENCY": "runtime.kernel_dependency",
     "ERROR_IO_PARSE": "io.parse",
     "ERROR_IO_OPEN": "io.open",
     "ERROR_FILE_NOT_FOUND": "io.file_not_found",
@@ -2151,6 +2155,71 @@ def test_native_build_overload_marker_present():
 
   assert bool(getattr(core, "_HAS_NATIVE_BUILD_OBJECT_OVERLOADS", False))
 
+
+@pytest.mark.parametrize("form", ["run_pos", "run_kw", "route_pos", "route_kw", "alias_pos", "alias_kw"])
+def test_model_unseeded_build_forwards_options(form):
+  opt = pyneat.ModelOptions()
+  opt.preprocess.kind = pyneat.InputKind.Image
+  opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
+  opt.preprocess.input_max_width = opt.preprocess.input_max_height = 224
+  opt.preprocess.input_max_depth = 3
+  opt.preprocess.preset = pyneat.NormalizePreset.ImageNet
+  model = pyneat.Model(str(_strict_resnet50_model_path()), opt)
+  route = pyneat.ModelRouteOptions()
+  run_opt = pyneat.RunOptions()
+  run_opt.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+  build = {
+      "run_pos": lambda: model.build(run_opt),
+      "run_kw": lambda: model.build(run_options=run_opt),
+      "route_pos": lambda: model.build(route, run_opt),
+      "route_kw": lambda: model.build(route_options=route, run_options=run_opt),
+      "alias_pos": lambda: model.build_with_route_options(route, run_opt),
+      "alias_kw": lambda: model.build_with_route_options(options=route, run_options=run_opt),
+  }[form]
+
+  run_opt.queue_depth = -2
+  with pytest.raises(pyneat.NeatError, match=r"RunOptions\.queue_depth must be -1 \(preset default\) or >= 0") as invalid:
+    build()
+  assert invalid.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+  run_opt.queue_depth = 1
+  if not form.startswith("run_"):
+    route.output.max_buffers = -1
+    with pytest.raises(pyneat.NeatError, match=r"OutputOptions\.max_buffers must be >= 0") as invalid:
+      build()
+    assert invalid.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    route.output.max_buffers = 0
+
+  tensor = pyneat.Tensor.from_numpy(np.full((224, 224, 3), 80, dtype=np.uint8),
+                                    copy=True, image_format=pyneat.PixelFormat.RGB)
+  sample = pyneat.Sample()
+  sample.kind = pyneat.SampleKind.Tensor
+  sample.tensor = tensor
+  runner = build()
+  try:
+    for submit, inputs in ((runner.push, [tensor]), (runner.try_push_tensors, [tensor]),
+                           (runner.try_push_samples, sample)):
+      assert submit(inputs)
+      output = runner.pull(30000)
+      assert output is not None and (output.tensor is not None or output.tensors)
+      del output
+  finally:
+    runner.close()
+
+  if form == "route_pos":
+    for legacy_build in (lambda: model.build(), lambda: model.build_with_route_options(options=route),
+                         lambda: model.build([tensor]), lambda: model.build((tensor,))):
+      legacy_build().close()
+    for wrong in (lambda: model.build(run_options=route), lambda: model.build(route_options=route),
+                  lambda: model.build_with_route_options(route_options=route, run_options=run_opt)):
+      with pytest.raises(TypeError):
+        wrong()
+    for bare in (tensor, sample):
+      with pytest.raises(RuntimeError, match="expects"):
+        model.build(bare)
+    with pytest.raises(TypeError, match=r"build_with_route_options\(route\)"):
+      model.build(route)
+    with pytest.raises((RuntimeError, pyneat.NeatError), match="empty tensor list"):
+      model.build([])
 
 
 def test_model_build_accepts_numpy_without_type_error():
