@@ -359,6 +359,34 @@ RUN_TEST(
         require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
                            simaai::neat::error_codes::kOptionOutOfRange,
                            "SimaEncode: profile is unsupported for the selected codec");
+        invalid = base;
+        invalid.bitrate_kbps = 0;
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: bitrate_kbps must be positive");
+        invalid = base;
+        invalid.rate_control = "abr";
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: rate_control must be vbr or cbr");
+        invalid = base;
+        invalid.gop_length = 1001;
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: gop_length must be within 0..1000");
+        invalid = base;
+        invalid.idr_interval = -1;
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: idr_interval must be nonnegative");
+        for (int quality : {0, 101}) {
+          invalid = base;
+          invalid.type = simaai::neat::SimaEncodeType::MJPEG;
+          invalid.quality = quality;
+          require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "SimaEncode: quality must be within 1..100");
+        }
         // Strict ingress is H.264 only: refused on the node and on the sender.
         invalid = base;
         invalid.type = simaai::neat::SimaEncodeType::H265;
