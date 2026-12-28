@@ -91,6 +91,24 @@ def test_model_options_have_advanced_execution():
   assert hasattr(pyneat.ModelRouteOptions(), "advanced_execution")
 
 
+FIELDS = (
+    "preprocess_target",
+    "postprocess_target",
+    "preprocess_async",
+    "inference_async",
+    "inference_output_buffers",
+    "defer_output_cache_sync",
+    "internal_queue_depth",
+)
+
+
+@pytest.mark.parametrize("owner", [pyneat.GraphOptions, pyneat.ModelOptions])
+def test_default_advanced_execution_fields_read_none(owner):
+  execution = owner().advanced_execution
+  for field in FIELDS:
+    assert getattr(execution, field) is None, field
+
+
 def test_graph_builds_with_advanced_execution():
   # End-to-end: the Graph constructor folds advanced_execution into the legacy fields (resolve).
   # This exercises that path without error.
