@@ -70,11 +70,11 @@ def test_video_rate_drops_only():
 def test_video_track_select_defaults_to_video_pad_0():
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.video_track_select())
-  assert "_demux.video_0" in graph.describe_backend()
+  assert graph.describe_backend().endswith(".video_0")
 
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.video_track_select(video_pad_index=1))
-  assert "_demux.video_1" in graph.describe_backend()
+  assert graph.describe_backend().endswith(".video_1")
 
 
 def test_camera_input_options_roundtrip():
