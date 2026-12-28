@@ -5,7 +5,9 @@
  *
  * Wraps GStreamer's `rtph264pay` element. Place after `H264EncodeSima` (or any H.264
  * encoder) when streaming over RTP/RTSP — it splits NAL units into RTP payloads and
- * periodically re-injects SPS/PPS so late-joining receivers can decode.
+ * periodically re-injects SPS/PPS so late-joining receivers can decode. By default RTP packets
+ * are at most 1200 bytes, so they fit a 1280-byte path MTU; an RTSP client may request another
+ * size with the `Blocksize` header.
  */
 #pragma once
 
