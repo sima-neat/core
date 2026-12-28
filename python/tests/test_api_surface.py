@@ -1932,6 +1932,19 @@ def test_graph_describe_backend_includes_explicit_h264_udp_output_chain():
   assert "port=5500" in text
 
 
+def test_graph_describe_backend_uses_h264_packetize_defaults():
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input())
+  graph.add(pyneat.nodes.h264_parse())
+  graph.add(pyneat.nodes.h264_packetize())
+  graph.add(pyneat.nodes.udp_output())
+
+  # h264parse also has a config-interval. Read only the payloader's properties.
+  pay = graph.describe_backend().split("rtph264pay", 1)[1].split("!", 1)[0].split()
+  assert "pt=96" in pay
+  assert "config-interval=1" in pay
+
+
 def test_graph_describe_backend_includes_udp_h264_output_group():
   opt = pyneat.UdpH264OutputGroupOptions()
   opt.h264_caps = 'video/x-h264,profile="high"'
