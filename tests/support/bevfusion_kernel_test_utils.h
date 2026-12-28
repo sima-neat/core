@@ -5,6 +5,7 @@
 // Graph/Node/Run API; numerical truth comes from the independent oracles in
 // bevfusion_kernel_reference.h, never from a provider call.
 #include <neat.h>
+#include "support/legacy_input_memory_policy.h"
 
 #include "bevfusion_kernel_reference.h"
 
@@ -172,7 +173,7 @@ private:
 inline neat::InputOptions input_options() {
   neat::InputOptions result;
   result.payload_type = neat::PayloadType::Tensor;
-  result.memory_policy = neat::InputMemoryPolicy::Ev74;
+  result.memory_policy = sima_test::legacy_input_policy::Cma;
   result.pool_min_buffers = result.pool_max_buffers = 4;
   result.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                          "storage=(string)tensorbuffer";

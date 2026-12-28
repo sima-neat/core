@@ -5,6 +5,7 @@
 #include "graph_test_utils.h"
 #include "test_main.h"
 #include "udp_test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <atomic>
 #include <chrono>
@@ -22,7 +23,7 @@ std::shared_ptr<simaai::neat::Run> build_integration_run() {
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = simaai::neat::FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 96;
   src_opt.max_height = 96;
   src_opt.max_depth = 3;

@@ -118,7 +118,7 @@ struct ModelOptions {
     };
 
     struct Normalize {
-      /// @deprecated Since 0.7. Configure explicit statistics or use a preset.
+      /// Set Off for raw pixels. Auto normalizes image input by default.
       AutoFlag enable = AutoFlag::Auto;
       /// Named normalization preset. None leaves the model/default configuration unchanged.
       NormalizePreset preset = NormalizePreset::None;

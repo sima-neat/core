@@ -14,16 +14,18 @@ Neat フレームワークのパイプラインは、GStreamer 上で実行さ�
 | GStreamer の概念 | フレームワークによる抽象化 |
 |---|---|
 | `gst-launch` テキストフラグメント | `Node::backend_fragment(int node_index)` |
-| 要素名（`name=…`） | `Node::element_names()` からの決定的な `n<idx>_<role>` |
-| パイプライン文字列（連結されたフラグメント） | `Graph::add()` が構築および連結 |
+| 要素名（`name=…`） | `Node::element_names()`。多くのノードの既定形式は `n<idx>_<role>` |
+| 線形パイプラインのテキスト | `Graph::describe_backend()`（取得できる場合） |
 | Caps のネゴシエーション | `Graph::build()` が `NodeCapsBehavior` を介して Caps を検証 |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| バスメッセージ | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | `Graph::build(...)` と `Graph::run(...)` が起動を管理します。 |
+| バスメッセージ | `GraphReport::bus` |
 | `appsrc` プッシュ API | `Run::push()`（`InputRole::Push` を持つノードのみ） |
 | `appsink` プル API | `Run::pull()` |
-| 要素ごとのタイミング | `Run::start_measurement()` からの `MeasureReport` |
+| 要素ごとのタイミング | `Run::start_measurement()` は `MeasureScope` を返し、`scope.stop()` は `MeasureReport` を返します。 |
 
-アプリケーションは、起動文字列を直接記述したり、要素を直接指定したり、GStreamer C API に直接アクセスしたりすることはありません。すべてはノードを介して行われます。
+`Graph::build(...)` が返す `Run` はすでに稼働しており、別途起動する必要はありません。
+
+通常のアプリケーションコードでは、起動文字列を記述したり GStreamer C API を直接呼び出したりせず、ノードを使います。
 
 ## どの程度まで情報が伝わるか
 
@@ -33,29 +35,21 @@ Neat フレームワークのパイプラインは、GStreamer 上で実行さ�
 - **バッファフラグ** — 不連続性、EOS、ギャップ。フレームワークは、これらのフラグを `Sample` 上で伝播するため、アプリケーションコードはストリームの境界に反応できます。
 - **イベントの順序** — GStreamer は、イベント（Caps、セグメント、EOS）がバッファとともに順序どおりに流れることを保証します。フレームワークは、この順序をプル側で維持します。
 
-構築されたグラフの正確な GStreamer 起動文字列を知りたい場合は、`Graph::describe()` を呼び出してください。これにより、パイプラインをバイト単位で再現する決定的な `gst-launch` 再生ツールが生成されます。
+公開グラフとそのノードを確認するには `Graph::describe()` を使います。対応する線形グラフでは、`Graph::describe_backend()` が生成された GStreamer パイプラインのテキストを表示します。非線形の接続グラフでは、単一の `gst-launch-1.0` コマンドではなく実行プランを表示します。
 
 ## 生の GStreamer を使用するタイミング
 
 通常、アプリケーションコードでは必要ありません。適切なケースは次のとおりです。
 
-- **カスタム GStreamer プラグイン** — フレームワークがノードとして提供していない GStreamer 要素が必要な場合は、プラグインをラップし、適切な `backend_fragment()` を出力するノードのサブクラスを作成します。詳細な設計の説明（§0.10）の「カスタムノードの構築」を参照してください。
-- **診断ツール** — `Graph::describe()` からの `repro_gst_launch` 再生ツールは、GStreamer が使用する起動文字列そのものです。オフラインデバッグのために、これを `gst-launch-1.0` に貼り付けることができます。
+- **カスタム GStreamer プラグイン** — フレームワークがノードとして提供していない GStreamer 要素が必要な場合は、プラグインをラップし、適切な `backend_fragment()` を出力するノードのサブクラスを作成します。
+- **診断ツール** — `GraphReport` の `report.repro_gst_launch` が空でなければ、診断の出発点として使います。テキストの一部が伏せられている場合があり、障害の再現には同じプラグイン、アプリケーションが渡す入力、フレームワークの設定が必要になることがあります。
 - **プラグインの作成** — SiMa 独自の GStreamer プラグイン（`sima*` ファミリー）は、プラグインマニフェスト ABI（[`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h) を参照）にドキュメント化されており、フレームワークによって自動的にロードされます。
 
-## 決定性の保証
+## 要素名
 
-フレームワークの要素命名は決定論的です。つまり、同じオプションを持つ同じノードのリストは、常に同じ `gst-launch` 文字列を生成します。これにより、次のことが可能になります。
-
-- `repro_gst_launch` フィールドが実際に再現可能になります。
-- テストスナップショットが実行ごとに安定します。
-- 要素の識別（例：測定の属性付けのため）が機械にとって扱いやすくなります。
-
-命名規則は `n<node_index>_<role>` で、`role` はノードの作成者が選択する、短く安定した識別子です。この命名スキームに参加する公開ノードラッパーについては、[ノード API グループ](/reference/cppapi/groups/nodes) を参照してください。
+多くのノードの既定形式は `n<node_index>_<role>` で、`role` はノードの作成者が選ぶ短い識別子です。安定した名前は診断や計測時間を個々の要素に対応付けるのに役立ちますが、起動テキストの一致や単独での再現を保証するものではありません。公開ノードラッパーについては [ノード API グループ](/reference/cppapi/groups/nodes) を参照してください。
 
 ## 詳細
 
-- 「GStreamer 抽象化」— デザインの詳細な解説の §0.8 を参照。
-- [Node API](/reference/cppapi/groups/nodes) — 決定論的なバックエンドフラグメントを生成する具体的なノードラッパー。
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 起動文字列を出力します。
-- 「SiMa プラグインマニフェスト」— デザインの詳細な解説の §51 および §95 を参照。
+- [Node API](/reference/cppapi/groups/nodes) — 公開ノードラッパーとそのバックエンドフラグメント。
+- [`Graph::describe()` と `Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — 公開グラフまたはバックエンドの記述を確認します。

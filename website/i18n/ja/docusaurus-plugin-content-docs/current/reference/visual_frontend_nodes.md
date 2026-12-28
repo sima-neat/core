@@ -1,6 +1,6 @@
 ---
 title: "EV74 ビジュアルフロントエンドノード"
-description: "FeatureHistogram、GriderFast、TrackDescriptor、TrackKLT のパブリック Graph 契約"
+description: "FeatureHistogram、GriderFast、TrackDescriptor、TrackKLT、MetoakDepth のパブリック Graph 契約"
 sidebar_position: 8
 ---
 
@@ -16,10 +16,11 @@ EV74 の演算には、パブリックな `Graph` ノードファクトリを使
 | `nodes::GriderFast` / `pyneat.nodes.grider_fast` | グリッド分布型 FAST 特徴点 |
 | `nodes::TrackDescriptor` / `pyneat.nodes.track_descriptor` | FAST 特徴点と BRIEF 記述子 |
 | `nodes::TrackKLT` / `pyneat.nodes.track_klt` | ピラミッド KLT 追跡と任意の現フレーム特徴検出 |
+| `nodes::MetoakDepth` (C++ のみ) | 6 個の名前付きテンソルを受け取り、RGB、深度、XYZ を出力します。カメラ撮影は行いません |
 
 ## テンソル契約
 
-画像テンソルの論理形状は `[B,H,W]` で、`B` は `batch_size` です。バッチを画像の高さにまとめないでください。デバイス入力は独立した割り当て、または有効な共有ストレージビューを使用できます。CPU コピーによる回避策は不要です。
+下の表に示す 4 つのバッチ対応ノードでは、画像テンソルの論理形状は `[B,H,W]` で、`B` は `batch_size` です。バッチを画像の高さにまとめないでください。デバイス入力には独立した割り当て、または有効な共有ストレージビューを使用できます。CPU コピーによる回避策は不要です。Metoak の入力はバッチサイズが 1 で先頭にバッチ次元がありません。下の Metoak 深度の契約を参照してください。
 
 | ノード | 入力 | 既定のパブリック出力 |
 | --- | --- | --- |
@@ -77,7 +78,6 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
   input.width = input.max_width = width;
   input.height = input.max_height = height;
   input.depth = input.max_depth = 1;
-  input.memory_policy = InputMemoryPolicy::Ev74;
   input.buffer_name = "prev_image";
   input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                         "storage=(string)tensorbuffer";
@@ -164,7 +164,7 @@ ctest --test-dir "$CORE_TEST_DIR" \
 
 ## Metoak 深度（C++）
 
-`nodes::MetoakDepth` は既存の `MetoakDepthOptions` API を復元します。
+`nodes::MetoakDepth` は `MetoakDepthOptions` を受け取ります。
 6 個の名前付きテンソルを受け取り、RGB、深度、XYZ を同時に公開します。
 カメラの取得ではなく EV74 計算を行うため、カメラなしで合成テンソルを使用できます。
 
@@ -198,6 +198,6 @@ depth.height = 360;
 graph.add(nodes::MetoakDepth(depth));
 ```
 
-既存の `debug`、`num_buffers`、`element_name` フィールドは引き続き使用できます。
+オプションには `debug`、`num_buffers`、`element_name` があります。
 `num_buffers = 0` はグラフの既定容量を使用し、正の値はこのステージの実行容量を選択します。
-復元される公開 API は C++ のみであり、Python の Metoak ファクトリは追加しません。
+Python 用の Metoak ファクトリはありません。

@@ -410,6 +410,7 @@ void query_source_dtypes() {
   }
 }
 
+void roi_ssd_variants(CompiledBoxDecodeContract heads, int side, int columns, int anchors);
 void families() {
   auto rcnn = source(BoxDecodeType::RcnnStage1, 1);
   for (int side : {136, 68, 34, 17, 9}) {
@@ -517,6 +518,9 @@ void families() {
         check(ssd, {fixture.side, fixture.side, fixture.side, fixture.side, ResizeMode::Stretch});
     const auto native =
         inspect(compiled.compiled.recipe->members[compiled.decode_member].executable);
+    if (fixture.id == stagesemantics::SsdRecipeId::SsdMobile300V1 ||
+        fixture.id == stagesemantics::SsdRecipeId::SsdLiteMobile320V1)
+      roi_ssd_variants(ssd, fixture.side, fixture.dims[0], fixture.anchors[0]);
     require(native.inputs().size() == 2 * fixture.dims.size(), "SSD input arity changed");
     for (std::size_t i = 0; i < fixture.dims.size(); ++i) {
       const auto& loc = native.inputs()[i];
@@ -530,17 +534,19 @@ void families() {
     }
   }
 }
+void roi_auxiliary_variants(CompiledBoxDecodeContract heads);
 void auxiliary_tasks() {
   for (auto type : {BoxDecodeType::YoloV26Pose, BoxDecodeType::YoloV8Pose}) {
     auto s = source(type, 1);
     s.payload.decode_type_option = BoxDecodeTypeOption::InterleavedByHead;
     const bool dfl = type == BoxDecodeType::YoloV8Pose;
-    for (int n : {8, 4, 2}) {
+    for (int n : {80, 40, 20}) {
       input(s, n, n, dfl ? 64 : 4);
       input(s, n, n, 1);
       input(s, n, n, 51);
     }
-    check(s);
+    check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
   for (auto type :
        {BoxDecodeType::YoloV26Seg, BoxDecodeType::YoloV5Seg, BoxDecodeType::YoloV7Seg,
@@ -556,6 +562,7 @@ void auxiliary_tasks() {
     }
     input(s, 160, 160, 32);
     check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+    roi_auxiliary_variants(std::move(s));
   }
 }
 
@@ -1196,6 +1203,51 @@ void combined_task() {
           "native C-block combined reader introduced source copies");
 }
 
+// A 768x576 canvas has 144x192 mask prototypes. The masks keep that extent and are
+// written in place after a versioned prefix.
+void dynamic_mask_extent() {
+  constexpr std::size_t capacity = 4, mask_bytes = capacity * 144 * 192;
+  constexpr std::size_t records_end = 64 + capacity * 24;
+  for (const auto type :
+       {BoxDecodeType::YoloXSegPose, BoxDecodeType::YoloV8Seg, BoxDecodeType::YoloV26Seg}) {
+    const bool seg_pose = type == BoxDecodeType::YoloXSegPose;
+    auto s = source(type);
+    for (const int stride : {8, 16, 32}) {
+      const int h = 576 / stride, w = 768 / stride;
+      input(s, h, w, type == BoxDecodeType::YoloV8Seg ? 64 : 4);
+      input(s, h, w, seg_pose ? 3 : 2);
+      input(s, h, w, 32);
+      if (seg_pose)
+        input(s, h, w, 39);
+    }
+    input(s, 144, 192, 32);
+    const auto r = check(s, {768, 576, 768, 576, ResizeMode::Letterbox});
+    const auto& members = r.compiled.recipe->members;
+    const auto& decode = members[r.decode_member];
+    const auto& publish = members.back();
+    const std::size_t prefix = seg_pose ? (records_end + capacity * 204 + 15) / 16 * 16
+                                        : (48 + capacity * 24 + 15) / 16 * 16;
+    const auto numerical = inspect(decode.executable);
+    require(numerical.outputs()[4].shape == std::vector<std::int64_t>({4, 144, 192}) &&
+                numerical.output_requirements()[4].storage_bytes == mask_bytes,
+            "mask output must follow the prototype extent");
+    require(decode.outputs[4].tensor == 0 && decode.outputs[4].byte_offset == prefix &&
+                decode.outputs[4].source == gs::TensorStagePortSource::Output,
+            "masks must be written in place after the versioned prefix");
+    require(inspect(publish.executable).inputs().size() == (seg_pose ? 5U : 4U) &&
+                publish.inputs.size() == (seg_pose ? 5U : 4U) &&
+                r.compiled.recipe->private_outputs.size() == (seg_pose ? 5U : 4U),
+            "versioned publication must not borrow or copy the masks");
+    if (seg_pose)
+      require(publish.inputs[4].tensor == decode.outputs[5].tensor,
+              "versioned publication must read the keypoint output");
+    const auto& wire = r.compiled.runtime_contract.logical_outputs.front();
+    require(wire.size_bytes == prefix + mask_bytes &&
+                wire.publication_relation == PublicationViewRelation::PackedStorage,
+            "versioned wire extent or packed authority mismatch");
+  }
+}
+
 // A real host allocation adapter, not a numerical mock. Runner executes the
 // canonical checked kernel and Core publication using ordinary retained leases.
 struct HostStorage final {
@@ -1331,6 +1383,30 @@ void ssd300_class_selection() {
   require(std::abs(wire.read<float>(20) - 1.f) < 1e-3f,
           "SSD300 score is not a softmax of its logits");
 }
+// The 91-class SSD under a model-to-original transform (a Kernels release that has it): the
+// known-logit box above is (365, 56, 60, 30) when 300x300 is stretched to 600x300, so in model
+// pixels it is (182.5, 56, 30, 30); source = model + (100, 50) must give (282.5, 106, 30, 30).
+void ssd_multiclass_transform() {
+  constexpr std::size_t classes = 91, anchors_19 = 3, cell = 4 * 19 + 12;
+  BoxDecodeGeometryOptions geometry{300, 300, 600, 300, ResizeMode::Stretch};
+  geometry.model_to_original = std::array<float, 4>{1.f, 1.f, 100.f, 50.f};
+  const auto wire =
+      ssd_decode_wire(stagesemantics::SsdRecipeId::SsdMobile300V1, {19, 10, 5, 3, 2, 1},
+                      {3, 6, 6, 6, 6, 6}, geometry, {{cell * anchors_19 * classes + 1, 5.f}});
+  require(wire.read<std::int32_t>(0) == 1, "transformed SSD published other than one detection");
+  const auto near = [](std::int32_t got, int want) { return std::abs(got - want) <= 2; };
+  require(near(wire.read<std::int32_t>(4), 282) && near(wire.read<std::int32_t>(8), 106) &&
+              near(wire.read<std::int32_t>(12), 30) && near(wire.read<std::int32_t>(16), 30),
+          "multiclass SSD box does not follow the model-to-original transform");
+  // The transform moves the box only: the same logits keep their class and score.
+  const auto plain = ssd_decode_wire(
+      stagesemantics::SsdRecipeId::SsdMobile300V1, {19, 10, 5, 3, 2, 1}, {3, 6, 6, 6, 6, 6},
+      {300, 300, 300, 300, ResizeMode::Stretch}, {{cell * anchors_19 * classes + 1, 5.f}});
+  require(plain.read<std::int32_t>(0) == 1 &&
+              plain.read<std::int32_t>(24) == wire.read<std::int32_t>(24) &&
+              plain.read<float>(20) == wire.read<float>(20),
+          "multiclass SSD class or score changed with the model-to-original transform");
+}
 void ssd_source_policy_execution() {
   using stagesemantics::SsdRecipeId;
   require(ssd_policy_detections(SsdRecipeId::SsdMobile300V1, 300, {19, 10, 5, 3, 2, 1},
@@ -1341,6 +1417,7 @@ void ssd_source_policy_execution() {
           "SSD-Mobile-320-v1 must keep its one-class-per-anchor policy");
   ssd_known_logit_detection();
   ssd300_class_selection();
+  ssd_multiclass_transform();
 }
 
 void detr_numerical_publication(bool crop = false) {
@@ -2053,6 +2130,141 @@ void combined_execution(bool planar, int ingress_route = 0, bool gaps = false) {
   }
 }
 
+// Runs a 768x576 seg-pose recipe end to end: the kernel writes 144x192 masks directly into the
+// MSP1 wire, the publication adds the prefix, and the public decoder reads the result.
+void dynamic_mask_execution() {
+  constexpr std::size_t capacity = 4, mask_h = 144, mask_w = 192;
+  constexpr std::size_t mask_plane = mask_h * mask_w, mask_bytes = capacity * mask_plane;
+  const auto sigmoid = [](float x) { return 1.f / (1.f + std::exp(-x)); };
+  auto s = source(BoxDecodeType::YoloXSegPose, 2);
+  for (const int stride : {8, 16, 32})
+    for (const int channels : {4, 3, 32, 3})
+      input(s, 576 / stride, 768 / stride, channels, "FP32");
+  input(s, mask_h, mask_w, 32, "FP32");
+  const auto recipe = check(s, {768, 576, 768, 576, ResizeMode::Letterbox});
+  const auto& members = recipe.compiled.recipe->members;
+  require(members.size() == 2, "dynamic mask execution gained an adapter or staging copy");
+  const auto numerical = inspect(members[0].executable);
+  const auto mask_offset = members[0].outputs[4].byte_offset;
+  const auto wire_bytes = recipe.compiled.runtime_contract.logical_outputs.front().size_bytes;
+  require(mask_offset + mask_bytes == wire_bytes, "masks must fill the end of the MSP1 wire");
+
+  std::vector<std::shared_ptr<HostStorage>> inputs, results;
+  std::vector<c::ConstBytes> in, prefix_inputs;
+  std::vector<c::MutableBytes> out;
+  for (const auto requirement : numerical.input_requirements()) {
+    inputs.push_back(std::make_shared<HostStorage>(requirement.storage_bytes));
+    in.push_back(
+        {static_cast<const std::byte*>(inputs.back()->memory.get()), requirement.storage_bytes});
+  }
+  auto storage = make_cpu_owned_storage(wire_bytes);
+  {
+    auto wire = storage->map(MapMode::Write);
+    auto* bytes = static_cast<std::byte*>(wire.data);
+    std::memset(bytes, 0xa5, wire_bytes);
+    for (std::size_t i = 0; i < 6; ++i) {
+      if (i == 4) {
+        out.push_back({bytes + mask_offset, mask_bytes});
+        continue;
+      }
+      const auto size = numerical.output_requirements()[i].storage_bytes;
+      results.push_back(std::make_shared<HostStorage>(size));
+      out.push_back({static_cast<std::byte*>(results.back()->memory.get()), size});
+      prefix_inputs.push_back({out.back().data, size});
+    }
+    const std::array<c::MutableBytes, 1> prefix{{{bytes, mask_offset}}};
+
+    // Stride-8 cells. The first box maps past mask column 160, so a fixed 160x160 grid fails.
+    struct Cell {
+      int x, y, class_id;
+      float class_logit, coefficient;
+    };
+    constexpr Cell cells[]{{90, 10, 1, 3.f, 2.f}, {10, 60, 0, 2.f, 1.f}};
+    for (const std::size_t port : {1U, 5U, 9U})
+      for (std::size_t i = 0; i < inputs[port]->size / 4; ++i)
+        inputs[port]->set_float(i, -8.f);
+    for (std::size_t pixel = 0; pixel < mask_plane; ++pixel)
+      inputs[12]->set_float(pixel * 32, 1.f);
+    for (const auto& cell : cells) {
+      const std::size_t index = cell.y * 96 + cell.x;
+      inputs[1]->set_float(index * 3, 2.f);
+      inputs[1]->set_float(index * 3 + 1 + cell.class_id, cell.class_logit);
+      inputs[2]->set_float(index * 32, cell.coefficient);
+      inputs[3]->set_float(index * 3, .25f);
+      inputs[3]->set_float(index * 3 + 1, .5f);
+      inputs[3]->set_float(index * 3 + 2, 2.f);
+    }
+
+    const auto take = []<class T>(c::Result<T> result) -> T {
+      if (const auto* error = std::get_if<c::Error>(&result))
+        throw std::runtime_error(error->field + ": " + error->message);
+      return std::get<T>(std::move(result));
+    };
+    test::OperationProbe decoder, publisher;
+    require(!decoder.prepare(members[0].executable) && !publisher.prepare(members[1].executable),
+            "dynamic mask operations did not prepare");
+    auto decoding = take(decoder.bind_host(decoder.operation(), in, out));
+    auto publishing = take(publisher.bind_host(publisher.operation(), prefix_inputs, prefix));
+    const auto decoded = decoder.submit(decoding);
+    require(!publisher.submit(publishing, {&decoded, 1}).wait(), "dynamic mask execution failed");
+    require(std::all_of(bytes + mask_offset + 2 * mask_plane, bytes + wire_bytes,
+                        [](std::byte value) { return value == std::byte{0}; }),
+            "unused dynamic mask slots were not cleared");
+  }
+
+  Tensor wire;
+  wire.storage = storage;
+  wire.dtype = TensorDType::UInt8;
+  wire.layout = TensorLayout::Unknown;
+  wire.shape = {static_cast<std::int64_t>(wire_bytes)};
+  wire.device = {DeviceType::CPU, 0};
+  wire.read_only = true;
+  tag_detection_format(wire, recipe.compiled.recipe->output_format);
+  const auto result = decode_segmentation_pose_tensor(wire, 0, 0, 0, true);
+  require(result.boxes.shape == std::vector<std::int64_t>({2, 6}) &&
+              result.masks.shape == std::vector<std::int64_t>({2, 144, 192}) &&
+              result.keypoints.shape == std::vector<std::int64_t>({2, 17, 3}),
+          "decoded dynamic mask shapes mismatch");
+  const auto floats = [](const Tensor& tensor) {
+    const auto bytes = tensor.copy_payload_bytes();
+    std::vector<float> values(bytes.size() / sizeof(float));
+    std::memcpy(values.data(), bytes.data(), bytes.size());
+    return values;
+  };
+  const auto near = [](const std::vector<float>& actual, std::size_t at,
+                       std::initializer_list<float> expected) {
+    return std::equal(expected.begin(), expected.end(), actual.begin() + at,
+                      [](float a, float b) { return std::abs(a - b) < 1e-5f; });
+  };
+  const auto boxes = floats(result.boxes), keypoints = floats(result.keypoints);
+  const auto masks = result.masks.copy_payload_bytes();
+  // An 8x8 box centered on (8x, 8y) covers mask cells [2x-1, 2x+1) by [2y-1, 2y+1).
+  struct Expected {
+    float x1, y1, x2, y2, score, class_id, keypoint_x, keypoint_y;
+    std::size_t mask_x, mask_y;
+    std::uint8_t mask;
+  };
+  const Expected expected[]{{716, 76, 724, 84, sigmoid(2.f) * sigmoid(3.f), 1, 724, 88, 179, 19,
+                             std::uint8_t(sigmoid(2.f) * 255.f)},
+                            {76, 476, 84, 484, sigmoid(2.f) * sigmoid(2.f), 0, 84, 488, 19, 119,
+                             std::uint8_t(sigmoid(1.f) * 255.f)}};
+  for (std::size_t row = 0; row < 2; ++row) {
+    const auto& e = expected[row];
+    require(near(boxes, row * 6, {e.x1, e.y1, e.x2, e.y2, e.score, e.class_id}),
+            "dynamic mask box, score or class mismatch");
+    require(near(keypoints, row * 51, {e.keypoint_x, e.keypoint_y, sigmoid(2.f)}) &&
+                std::all_of(keypoints.begin() + row * 51 + 3, keypoints.begin() + (row + 1) * 51,
+                            [](float value) { return value == 0.f; }),
+            "dynamic mask keypoint or unused keypoint slot mismatch");
+    for (std::size_t y = 0; y < mask_h; ++y)
+      for (std::size_t x = 0; x < mask_w; ++x) {
+        const bool inside = x >= e.mask_x && x < e.mask_x + 2 && y >= e.mask_y && y < e.mask_y + 2;
+        require(masks[row * mask_plane + y * mask_w + x] == (inside ? e.mask : 0),
+                "dynamic mask pixel mismatch");
+      }
+  }
+}
+
 void oriented_source_geometry(BoxDecodeType type = BoxDecodeType::YoloV26Obb) {
   // Public Preproc compilation supplies a typed cold policy; no sample, image
   // allocation, MLA session or EV execution is involved in this admission test.
@@ -2755,7 +2967,8 @@ void oriented_contract_and_execution() {
         2., "preproc_affine_scale_y", G_TYPE_DOUBLE, sy, "preproc_affine_offset_x", G_TYPE_DOUBLE,
         10., "preproc_affine_offset_y", G_TYPE_DOUBLE, -10., nullptr);
     const auto selected = resolve(executor.preparer(), carriers);
-    require(std::holds_alternative<c::Error>(selected) == (sy != 2.),
+    // One ulp is within the whole-pixel rounding of a letterbox.
+    require(std::holds_alternative<c::Error>(selected) == (sy == 3. || !std::isfinite(sy)),
             "OBB geometry resolver accepted anisotropic/nonfinite transform or failed retry");
     if (sy == 2.) {
       const auto variant = take(selected);
@@ -2908,11 +3121,13 @@ void normalization() {
   require(check(chw).decode_member == 0,
           "CHW logical axes over explicit HWC FP32 storage added an unnecessary copy");
   auto packed = source(BoxDecodeType::YoloV26);
-  input(packed, 8, 8, 16, "INT8", 0);
+  input(packed, 8, 8, 4, "INT8", 0);
+  packed.payload.slice_shapes[0].sizes[2] = 16;
   input(packed, 8, 8, 16, "INT8", 0);
   require(check(packed).decode_member == 0, "C-block coordinates must not add a detess pass");
   auto hwc16 = source(BoxDecodeType::YoloV26);
-  input(hwc16, 8, 8, 16, "BF16", 2);
+  input(hwc16, 8, 8, 4, "BF16", 2);
+  hwc16.payload.slice_shapes[0].sizes[2] = 16;
   input(hwc16, 8, 8, 16, "BF16", 2);
   require(check(hwc16).decode_member == 2, "HWC-C16 normalization missing");
 }
@@ -2994,7 +3209,9 @@ void output_capacity() {
       const std::string message = error.what();
       rejected = capacity == 0
                      ? message.find("top_k is unresolved") != std::string::npos &&
-                           message.find("positive output capacity") != std::string::npos
+                           message.find("positive output capacity") != std::string::npos &&
+                           message.find("Model::Options (C++)") != std::string::npos &&
+                           message.find("ModelOptions (Python)") != std::string::npos
                      : message.find("top_k output capacity must be 1..65536") != std::string::npos;
     }
     require(rejected, "invalid output capacity did not produce its specific diagnostic");
@@ -3033,10 +3250,165 @@ void rejects() {
     throw std::runtime_error("crop accepted");
   } catch (const std::invalid_argument&) {
   }
+  const auto expect_box_error = [&](int depth, const char* expected, const char* hint) {
+    try {
+      check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+      throw std::runtime_error("incompatible box head accepted");
+    } catch (const std::invalid_argument& error) {
+      const std::string message = error.what();
+      require(message.find(box_decode_type_token(s.payload.decode_type)) != std::string::npos &&
+                  message.find(expected) != std::string::npos &&
+                  message.find("Input 0 has " + std::to_string(depth) + " channels") !=
+                      std::string::npos &&
+                  message.find(hint) != std::string::npos,
+              "box refusal lost the decoder, input, depth or fix");
+    }
+  };
+  for (auto type : {BoxDecodeType::YoloV26, BoxDecodeType::YoloV6, BoxDecodeType::YoloV26Pose,
+                    BoxDecodeType::YoloV26Seg}) {
+    const bool pose = type == BoxDecodeType::YoloV26Pose;
+    const bool seg = type == BoxDecodeType::YoloV26Seg;
+    s = source(type, pose ? 1 : 2);
+    for (int n : {80, 40, 20}) {
+      input(s, n, n, 64);
+      input(s, n, n, pose ? 1 : 2);
+      if (pose || seg)
+        input(s, n, n, pose ? 51 : 32);
+    }
+    if (seg)
+      input(s, 160, 160, 32);
+    expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+  }
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 64, "INT8", 0);
+  s.payload.slice_shapes[0].sizes[2] = 16;
+  input(s, 8, 8, 2, "INT8", 0);
+  expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+
+  for (int depth : {4, 32, 68, 128}) {
+    s = source(BoxDecodeType::YoloV8);
+    input(s, 8, 8, depth);
+    input(s, 8, 8, 2);
+    expect_box_error(depth, "64 DFL channels", depth == 4 ? "YoloV26" : "decode_type_option");
+  }
+  s = source(BoxDecodeType::YoloV8);
+  input(s, 8, 8, 64);
+  input(s, 8, 8, 1);
+  try {
+    check(s);
+    throw std::runtime_error("undersized score storage accepted");
+  } catch (const std::invalid_argument& error) {
+    require(std::string(error.what()).find("logical channel count exceeds source storage") !=
+                std::string::npos,
+            "score storage refusal lost its reason");
+  }
+  // Channel padding of dense storage is not box depth.
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 4, "INT8");
+  input(s, 8, 8, 2, "INT8");
+  auto& padded = s.runtime_contract.logical_inputs.front();
+  padded.shape.back() = 16;
+  padded.stride_bytes = {8 * 16, 16, 1};
+  padded.size_bytes = 8 * 8 * 16;
+  check(s);
 }
 #include "boxdecode_obb_conversion_cases.inc"
 #include "boxdecode_obb_publication_cases.inc"
 #include "boxdecode_roi_affine_cases.inc"
+// A letterbox rounds the scaled image to whole pixels, so an ordinary frame publishes X and Y
+// scales that differ slightly. 128x85 into 64x64 is 64x42.5: 43 rows.
+void oriented_letterbox_rounding(BoxDecodeType type) {
+  auto heads = source(type, 2);
+  heads.payload.decode_type_option = BoxDecodeTypeOption::GroupedByRoleLogit;
+  heads.payload.nms_iou_threshold = 0;
+  for (int channels : {type == BoxDecodeType::YoloV8Obb ? 64 : 4, 2, 1})
+    for (int side : {8, 4, 2})
+      input(heads, side, side, channels, "FP32");
+  heads = roi_heads(std::move(heads));
+  const auto frame = [](int width, int height, std::array<std::int64_t, 4> placed) {
+    const double x = double(width) / double(placed[2]), y = double(height) / double(placed[3]);
+    RoiFrame published;
+    published.original_width = width;
+    published.original_height = height;
+    published.canvas = 64;
+    published.primary = {0, 0, width, height};
+    published.placed = placed;
+    published.affine = {x, 0., -double(placed[0]) * x, 0., y, -double(placed[1]) * y};
+    return roi_carrier(published);
+  };
+  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, the
+  // top-left window of a Preproc that does not scale, or a later image stage that only sees the
+  // finished 64x64 canvas.
+  struct Seed {
+    int width, height;
+    ResizeMode mode;
+    const char* scaling = "BILINEAR";
+  };
+  for (const Seed seed :
+       {Seed{128, 64, ResizeMode::Letterbox}, Seed{128, 85, ResizeMode::Letterbox},
+        Seed{128, 64, ResizeMode::Letterbox, "NO_SCALING"}, Seed{64, 64, ResizeMode::Stretch}}) {
+    PreprocOptions options;
+    options.scaling_type = seed.scaling;
+    options.set_input_shape({seed.height, seed.width, 3});
+    options.input_img_type = options.output_img_type = "RGB";
+    options.set_output_shape({64, 64, 3});
+    options.scaled_width = options.scaled_height = 64;
+    options.output_dtype = "BF16";
+    options.tessellate = false;
+    options.single_output_handoff = true;
+    options.aspect_ratio = seed.mode == ResizeMode::Letterbox;
+    CompiledNodeContract preproc;
+    std::string error;
+    require(Preproc(options).compile_node_contract({}, &preproc, &error), error.c_str());
+    ContractCompileInput context;
+    context.upstream_preprocess = &preproc.processcvu.value();
+    const auto admitted = compile_boxdecode_kernel(heads, context, {64, 64, 0, 0, seed.mode});
+    test::OperationProbe executor;
+    require(!executor.prepare(admitted.recipe->members[0].executable),
+            "rounded letterbox OBB preparation");
+    auto resolve = admitted.recipe->resolver_factories.front().instantiate();
+    const auto select = [&](const test::GstBufferOwner& carrier) {
+      const std::array<GstBuffer*, 1> carriers{carrier.get()};
+      return resolve(executor.preparer(), carriers);
+    };
+    const auto decodes = [&](const test::GstBufferOwner& carrier) {
+      return std::holds_alternative<c::PreparedSelection>(select(carrier));
+    };
+    if (seed.mode == ResizeMode::Stretch) {
+      // The frame keeps the letterbox's affine, with the whole canvas as the placed image.
+      RoiFrame chained;
+      chained.original_width = 100;
+      chained.original_height = 66;
+      chained.canvas = 64;
+      chained.mode = "stretch";
+      chained.primary = chained.placed = {0, 0, 64, 64};
+      chained.affine = {100. / 64, 0., 0., 0., 66. / 43, -660. / 43};
+      require(decodes(roi_carrier(chained)),
+              "a rounded letterbox behind another image stage was refused");
+      chained.affine = {100. / 64, 0., 0., 0., 66. / 64, 0.};
+      require(is_error(select(roi_carrier(chained)), "equal authoritative affine scales"),
+              "a stretch behind another image stage decoded as oriented boxes");
+      continue;
+    }
+    RoiFrame window;
+    window.original_width = 128;
+    window.original_height = 64;
+    window.canvas = 64;
+    window.window = true;
+    window.primary = window.placed = {0, 0, 64, 64};
+    window.affine = {1., 0., 0., 0., 1., 0.};
+    require(decodes(roi_carrier(window)), "the identity of an unscaled window was refused");
+    require(decodes(frame(128, 64, {0, 16, 64, 32})), "an exact letterbox was refused");
+    require(decodes(frame(128, 85, {0, 10, 64, 43})),
+            "a centered letterbox rounded up to whole pixels was refused");
+    // 100x66 is 64x42.24: the Model's top-left letterbox rounds down to 42 rows.
+    require(decodes(frame(100, 66, {0, 0, 64, 42})),
+            "a top-left letterbox rounded to the nearest pixel was refused");
+    require(decodes(frame(85, 128, {10, 0, 43, 64})), "a rounded portrait letterbox was refused");
+    require(is_error(select(frame(128, 85, {0, 0, 64, 64})), "equal authoritative affine scales"),
+            "a stretch decoded as oriented boxes");
+  }
+}
 void linear_metadata_contracts() {
   require(boxdecode_linear_storage({1, 4, 8, 6}, {}, "NCHW", 4)->stride_bytes ==
               std::vector<std::int64_t>{24, 4, 192},
@@ -3079,6 +3451,10 @@ void linear_metadata_contracts() {
 } // namespace
 int main(int argc, char** argv) {
   try {
+    if (argc == 2 && std::string(argv[1]) == "--reject-invalid-recipes") {
+      rejects();
+      return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--ssd-completion-guard-test") {
       check_ssd_artifact_completion_guard(argv[0]);
       return 0;
@@ -3112,6 +3488,11 @@ int main(int argc, char** argv) {
       gst_init(nullptr, nullptr);
       yolo26_direct_mask_projection();
       std::cout << "YOLO26_DIRECT_MASK_PROJECTION_HOST_OPERATIONS_PASS\n";
+      return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--dynamic-mask-extent") {
+      dynamic_mask_extent();
+      std::cout << "DYNAMIC_MASK_EXTENT_PASS_NO_EXECUTION\n";
       return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--sam-core-contract") {
@@ -3155,6 +3536,8 @@ int main(int argc, char** argv) {
     oriented_publication_sample_bridge(BoxDecodeType::YoloV8Obb);
     oriented_source_geometry(BoxDecodeType::YoloV8Obb);
     oriented_source_geometry();
+    oriented_letterbox_rounding(BoxDecodeType::YoloV8Obb);
+    oriented_letterbox_rounding(BoxDecodeType::YoloV26Obb);
     oriented_publication_sample_bridge();
     linear_metadata_contracts();
     focal_query_contract();
@@ -3171,13 +3554,14 @@ int main(int argc, char** argv) {
     focal_numerical_publication(true);
     crop_source_geometry();
     composed_frontend_detection_geometry();
-    roi_affine_geometry();
     families();
     oriented_contract_and_execution();
     oriented_carrier_conversions();
     auxiliary_tasks();
+    roi_affine_geometry();
     yolo26_seg_identity_resize_contract();
     yolo26_direct_mask_projection();
+    dynamic_mask_extent();
     combined_task();
     combined_execution(false);
     combined_execution(true);
@@ -3185,6 +3569,7 @@ int main(int argc, char** argv) {
       combined_execution(true, route);
       combined_execution(false, route, true);
     }
+    dynamic_mask_execution();
     normalization();
     superpoint();
     output_capacity();

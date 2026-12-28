@@ -18,6 +18,7 @@
 #include "pipeline/internal/TensorUtil.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -268,7 +269,7 @@ void execute_argmax_graph(bool scalar) {
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74; // Shared CMA, also A65-mappable.
+  source.memory_policy = sima_test::legacy_input_policy::Cma; // Shared CMA, also A65-mappable.
   graph.add(nodes::Input(source));
   graph.add(nodes::SimaArgMax());
   graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
@@ -391,7 +392,7 @@ void execute_argmax_shared_carrier_graph() {
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input(source));
   graph.add(nodes::SimaArgMax());
   graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
@@ -499,7 +500,7 @@ void execute_decode_graph(bool features,
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input(source));
   if (padded_type) {
     namespace si = simaai::neat::pipeline_internal::sima;
@@ -603,7 +604,7 @@ void execute_rcnn_stage1_graph() {
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input(source));
   BoxDecodeOptions options(BoxDecodeType::RcnnStage1);
   options.top_k = 1;

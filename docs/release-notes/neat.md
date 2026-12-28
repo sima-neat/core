@@ -11,9 +11,30 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Breaking changes {#v070-breaking}
 
+- Unknown ProcessCVU targets in model or graph options or `SIMA_PROCESSCVU_RUN_TARGET` now raise `misconfig.option_out_of_range`. Replace invalid values with `AUTO`, `CPU`, or `DSP`.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
+- Without an explicit `dtype`, `Tensor.from_list` now raises `ValueError` when an integer would overflow `Int32` during conversion. Check the reported index and correct the value or choose a supported data type that preserves it.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- `Run::push` and `Run::try_push` now raise `NeatError` for explicit input, ingress, and lifecycle errors. Use `misconfig.input_shape`, `misconfig.pipeline_shape`, or the new `runtime.push` instead of matching the old `[runtime.pull]` prefix. Backpressure, input-side closure returning false, and pull behavior are unchanged.
+- `Run::run` and `Model::Runner::run` now use the same `NeatError` codes for input validation and submission, including `runtime.push` when submission is refused after `close_input()` and there is no more specific cause. In Python, catch `pyneat.NeatError` instead of only `RuntimeError` for these failures and branch on `error_code`. Output waits and timeouts are unchanged.
+- Invalid inference terminal selectors, preprocessing settings (including model-managed `Preproc` output dtype), and options of the video groups `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput` and `VideoSender` and of the factories `SimaEncode`, `RTSPInput`, `HttpSource` and `MultipartJpegDemux` now raise `NeatError` at the original validation points. `normalize_multipart_header_capture()` still throws `std::invalid_argument`. `Graph::load` refuses a saved `VideoSender` with odd dimensions with `io.parse`. Replace Python `RuntimeError`-only and `ValueError`-only catches with `pyneat.NeatError` and branch on `error_code`. In C++, catch `NeatError` rather than `std::invalid_argument` for these failures and read `report().error_code`. See the [Error code catalog](/reference/error-codes).
+- The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs. With the depth unset, asynchronous graphs with branches or named inputs or outputs use a shared limit on device-backed samples held across all outputs of 4 for `Realtime` (was 6), 6 for `Balanced` and 10 for `Reliable` (was 6). Simple unnamed linear graphs keep their segment-local window.
+- PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- JSON exports now reject indentation above 1024 with `misconfig.option_out_of_range`. Larger values could previously corrupt the JSON or crash the process. A measured Run export now lists each plugin once under its node, so totals calculated from these rows can change.
+
+### EV74 firmware {#v070-ev74-firmware}
+
+- Update the Neat Library and the EV74 firmware together: install the complete Core bundle. The Neat Library now reads the layout of EV74 requests from the firmware. See [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
+- Neat Library 0.6 refuses the 0.7 firmware. To go back to 0.6, install the complete Core bundle of that release.
+- For now, Neat Library 0.7 can still use 0.6 firmware for operations whose version has not changed. `Preproc` has changed and needs the 0.7 firmware.
+- On a DevKit, preparing a model or graph with EV74 stages now contacts the EV74, also in `Graph::validate()`. The application needs access to `/dev/cvu` and `/dev/dma_heap/linux,cma`, and matching firmware. A computer without an EV74 does not need them.
+- When Neat finds firmware that does not match, the kernel error is now `misconfig.kernel_unsupported` instead of `infra.accelerator_execution_failed`, and it tells you to install the complete Core bundle. See [Troubleshooting](/reference/troubleshooting#firmware-mismatch).
+
+### Graph output names {#v070-graph-outputs}
+
+- Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
+- Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
 
 ### Output placement {#v070-output-placement}
 
@@ -28,9 +49,11 @@ Release notes for the SiMa.ai Neat Library.
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - Model preprocessing overrides for quantization and tile geometry are deprecated in C++ and PyNeat and will be removed in 1.0. Use the values from the model package.
 - Model preprocessing options `layout_convert` and `transforms` are deprecated in C++ and PyNeat and will be removed in 1.0. Supply inputs in the layout required by the model. Set resize, color conversion, and normalization directly.
-- The model flags `color_convert.enable` and `normalize.enable` are deprecated in 0.7 and will be removed in 1.0. Set color formats and normalization statistics or a preset directly. Use `resize.enable = On` to request [default letterbox resizing](/reference/nodes/preproc) on native Core and PCIe.
+- `color_convert.enable` is deprecated in 0.7 and will be removed in 1.0. Set color formats directly. Use `resize.enable = On` for [default letterboxing](/reference/nodes/preproc). Keep `normalize.enable = Off` for raw pixels on the standard image path. Set `normalize.has_explicit_stats = true` to preserve custom statistics with a preset.
+- With `preprocess.kind = Auto`, a nondefault `resize.mode` or `resize.pad_value` now requests image input and resizing. In 0.7, explicit `Tensor` input warns and ignores standalone stretch or padding hints. Remove them before 1.0.
 - Model options `preprocess.resize.width` and `preprocess.resize.height` are deprecated in 0.7 and will be removed in 1.0. Core automatically detects the resize target resolution from the compiled model.
 - The native Model option `preprocess.resize.scaling_type` is deprecated in 0.7 and will be removed in 1.0. Use typed `preprocess.resize.interpolation` for resampling. Legacy `NO_SCALING` still works in 0.7. PCIe host models use `resize.scaling_type`.
+- `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
 ## 0.6.2 {#v062}
 

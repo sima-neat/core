@@ -4,9 +4,11 @@
 #include "pipeline/ErrorCodes.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -424,6 +426,8 @@ std::string redact_uri_credentials(std::string value) {
   return value;
 }
 
+constexpr std::string_view kTruncatedSuffix = "...<truncated>";
+
 std::string truncate(std::string value, std::size_t max_bytes = 4096) {
   value = redact_uri_credentials(std::move(value));
   if (value.size() <= max_bytes)
@@ -433,7 +437,7 @@ std::string truncate(std::string value, std::size_t max_bytes = 4096) {
     --boundary;
   }
   value.resize(boundary);
-  value += "...<truncated>";
+  value += kTruncatedSuffix;
   return value;
 }
 
@@ -586,6 +590,97 @@ std::string requested_src_caps(GstElement* element) {
   return out;
 }
 
+// Current caps of the pad that feeds `element`'s only sink pad: what the element was offered.
+GstCaps* upstream_peer_caps(GstElement* element) {
+  GstPad* sink = nullptr;
+  GST_OBJECT_LOCK(element);
+  if (element->numsinkpads == 1)
+    sink = GST_PAD(gst_object_ref(element->sinkpads->data));
+  GST_OBJECT_UNLOCK(element);
+  if (!sink)
+    return nullptr;
+  GstPad* peer = gst_pad_get_peer(sink);
+  gst_object_unref(sink);
+  if (!peer)
+    return nullptr;
+  GstCaps* caps = gst_pad_get_current_caps(peer);
+  gst_object_unref(peer);
+  return caps;
+}
+
+// Negotiation fields shown in a caps error, as plain scalars only: opaque buffers
+// (codec_data), unknown fields that may carry keys and long strings are left out.
+std::string caps_summary(const GstCaps* caps) {
+  if (gst_caps_is_any(caps) || gst_caps_get_size(caps) < 1)
+    return {};
+  constexpr std::array<const char*, 12> kShownFields = {
+      "format",  "width", "height",        "framerate",   "stream-format",      "alignment",
+      "profile", "level", "chroma-format", "colorimetry", "pixel-aspect-ratio", "interlace-mode"};
+  constexpr std::size_t kMaxStringValue = 64;
+  constexpr std::size_t kMaxFact = 512;
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  GstStructure* shown = gst_structure_new_empty(gst_structure_get_name(s));
+  for (int i = 0; i < gst_structure_n_fields(s); ++i) {
+    const char* field = gst_structure_nth_field_name(s, i);
+    const GValue* value = gst_structure_get_value(s, field);
+    const bool allowed_name =
+        std::find_if(kShownFields.begin(), kShownFields.end(), [field](const char* name) {
+          return g_strcmp0(field, name) == 0;
+        }) != kShownFields.end();
+    const bool scalar = G_VALUE_HOLDS_INT(value) || G_VALUE_HOLDS_BOOLEAN(value) ||
+                        GST_VALUE_HOLDS_FRACTION(value) ||
+                        (G_VALUE_HOLDS_STRING(value) && g_value_get_string(value) &&
+                         std::strlen(g_value_get_string(value)) <= kMaxStringValue);
+    if (allowed_name && scalar)
+      gst_structure_set_value(shown, field, value);
+  }
+  gchar* text = gst_structure_to_string(shown);
+  std::string out = truncate(text ? text : "", kMaxFact - kTruncatedSuffix.size());
+  g_free(text);
+  gst_structure_free(shown);
+  return out;
+}
+
+// A decoder by its element class.
+bool is_decoder(GstElementFactory* factory) {
+  const char* klass =
+      factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS) : nullptr;
+  return klass && std::string_view(klass).find("Decoder") != std::string_view::npos;
+}
+
+// A video stream that declares no rate: H.264 or H.265 with framerate 0/1 (a variable-rate
+// MP4) or none, or JPEG with framerate 0/1. A JPEG without the field may be a single image.
+RawGstError::MissingRate video_caps_without_rate(const GstCaps* caps) {
+  using MissingRate = RawGstError::MissingRate;
+  if (gst_caps_get_size(caps) != 1)
+    return MissingRate::none;
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  gint num = -1;
+  gint den = 0;
+  if (gst_structure_get_fraction(s, "framerate", &num, &den) && num == 0)
+    return (gst_structure_has_name(s, "image/jpeg") || gst_structure_has_name(s, "video/x-h264") ||
+            gst_structure_has_name(s, "video/x-h265"))
+               ? MissingRate::zero
+               : MissingRate::none;
+  return (gst_structure_has_name(s, "video/x-h264") || gst_structure_has_name(s, "video/x-h265")) &&
+                 !gst_structure_has_field(s, "framerate")
+             ? MissingRate::absent
+             : MissingRate::none;
+}
+
+// The caps a plugin reported for the input it refused, as caps or caps text, read from its
+// structured details before any display truncation.
+GstCaps* reported_input_caps(const GstStructure* details) {
+  for (const char* name : {"input-caps", "input_caps", "upstream-caps"}) {
+    const GValue* value = details ? gst_structure_get_value(details, name) : nullptr;
+    if (value && GST_VALUE_HOLDS_CAPS(value) && gst_value_get_caps(value))
+      return gst_caps_copy(gst_value_get_caps(value));
+    if (value && G_VALUE_HOLDS_STRING(value) && g_value_get_string(value))
+      return gst_caps_from_string(g_value_get_string(value));
+  }
+  return nullptr;
+}
+
 bool safe_production_reason(const std::string& reason) {
   if (reason.empty() || reason.size() > 240 || reason.find_first_of("\r\n=") != std::string::npos)
     return false;
@@ -693,6 +788,18 @@ std::string dimensions(const std::optional<int64_t>& width, const std::optional<
   return std::to_string(*width) + "x" + std::to_string(*height);
 }
 
+// The EV74 firmware and this process disagree about the kernel packets. Runner's
+// "firmware" field is not one of these: it reports a kernel that failed.
+bool ev74_firmware_mismatch(const RawGstError& raw, std::string_view category) {
+  if (find_structured_detail(raw, {"kernel-rule"}) == "ev74.packet_schema.operation_unavailable")
+    return true;
+  const auto field = find_structured_detail(raw, {"runtime-field"}).value_or("");
+  if (field == "schema")
+    return category == "execution_failed" || category == "unsupported_implementation";
+  return category == "execution_failed" &&
+         (field == "capability" || field == "transport_epoch" || field == "layout");
+}
+
 // The Runtime adapter already classified the failure. Keep its canonical
 // category/rule in raw details; this is public presentation, not revalidation.
 NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
@@ -701,6 +808,7 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
       category == "execution_failed" &&
       find_structured_detail(raw, {"runtime-phase"}) == "implementation_admission" &&
       find_structured_detail(raw, {"kernel-rule"}) == "memory.allocation_failed";
+  const bool firmware_mismatch = ev74_firmware_mismatch(raw, category);
   const char* code = error_codes::kRuntimeElementFailed;
   const char* title = "The kernel stage could not complete.";
   const char* action = "Inspect the stage's Runtime diagnostic and underlying device cause.";
@@ -709,6 +817,11 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     title = "The kernel stage could not allocate its required memory.";
     action = "Check the reported allocation size and pool count; reduce retained buffers or "
              "concurrent workloads, and verify available memory in the required allocation domain.";
+  } else if (firmware_mismatch) {
+    code = error_codes::kKernelUnsupported;
+    title = "The EV74 firmware does not match the Neat Library that this application uses.";
+    action = "Stop the application, install the complete Core bundle, which contains matching "
+             "firmware and packages, and start the application again.";
   } else if (category == "invalid_request") {
     code = error_codes::kKernelRequest;
     title = "The kernel request violates its operation contract.";
@@ -746,6 +859,14 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     code = error_codes::kAcceleratorExecutionFailed;
     title = "The kernel execution failed.";
     action = "Inspect the device cause and follow the documented retirement or recovery procedure.";
+    const auto field = find_structured_detail(raw, {"runtime-field"});
+    if (field == "device" || field == "allocation") {
+      // Runner's fields for an EV74 driver or heap that it could not use: no kernel ran.
+      title = "The application cannot use the EV74.";
+      action = "Check that the application can access /dev/cvu and /dev/dma_heap/linux,cma, and "
+               "that contiguous (CMA) memory is free. If the Reason asks for recovery, use the "
+               "platform-approved recovery procedure.";
+    }
   } else if (category == "timeout") {
     code = error_codes::kOutputTimeout;
     title = "The kernel did not complete within the observation timeout.";
@@ -753,18 +874,16 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
         "A timeout is not retirement: retain buffers until completion or verified device recovery.";
   }
   auto out = base(std::move(raw), code,
-                  allocation_failed ? "neatkernelrunner.memory_allocation_failed"
-                                    : "neatkernelrunner." + category,
+                  allocation_failed   ? "neatkernelrunner.memory_allocation_failed"
+                  : firmware_mismatch ? "neatkernelrunner.firmware_mismatch"
+                                      : "neatkernelrunner." + category,
                   title);
   for (const auto* key : {"runtime-category", "runtime-phase", "runtime-field", "kernel-rule",
                           "kernel-code", "operation-index"})
     add_fact(out, key, find_structured_detail(out.raw, {key}).value_or(""));
-  // Access contention is not necessarily exhausted execution capacity. Preserve
-  // the provider cause without guessing from its category; serialization is
-  // failure-only, bounded and credential-redacted.
-  if (allocation_failed || category == "invalid_request" || category == "invalid_binding" ||
-      category == "resource_busy")
-    add_fact(out, "Reason", sanitize_gst_diagnostic_text(out.raw.message));
+  // The category alone does not name the cause, for example no access to the EV74
+  // driver or its heap. The text is bounded and credential-redacted.
+  add_fact(out, "Reason", sanitize_gst_diagnostic_text(out.raw.message));
   out.actions = {action};
   return out;
 }
@@ -1137,6 +1256,18 @@ NormalizedDiagnostic media_caps(RawGstError raw) {
       "Configure both stages to use compatible formats, resolutions, and frame rates.",
       "Insert the appropriate video conversion, scaling, or rate-conversion stage.",
   };
+  // Only Neat's decoder is known to refuse 0/1; another decoder may refuse for another reason.
+  if (out.raw.decoder_input_rate_missing == RawGstError::MissingRate::zero &&
+      out.raw.factory_name == "neatdecoder") {
+    out.actions.insert(out.actions.begin(),
+                       "The stream declares no frame rate. Set source_fps on the input group, or "
+                       "add EncodedCapsFixup with fallback_fps in front of the decoder.");
+  } else if (out.raw.decoder_input_rate_missing != RawGstError::MissingRate::none) {
+    out.actions.insert(out.actions.begin(),
+                       "The stream declares no frame rate. If your decoder requires a frame rate, "
+                       "set source_fps on the input group, or add EncodedCapsFixup with "
+                       "fallback_fps in front of the decoder.");
+  }
   return out;
 }
 
@@ -1301,6 +1432,7 @@ RawGstError parse_gst_error_message(GstMessage* message) {
   g_free(debug);
 
   const GstStructure* details = nullptr;
+  const GstStructure* supported = nullptr;
   gst_message_parse_error_details(message, &details);
   if (details) {
     // The named Neat wire format is versioned. Unknown or unversioned payloads from that
@@ -1315,10 +1447,8 @@ RawGstError parse_gst_error_message(GstMessage* message) {
         !versioned_neat_details ||
         (gst_structure_get_uint(details, "neat-schema-version", &schema_version) &&
          schema_version == kSupportedNeatErrorSchemaVersion);
-    if (!supported_details)
-      return out;
-
-    const int fields = gst_structure_n_fields(details);
+    supported = supported_details ? details : nullptr;
+    const int fields = supported_details ? gst_structure_n_fields(details) : 0;
     for (int i = 0; i < fields; ++i) {
       const char* name = gst_structure_nth_field_name(details, i);
       if (!name)
@@ -1328,6 +1458,28 @@ RawGstError parse_gst_error_message(GstMessage* message) {
               ? "<redacted>"
               : truncate(value_to_string(gst_structure_get_value(details, name)));
       out.details.emplace(name, value);
+    }
+  }
+
+  // The refused caps, in this order: the plugin's structured details, the pad that feeds the
+  // element (read while the bus is drained), caps named in the plugin's debug text.
+  if (GST_MESSAGE_SRC(message) && GST_IS_ELEMENT(GST_MESSAGE_SRC(message))) {
+    GstElement* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
+    GstCaps* caps = reported_input_caps(supported);
+    if (!caps && (caps = upstream_peer_caps(element)) &&
+        !find_structured_detail(out, {"input-caps", "input_caps", "upstream-caps"})) {
+      std::string summary = caps_summary(caps);
+      if (!summary.empty())
+        out.details.insert_or_assign("upstream-caps", std::move(summary));
+    }
+    if (!caps) {
+      if (const auto text = find_detail(out, {"input-caps", "input_caps", "upstream-caps"}))
+        caps = gst_caps_from_string(text->c_str());
+    }
+    if (caps) {
+      if (is_decoder(gst_element_get_factory(element)))
+        out.decoder_input_rate_missing = video_caps_without_rate(caps);
+      gst_caps_unref(caps);
     }
   }
   return out;

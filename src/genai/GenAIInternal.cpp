@@ -40,7 +40,6 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
   info.task = vlm ? GenAITask::VisionLanguage : GenAITask::ASR;
   info.accepts_text = vlm;
   info.accepts_image = vlm && has_vision_capability(config);
-  info.accepts_audio = asr;
   return {std::move(info), std::move(files), std::move(draft_files), {}};
 }
 

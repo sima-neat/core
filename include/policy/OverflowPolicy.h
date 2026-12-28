@@ -14,7 +14,9 @@ namespace simaai::neat {
  * while live sources may prefer freshness over completeness.
  */
 enum class OverflowPolicy {
-  Block = 0,    ///< Wait for space and preserve every item.
+  /// Drop nothing: a `Queue` node waits for space, and on a full Run input queue
+  /// `Run::try_push()` returns `false` without counting a drop. Retry the refused item.
+  Block = 0,
   KeepLatest,   ///< Drop the oldest queued item to make room.
   DropIncoming, ///< Drop the new item and preserve what is already queued.
   Auto,         ///< Use the Run preset for input admission. Standalone queues block.

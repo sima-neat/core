@@ -87,6 +87,7 @@ struct PreprocessPlannerResult {
   std::vector<std::string> route_diagnostics;
   SessionRoutePlan session_route_plan;
   bool image_preprocess_requested = false;
+  bool ignored_tensor_resize = false;
 
   std::string modelpack_media_type;
   std::string modelpack_format;
@@ -94,7 +95,7 @@ struct PreprocessPlannerResult {
   int modelpack_max_width = 0;
   int modelpack_max_height = 0;
   int modelpack_max_depth = 0;
-  // Effective Auto intent, retained for diagnostics after image-route selection.
+  // Unconfigured normalize Auto resolved On for image ingress; reported by planner diagnostics.
   bool normalize_auto_without_config = false;
   bool normalize = false;
   std::vector<float> mean;
@@ -102,7 +103,15 @@ struct PreprocessPlannerResult {
 };
 
 PreprocessCapabilities inspect_preprocess_capabilities(const ModelPack& pack);
+// Resolve authored operations before the route determines image normalization and fusion.
+PreprocessPlannerResult prepare_preprocess(const Model::Options& options);
+PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult plan,
+                                            const PreprocessCapabilities& capabilities,
+                                            bool image_ingress);
+// image_ingress: the selected route starts with Preproc, where normalize Auto resolves On;
+// capabilities.preproc then lists the quantize/tessellate that route fuses.
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
-                                        const PreprocessCapabilities& capabilities);
+                                        const PreprocessCapabilities& capabilities,
+                                        bool image_ingress);
 
 } // namespace simaai::neat::internal

@@ -13,6 +13,7 @@
 #include "nodes/sima/VisualFrontend.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -142,7 +143,7 @@ void queue_contract() {
   core->pipeline.public_input_contract = contract();
   InputOptions options;
   options.payload_type = PayloadType::Tensor;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   core->pipeline.tensor_input_opt_for_cv = options;
   auto valid = input();
   valid.frame_id = 1;
@@ -399,7 +400,7 @@ void physical_authority_contract() {
                                                      std::make_shared<TrackDescriptor>(descriptor)};
   InputOptions public_input;
   public_input.payload_type = PayloadType::Tensor;
-  public_input.memory_policy = InputMemoryPolicy::Ev74;
+  public_input.memory_policy = sima_test::legacy_input_policy::Cma;
   for (const auto& consumer : consumers) {
     const std::vector<std::shared_ptr<Node>> nodes{std::make_shared<Input>(public_input), consumer};
     const auto context_name = consumer->kind() + " public input: ";

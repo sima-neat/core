@@ -11,7 +11,6 @@
  * plus the model's MPK contract.
  *
  * @see Model — the type that produces these
- * @see "Input planner" (§82 of the design deep dive)
  */
 #pragma once
 
@@ -145,9 +144,14 @@ struct LayoutConvertSpec {
 };
 
 /// Mean/stddev normalization parameters.
+///
+/// On Model image input, `Auto` resolves On: pixels are divided by 255, then `mean`/`stddev`
+/// apply (0 and 1 unless set; a preset replaces them unless `has_explicit_stats`). Fixed
+/// source arithmetic uses `rescale_factor` instead of /255. Tensor input stays unnormalized.
+/// Set `Off` for models trained on raw `[0, 255]` pixels (on the `Normalize` transform when
+/// `transforms` are set).
 /// @ingroup model
 struct NormalizeSpec {
-  /// @deprecated Since 0.7. Configure explicit statistics or a preset. Removal is planned for 1.0.
   AutoFlag enable = AutoFlag::Auto;
   std::array<float, 3> mean = {0.0f, 0.0f, 0.0f};   ///< Per-channel mean to subtract.
   std::array<float, 3> stddev = {1.0f, 1.0f, 1.0f}; ///< Per-channel stddev to divide by.
@@ -277,6 +281,8 @@ struct PreprocessOptions {
   /// Original FP32 source multiplier (RGB/Gray before resize; YUV after its decode boundary).
   /// Presence selects fixed source arithmetic;
   /// normalize.mean/stddev then mean a post-resize subtraction/division, with no implied /255.
+  /// It applies with normalize On or Off. Unset under fixed arithmetic, Model image input with
+  /// normalize Auto and no has_explicit_stats or preset (bare mean/stddev too) gets 1/255.
   std::optional<float> rescale_factor;
   /// Original positive FP32 INT8 step, never reconstructed from a reciprocal.
   /// Model routes require agreement with the MPK quantizer; zero point stays model-owned.
@@ -323,7 +329,6 @@ struct PreprocessMetaContract {
  * config, and the negotiated input/MLA contracts.
  *
  * @see PreprocessOptions for the input intent
- * @see "Input planner" (§82 of the design deep dive)
  * @ingroup model
  */
 struct ResolvedPreprocessPlan {

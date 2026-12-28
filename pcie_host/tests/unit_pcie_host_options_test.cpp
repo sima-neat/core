@@ -73,7 +73,8 @@ int main() {
                              flag == pcie::AutoFlag::On ? "\"enable\": true" : "\"enable\": false"),
                 std::string(stage) + " flag missing");
         if (std::string(stage) == "resize")
-          require(!contains(json, "\"normalize\""), "resize alone must not enable normalization");
+          require(!contains(json, "\"normalize\""),
+                  "resize alone must not override the normalization default");
       }
     };
     check_stage_flag("resize", [](auto& p, auto flag) { p.resize.enable = flag; });

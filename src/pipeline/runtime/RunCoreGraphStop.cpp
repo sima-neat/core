@@ -9,10 +9,12 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat::graph {
@@ -189,7 +191,12 @@ void RunCore::stop_graph() {
         if (!pipe->retained_diag) {
           pipe->retained_diag = pipe->run_core->pipeline.stream.diag_ctx();
         }
+        // Closing input waits for any premature EOS report and makes later EOS expected.
+        // Keep the child's error before stop() can add one of its own.
         pipe->run_core->close_input();
+        if (std::optional<PullError> recorded = pipe->run_core->last_error_detail()) {
+          set_terminal_error(std::move(*recorded));
+        }
         pipe->run_core->stop();
       }
     } catch (const std::exception& e) {

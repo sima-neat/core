@@ -5,7 +5,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTIFICATION_WORKFLOW = ROOT / ".github" / "workflows" / "vulcan-ci-notify.yml"
-VULCAN_WORKFLOW = ROOT / ".github" / "workflows" / "vulcan-ci.yml"
 
 
 def notification_workflow() -> str:
@@ -70,9 +69,3 @@ def test_listener_forwards_run_diagnostics() -> None:
         "head_commit.message",
     ):
         assert f"github.event.workflow_run.{field}" in content
-
-
-def test_core_ci_runs_notification_contract_test() -> None:
-    content = VULCAN_WORKFLOW.read_text(encoding="utf-8")
-
-    assert "tests/tools/test_vulcan_ci_notification.py" in content

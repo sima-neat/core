@@ -11,6 +11,7 @@
 #include "support/yolov8_variant_fixture.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <nlohmann/json.hpp>
 
@@ -241,10 +242,16 @@ void check_model_projection_keeps_tensor_views() {
 
 void check_ingress_memory_policy() {
   const auto cast_fixture = make_cast_ingress_fixture({1, 4, 4, 3});
+  Model::Options invalid;
+  invalid.preprocess.kind = InputKind::Tensor;
+  invalid.advanced_execution.preprocess_target = "EV47";
+  require_neat_error([&] { (void)Model(cast_fixture.tar_path, invalid).input_specs(); },
+                     error_codes::kOptionOutOfRange, "advanced_execution.preprocess_target",
+                     "EV47");
   for (const auto& path : {cast_fixture.tar_path, require_yolov9_tar()}) {
     for (const auto* target : {"AUTO", "EV74", "A65"}) {
-      const auto expected =
-          std::string(target) == "A65" ? InputMemoryPolicy::Dms0 : InputMemoryPolicy::Ev74;
+      const auto expected = std::string(target) == "A65" ? sima_test::legacy_input_policy::Dms0
+                                                         : sima_test::legacy_input_policy::Cma;
       for (const bool advanced : {false, true}) {
         Model::Options options;
         options.preprocess.kind = InputKind::Tensor;

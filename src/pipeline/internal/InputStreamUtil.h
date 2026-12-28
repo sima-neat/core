@@ -17,6 +17,7 @@
 
 #include "pipeline/TensorTypes.h"
 #include "pipeline/TensorCore.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 
 #include <gst/gst.h>
@@ -85,6 +86,7 @@ struct PlaneInfo {
 
 // Interpretation travels with raw pixels across segmented graph edges. Empty
 // fields mean unspecified; never replace them with guessed color defaults.
+// Specs and keys leave it unset for frames that carry none.
 struct RawVideoInterpretation {
   std::string colorimetry;
   std::string chroma_site;
@@ -102,7 +104,7 @@ struct CapKey {
   int height = -1;
   int fps_n = 0;
   int fps_d = 1;
-  RawVideoInterpretation video;
+  std::optional<RawVideoInterpretation> video;
   TensorDType dtype = TensorDType::UInt8;
   TensorLayout layout = TensorLayout::Unknown;
   std::vector<int64_t> shape;
@@ -151,6 +153,13 @@ void project_model_input_spec(SampleSpec& spec, std::span<const std::int64_t> mo
 
 CapKey capkey_from_spec(const SampleSpec& spec);
 std::string caps_string_from_spec(const SampleSpec& spec);
+// Upper-case `format` field of a caps string, or empty; parses only strings that mention it.
+std::string caps_format_field(const std::string& caps_string);
+// Whether a format names a packed transport (byte stream, MLA or tessellated), ignoring case.
+bool is_packed_transport_format(std::string_view format) noexcept;
+// False (skip the caps parse) when the text "format" is absent, or occurs once as `=WORD` or
+// `=(string)WORD` with a word that names no packed transport; otherwise the caller must parse.
+bool caps_may_name_packed_transport(std::string_view caps_string) noexcept;
 
 struct SampleSpec {
   SampleMediaKind kind = SampleMediaKind::Tensor;
@@ -166,7 +175,7 @@ struct SampleSpec {
   bool tensor_envelope_transport = false;
   int fps_n = 0;
   int fps_d = 1;
-  RawVideoInterpretation video;
+  std::optional<RawVideoInterpretation> video;
   std::vector<PlaneInfo> planes;
   // Selected tensor view bytes; required_bytes_actual may instead describe a
   // larger TensorBuffer carrier transported without a copy.
@@ -223,26 +232,31 @@ void validate_public_input(const Sample&, const InputOptions&, const InputStream
                            const char*);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
-SampleSpec derive_sample_spec_or_throw(const Sample& sample);
+// fps_n/fps_d: stream framerate to describe in raw-video caps; 0/1 leaves it out.
+SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n = 0, int fps_d = 1);
 // Envelope descriptors retain physical strides separately from logical caps.
 SampleSpec describe_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                          const char* where);
 SampleSpec derive_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                        const char* where);
 simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& opt,
-                                        const char* where);
+                                        const char* where,
+                                        pipeline_internal::InputMemoryTarget target =
+                                            pipeline_internal::InputMemoryTarget::Unspecified);
 
 struct InputBufferPoolGuard {
   std::unique_ptr<GstBufferPool, void (*)(GstBufferPool*)> pool{nullptr, +[](GstBufferPool*) {}};
 };
 
 struct ResolvedInputMemoryPolicy {
-  bool use_simaai_memory = true;
-  std::uint64_t target_flag = 0;
+  pipeline_internal::InputMemoryTarget allocation;
   const char* target_source = "heuristic";
 };
 
-ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt);
+ResolvedInputMemoryPolicy
+resolve_input_memory_policy(const InputOptions& opt,
+                            pipeline_internal::InputMemoryTarget target =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 // Driver-backed async stages own submitted work until their GStreamer stop
 // callback reaps it. Their appsrc pipelines must therefore reach NULL instead
@@ -279,11 +293,25 @@ struct SampleTimingOverrides {
 SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample);
 
 GstCaps* caps_from_spec(const SampleSpec& spec);
-GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
-                                 InputBufferPoolGuard& guard);
+GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBufferPoolGuard& guard,
+                                 pipeline_internal::InputMemoryTarget target =
+                                     pipeline_internal::InputMemoryTarget::Unspecified);
 int64_t next_input_frame_id();
+// GstSimaMeta of `buffer`, found through its registered API type; nullptr when
+// absent or not registered yet.
+GstCustomMeta* sima_meta_find(GstBuffer* buffer);
+enum class SimaMetaWrite {
+  Existing,     ///< Write only a GstSimaMeta the buffer already carries.
+  AddIfMissing, ///< Add an empty GstSimaMeta when the buffer has none.
+};
+// Edit in place only: the structure shares the buffer's refcount, so shared writes are refused.
+// Returns nullptr when shared, unregistered, or missing in Existing mode.
+GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
+// Borrowed identity structure (null field means outer); null on a shared or unavailable target.
+// Throws std::runtime_error on malformed compact metadata or failed materialisation.
+GstStructure* ensure_sima_meta_fields(GstBuffer* buffer, const Sample& bundle, const Sample* field,
+                                      const char* buffer_name);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
-void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);
 void dump_sima_meta(GstBuffer* buffer, const char* label);
 void dump_sima_meta_full(GstBuffer* buffer, const char* label);

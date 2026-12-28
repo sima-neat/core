@@ -12,9 +12,14 @@
 
 namespace simaai::neat {
 struct ContractCompileInput;
-}
+struct DequantOptions;
+} // namespace simaai::neat
 
 namespace simaai::neat::pipeline_internal::sima::stagesemantics {
+
+void initialize_model_dequant_options(DequantOptions& options);
+void apply_model_dequant_options(CompiledProcessCvuContract& contract,
+                                 const DequantOptions& options);
 
 struct DequantCanonicalFacts {
   std::string input_name = "input_tensor";

@@ -55,7 +55,7 @@ SDK 2.0.0、2.1.2.0、2.1.2.1 では、イメージの取得とセットアッ�
 
 インストール後にSDK設定を変更するには、[SDKの構成](/getting-started/dev-environment/configure-sdk/)を参照してください。制限されたネットワーク環境では、[オフラインインストール](/getting-started/dev-environment/offline-installation/)を参照してください。
 
-## SDKへのアクセス
+## SDKへのアクセス {#access-the-sdk}
 
 セットアップが成功すると、ターミナル、Chromeブラウザ、またはVS CodeからSDKにアクセスできます。
 

@@ -72,5 +72,4 @@ cd website && yarn install && yarn start    # serve at http://localhost:3000/
 
 ## 関連資料
 
-- 「ツールとスクリプト」— デザインの詳細解説の第55項。
 - リポジトリ `core/AGENTS.md` には、pre-commitで実行する必要があるツールに関するコントリビューター契約が記載されています。

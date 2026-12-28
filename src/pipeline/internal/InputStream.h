@@ -5,6 +5,8 @@
 #endif
 
 #include "nodes/common/Output.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 #include "pipeline/Tensor.h"
@@ -14,6 +16,8 @@
 
 #include <gst/gst.h>
 
+#include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -103,9 +107,20 @@ struct InputStreamOptions {
   bool holder_loan_credits_auto = false;
   int holder_loan_sample_window = 1;
   int holder_loan_per_sample_arity = 1;
+  // One credit per device holder for every sample of the window.
+  int holder_loan_credits_for(int arity) const {
+    arity = std::max(1, arity);
+    return std::clamp(holder_loan_sample_window, 1, INT_MAX / arity) * arity;
+  }
+  void update_holder_loan_credits() {
+    holder_loan_credits = holder_loan_credits_for(holder_loan_per_sample_arity);
+  }
+
   // Device-first routes reject CPU-backed inputs before any copy fallback.
   // Explicit software conversion boundaries accept their real source domain.
   bool require_device_visible_input = false;
+  pipeline_internal::InputMemoryTarget input_memory_target =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool reuse_input_buffer = false;
   // True for user-visible Output/appsink endpoints.  False for graph-internal
   // transport appsinks, where downstream edge/view contracts must be preserved
@@ -134,6 +149,7 @@ struct InputStreamOptions {
   // Canonical wire shape selected by a directly bound Model tensor ingress.
   std::vector<std::int64_t> model_input_shape;
   std::optional<OutputTensorOverride> output_override;
+  std::optional<internal::ClassMapWindow> class_map_window;
   std::function<void(const InputDropInfo&)> on_input_drop;
 };
 

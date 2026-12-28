@@ -54,7 +54,7 @@ You can skip this section — it uses the same `assets/` directory, model packag
 
     [Open or download the sample image](../../images/tutorial_sample_image.png).
 
-## Walk through the code
+## Walk through the code {#walk-through-the-code}
 
 The program is eight short pieces. Switch the language tab on each block.
 

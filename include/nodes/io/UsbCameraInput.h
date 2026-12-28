@@ -23,7 +23,8 @@ namespace simaai::neat {
 enum class UsbCameraFormat { MJPEG, YUYV };
 
 /**
- * @brief Options for UsbCameraInput, with CameraInputOptions' field names and defaults.
+ * @brief Options for UsbCameraInput, with CameraInputOptions' frame and queue field names and
+ * defaults; it has no camera controls.
  *
  * `camera_name` is required here. `format` selects what the node outputs: the camera's JPEG
  * frames (MJPEG, the default), for which `usb_camera_info()` says which layout they decode

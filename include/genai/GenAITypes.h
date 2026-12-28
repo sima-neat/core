@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <variant>
 #include <vector>
 
 #if defined(SIMA_WITH_OPENCV)
@@ -82,6 +83,9 @@ private:
   std::vector<Tensor> images_;
 };
 
+/// A text fragment, RGB image or PCM tensor, local audio file, or encoded audio.
+using ChatContentPart = std::variant<std::string, Tensor, std::filesystem::path, EncodedAudio>;
+
 struct ChatMessage {
   std::string role;
   std::string content;
@@ -90,6 +94,9 @@ struct ChatMessage {
   Json tool_calls = Json::array();
   std::optional<std::string> tool_call_id;
   std::optional<std::string> name;
+  /// Ordered alternative to content and images, e.g. {std::filesystem::path{"speech.wav"},
+  /// std::string{"Transcribe."}}. In Python, use pathlib.Path for a file and str for text.
+  std::vector<ChatContentPart> parts;
 };
 
 struct GenerationRequest {

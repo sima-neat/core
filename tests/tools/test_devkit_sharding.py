@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -178,6 +179,29 @@ def test_fixtures_are_prepared_only_for_selected_tests(monkeypatch):
     assert preset['SIMA_RF_DETR_DECODER_TAR'] == '/d.tar.gz'
 
 
+@pytest.mark.parametrize('kind, variable, variant', [
+    ('pose', 'SIMA_YOLO26N_POSE_TAR', 'w16a16'),
+    ('seg', 'SIMA_SEG_TAR', 'w8a8'),
+])
+def test_moving_roi_fixture_only_for_its_shard(monkeypatch, kind, variable, variant):
+    calls = []
+
+    def prepare(model_id, precision, output):
+        calls.append((model_id, precision))
+        return '/fixture.tar.gz'
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', prepare)
+    selected = [f'preproc_roi_boxdecode_{kind}_moving_test']
+    env = {}
+    partitioner.prepare_selected_fixtures(selected, env, '/tmp')
+    assert calls == [(f'yolo26n_{kind}', variant)]
+    assert env == {variable: '/fixture.tar.gz'}
+    env[variable] = '/preset.tar.gz'
+    partitioner.prepare_selected_fixtures(selected, env, '/tmp')
+    assert len(calls) == 1
+    assert env[variable] == '/preset.tar.gz'
+
+
 def test_supertonic_fixture_prepares_both_components(monkeypatch):
     calls = []
 
@@ -220,8 +244,8 @@ def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypat
                         lambda model_id, variant, output: calls.append((model_id, variant, output)))
     env = {}
     partitioner.prepare_model_browser_suite({'model_browser_contract_yolox_s', 'other'}, env, tmp_path)
-    assert calls == [('yolox_s', 'w8a8', tmp_path / 'model-browser-suite')]
-    assert env['SIMA_MODEL_BROWSER_DIR'] == str(tmp_path / 'model-browser-suite')
+    assert calls == [('yolox_s', 'w8a8', tmp_path)]
+    assert env['SIMA_MODEL_BROWSER_DIR'] == str(tmp_path)
 
     calls.clear()
     preset = {'SIMA_MODEL_BROWSER_DIR': '/preset'}
@@ -231,6 +255,52 @@ def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypat
     empty = {}
     partitioner.prepare_model_browser_suite({'other'}, empty, tmp_path)
     assert calls == [] and empty == {}
+
+
+def test_shared_package_is_prepared_once_per_shard(tmp_path, monkeypatch):
+    # The YOLO26n-seg contract row and the moving-ROI seg test read the same package.
+    calls = []
+
+    def fake_prepare(model_id, variant, output, components=()):
+        calls.append((model_id, variant))
+        path = Path(output, f'{model_id}_{variant}_mpk.tar.gz')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'mpk')
+        return str(path)
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', fake_prepare)
+    selected = {'model_browser_contract_yolo26n_seg', 'preproc_roi_boxdecode_seg_moving_test'}
+
+    def prepare(env, tmp):
+        partitioner.prepare_selected_fixtures(selected, env, tmp)
+        partitioner.prepare_model_browser_suite(selected, env, tmp)
+        return env
+
+    env = prepare({}, tmp_path / 'fresh')
+    assert calls == [('yolo26n_seg', 'w8a8')]
+    assert env['SIMA_SEG_TAR'] == str(Path(env['SIMA_MODEL_BROWSER_DIR'], 'yolo26n_seg_w8a8_mpk.tar.gz'))
+
+    calls.clear()
+    env = prepare({'SIMA_SEG_TAR': '/preset.tar.gz'}, tmp_path / 'seg-preset')
+    assert calls == [('yolo26n_seg', 'w8a8')] and env['SIMA_SEG_TAR'] == '/preset.tar.gz'
+    assert Path(env['SIMA_MODEL_BROWSER_DIR'], 'yolo26n_seg_w8a8_mpk.tar.gz').is_file()
+
+    calls.clear()
+    env = prepare({'SIMA_MODEL_BROWSER_DIR': '/preset'}, tmp_path / 'dir-preset')
+    assert calls == [('yolo26n_seg', 'w8a8')] and env['SIMA_MODEL_BROWSER_DIR'] == '/preset'
+    assert Path(env['SIMA_SEG_TAR']).is_file()
+
+
+def test_model_browser_suite_rows_run_on_every_push():
+    # A row labelled long is excluded from push runs; a row the partitioner does not know has no package.
+    cmake = (ROOT / 'tests/CMakeLists.txt').read_text()
+    block = re.search(r'foreach\(_mb ([^)]*)\)(.*?)endforeach\(\)', cmake, re.S)
+    assert block, 'model_browser_contract_suite_test registration not found'
+    registered = {f'model_browser_contract_{i}': (i, v)
+                  for i, v in (entry.split(':') for entry in block.group(1).split())}
+    assert registered == partitioner.MODEL_BROWSER_SUITE
+    assert re.findall(r'LABELS "([^"]*)"', block.group(2)) == ['strict;e2e;modalix-only']
+    assert 'SIMA_TEST_IS_LONG' not in block.group(2)
 
 
 def test_real_ctest_partition_executes_all_selected_tests(tmp_path):
@@ -278,6 +348,9 @@ def test_workflow_guards_and_reruns():
     upload = steps['Upload selected coverage and outcomes']['with']
     assert upload['overwrite'] is True and 'github.run_attempt' not in upload['name']
     assert '${{ matrix.plan_id }}' in upload['name']
+    # A failed-job re-run keeps plan_id, so only run_attempt keeps both perf uploads.
+    perf = steps['Upload Modalix Performance Results']['with']
+    assert '${{ github.run_attempt }}' in perf['name'] and 'overwrite' not in perf
     download = next(s for s in jobs['test-devkit']['steps'] if 'pattern' in s.get('with', {}))['with']
     assert download['pattern'] == 'core-selected-coverage-${{ needs.plan-devkit-tests.outputs.plan_id }}-*'
 

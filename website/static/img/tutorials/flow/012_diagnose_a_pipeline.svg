@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 520" role="img" aria-labelledby="ftl ftd">
 <title id="ftl">Diagnose and Profile a Pipeline</title>
-<desc id="ftd">Triage a pipeline with three checks — `graph.validate()`, one measured `run.run()`, and `MeasureReport` diagnostics — to answer whether it is wired correctly and how it is performing, before reaching for deep debugging.</desc>
+<desc id="ftd">Triage a pipeline in three steps: check the graph with a representative input, run one measured frame, and inspect the `MeasureReport` diagnostics.</desc>
 <defs>
 <linearGradient id="fbg" x1="80" y1="40" x2="1240" y2="500" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F3F8F6"/></linearGradient>
 <linearGradient id="fgreen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2A9C4F"/><stop offset="1" stop-color="#C0E8DB"/></linearGradient>
@@ -12,8 +12,8 @@
 <circle cx="1188" cy="82" r="58" fill="#C0E8DB" opacity="0.5"/>
 <circle cx="112" cy="432" r="50" fill="#BFE0CF" opacity="0.45"/>
 <text x="54" y="68" class="fsans fttl">Diagnose and Profile a Pipeline</text>
-<text x="54" y="96" class="fsans fsub">Triage a pipeline with three checks — `graph.validate()`, one measured `run.run()`, and `MeasureReport` diagnostics — to answer</text>
-<text x="54" y="116" class="fsans fsub">whether it is wired correctly and how it is performing, before reaching for deep debugging.</text>
+<text x="54" y="96" class="fsans fsub">Triage a pipeline in three steps: check the graph with a representative input, run one measured frame, and inspect the</text>
+<text x="54" y="116" class="fsans fsub">`MeasureReport` diagnostics.</text>
 <g filter="url(#fsh)">
 <rect x="54" y="132" width="470" height="316" rx="26" fill="#1F232A"/>
 <rect x="54" y="132" width="470" height="46" rx="26" fill="#181C22"/>
@@ -22,33 +22,39 @@
 <g id="code0" class="fanim" opacity="1">
 <text x="76" y="212" class="fsans fcap">STEP 1 · Validate graph</text>
 <text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve"># Validate pipeline before building.</text>
-<text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve">report = graph.validate()</text>
-<text x="76" y="300" class="fmono fln">3</text>
-<text x="104" y="300" class="fmono fcode" xml:space="preserve">print(f&quot;validate_error_code={report.error_c…</text>
-</g>
-<g id="code1" class="fanim" opacity="0">
-<text x="76" y="212" class="fsans fcap">STEP 2 · Run with measurement</text>
-<text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve"># Build a reusable runner and measure the c…</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve"># A build with an input pushes that frame t…</text>
 <text x="76" y="274" class="fmono fln">2</text>
 <text x="104" y="274" class="fmono fcode" xml:space="preserve">ropt = pyneat.RunOptions()</text>
 <text x="76" y="300" class="fmono fln">3</text>
 <text x="104" y="300" class="fmono fcode" xml:space="preserve">ropt.output_memory = pyneat.OutputMemory.Ow…</text>
 <text x="76" y="326" class="fmono fln">4</text>
 <text x="104" y="326" class="fmono fcode" xml:space="preserve">run = graph.build([tensor], ropt)</text>
+</g>
+<g id="code1" class="fanim" opacity="0">
+<text x="76" y="212" class="fsans fcap">STEP 2 · Run with measurement</text>
+<text x="76" y="248" class="fmono fln">1</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve"># Keep graph setup outside the measurement…</text>
+<text x="76" y="274" class="fmono fln">2</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve">measure = pyneat.MeasureOptions()</text>
+<text x="76" y="300" class="fmono fln">3</text>
+<text x="104" y="300" class="fmono fcode" xml:space="preserve">measure.title = &quot;tutorial 012 diagnosis&quot;</text>
+<text x="76" y="326" class="fmono fln">4</text>
+<text x="104" y="326" class="fmono fcode" xml:space="preserve">scope = run.start_measurement(measure)</text>
 <text x="76" y="352" class="fmono fln">5</text>
-<text x="104" y="352" class="fmono fcode" xml:space="preserve">measure = pyneat.MeasureOptions()</text>
+<text x="104" y="352" class="fmono fcode" xml:space="preserve">out = run.run([tensor], timeout_ms=1000)</text>
 </g>
 <g id="code2" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 3 · Read diagnostics</text>
 <text x="76" y="248" class="fmono fln">1</text>
 <text x="104" y="248" class="fmono fcode" xml:space="preserve"># Read diagnostics from the measurement rep…</text>
 <text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve">print(f&quot;inputs_enqueued={measured.counters.…</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve">print(</text>
 <text x="76" y="300" class="fmono fln">3</text>
-<text x="104" y="300" class="fmono fcode" xml:space="preserve">print(f&quot;measure_text_size={len(measured.to_…</text>
+<text x="104" y="300" class="fmono fcode" xml:space="preserve">    f&quot;inputs_enqueued={measured.counters.in…</text>
+<text x="76" y="326" class="fmono fln">4</text>
+<text x="104" y="326" class="fmono fcode" xml:space="preserve">    f&quot;outputs_pulled={measured.counters.out…</text>
+<text x="76" y="352" class="fmono fln">5</text>
+<text x="104" y="352" class="fmono fcode" xml:space="preserve">)</text>
 </g>
 </g>
 <g filter="url(#fsh)">

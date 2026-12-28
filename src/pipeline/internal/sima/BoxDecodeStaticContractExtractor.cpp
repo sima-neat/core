@@ -2865,7 +2865,9 @@ BoxDecodeType selected_boxdecode_decode_type_local(const MpkContract& contract,
     if (const auto parsed_type = parse_box_decode_type_token(boxdecode_stage->decode_type);
         parsed_type.has_value() &&
         (box_decode_type_is_ssd_family(*parsed_type) || *parsed_type == BoxDecodeType::SuperPoint ||
-         *parsed_type == BoxDecodeType::YoloV5 || box_decode_type_is_sam(*parsed_type))) {
+         *parsed_type == BoxDecodeType::YoloV5 || *parsed_type == BoxDecodeType::YoloXSegPose ||
+         *parsed_type == BoxDecodeType::Detr || *parsed_type == BoxDecodeType::DetrFocal ||
+         box_decode_type_is_oriented(*parsed_type) || box_decode_type_is_sam(*parsed_type))) {
       return *parsed_type;
     }
   }
@@ -2891,9 +2893,17 @@ bool validate_selected_scalar_quant_local(double scale, std::int64_t zero_point,
   return true;
 }
 
+// Dtypes that may differ between the ports of one per-port-dtype decoder.
+bool dtype_is_per_port_mixable_local(const std::string& dtype) {
+  return dtype == "INT8" || dtype == "BF16" || dtype == "FP32";
+}
+
+// MLA qparams are indexed by logical source slot across every output, so the arity and slot
+// bijection cover all ports. Values are read only for quantized ports; a float port's slot
+// may hold a placeholder.
 bool exact_selected_quant_contract_local(const std::optional<MpkQuantContract>& quant,
                                          const std::vector<int>& selected_slots,
-                                         const std::string& carrier_dtype,
+                                         const std::vector<std::string>& carrier_dtypes,
                                          std::string* error_message) {
   if (!quant.has_value() || selected_slots.empty() || quant->axis != -1 ||
       quant->scales.size() != selected_slots.size() ||
@@ -2904,7 +2914,8 @@ bool exact_selected_quant_contract_local(const std::optional<MpkQuantContract>& 
     return false;
   }
   std::vector<bool> seen(selected_slots.size(), false);
-  for (const int slot : selected_slots) {
+  for (std::size_t i = 0; i < selected_slots.size(); ++i) {
+    const int slot = selected_slots[i];
     if (slot < 0 || static_cast<std::size_t>(slot) >= selected_slots.size() ||
         seen[static_cast<std::size_t>(slot)]) {
       set_error(error_message,
@@ -2912,9 +2923,12 @@ bool exact_selected_quant_contract_local(const std::optional<MpkQuantContract>& 
       return false;
     }
     seen[static_cast<std::size_t>(slot)] = true;
+    if (!dtype_is_quantized_like_local(carrier_dtypes[i])) {
+      continue;
+    }
     const double scale = quant->scales[static_cast<std::size_t>(slot)];
     const std::int64_t zp = quant->zero_points[static_cast<std::size_t>(slot)];
-    if (!validate_selected_scalar_quant_local(scale, zp, carrier_dtype, error_message)) {
+    if (!validate_selected_scalar_quant_local(scale, zp, carrier_dtypes[i], error_message)) {
       return false;
     }
   }
@@ -3039,6 +3053,8 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
   const auto authored_decode_type = selected_boxdecode_decode_type_local(contract, terminal_stage);
   const bool vector_heads =
       box_decode_type_is_sam(requested_decode_type) || box_decode_type_is_sam(authored_decode_type);
+  const bool per_port_dtype = box_decode_type_uses_per_port_dtype(requested_decode_type) ||
+                              box_decode_type_uses_per_port_dtype(authored_decode_type);
   const auto selection = select_boxdecode_lineages_local(
       contract, *mla_stage, *mla_index, logical_outputs, execution_positions, mla_pos, terminal_pos,
       authored_decode_type, terminal_stage == nullptr, error_message);
@@ -3064,9 +3080,10 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
   bool saw_dense_source = false;
   bool saw_quantized_source = false;
   bool saw_float_source = false;
+  bool float_branch_quant_any = false;
   bool branch_quant_any = false;
   bool branch_quant_all = true;
-  std::string carrier_dtype;
+  std::vector<std::string> carrier_dtypes;
   const auto selected_slots =
       selected_lineage_source_slots_local(contract, *mla_stage, logical_outputs, *selection);
 
@@ -3091,16 +3108,18 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
     saw_dense_source = saw_dense_source || !packed;
 
     const std::string dtype = normalize_mpk_dtype_token_local(*facts->source_dtype);
-    if (carrier_dtype.empty()) {
-      carrier_dtype = dtype;
-    } else if (carrier_dtype != dtype) {
+    if (!carrier_dtypes.empty() && carrier_dtypes.front() != dtype &&
+        !(per_port_dtype && dtype_is_per_port_mixable_local(carrier_dtypes.front()) &&
+          dtype_is_per_port_mixable_local(dtype))) {
       set_error(error_message,
                 "boxdecode selected carrier lineages mix incompatible source dtypes");
       return std::nullopt;
     }
-    saw_quantized_source = saw_quantized_source || dtype_is_quantized_like_local(dtype);
+    carrier_dtypes.push_back(dtype);
+    const bool quantized = dtype_is_quantized_like_local(dtype);
+    saw_quantized_source = saw_quantized_source || quantized;
     saw_float_source = saw_float_source || dtype_is_float_like_local(dtype);
-    if (!dtype_is_quantized_like_local(dtype) && !dtype_is_float_like_local(dtype)) {
+    if (!quantized && !dtype_is_float_like_local(dtype)) {
       set_error(error_message,
                 "boxdecode selected carrier lineage has an unsupported source dtype");
       return std::nullopt;
@@ -3113,21 +3132,25 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
                 "boxdecode selected carrier lineage has partial typed Dequant qparams");
       return std::nullopt;
     }
-    branch_quant_any = branch_quant_any || has_scale;
-    branch_quant_all = branch_quant_all && has_scale;
-    if (has_scale && dtype_is_quantized_like_local(dtype) &&
+    if (quantized) {
+      branch_quant_any = branch_quant_any || has_scale;
+      branch_quant_all = branch_quant_all && has_scale;
+    } else {
+      float_branch_quant_any = float_branch_quant_any || has_scale;
+    }
+    if (has_scale && quantized &&
         !validate_selected_scalar_quant_local(*facts->dq_scale, *facts->dq_zp, dtype,
                                               error_message)) {
       return std::nullopt;
     }
   }
 
-  if (saw_packed_source && saw_dense_source) {
+  if (!per_port_dtype && saw_packed_source && saw_dense_source) {
     set_error(error_message,
               "boxdecode selected carrier lineages mix packed and dense storage domains");
     return std::nullopt;
   }
-  if (saw_quantized_source && saw_float_source) {
+  if (!per_port_dtype && saw_quantized_source && saw_float_source) {
     set_error(error_message,
               "boxdecode selected carrier lineages mix quantized and BF16/float source domains");
     return std::nullopt;
@@ -3138,16 +3161,15 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
   flags.terminal_consumer_owns_tensor_tail = true;
   flags.tess_needed = saw_packed_source;
   flags.quant_needed = saw_quantized_source;
-  if (saw_float_source) {
-    if (branch_quant_any) {
-      set_error(error_message,
-                "boxdecode selected BF16/float carrier lineage contradicts typed Dequant "
-                "qparams");
-      return std::nullopt;
-    }
-    // Compiler-derived MLA quant metadata can survive on a BF16 publication. It does not
-    // describe the selected carrier and must not turn a BF16 route into a quantized route.
-  } else if (saw_quantized_source) {
+  // Compiler-derived MLA quant metadata can survive on a BF16 publication. It does not
+  // describe the selected carrier and must not turn a BF16 port into a quantized one.
+  if (float_branch_quant_any) {
+    set_error(error_message,
+              "boxdecode selected BF16/float carrier lineage contradicts typed Dequant "
+              "qparams");
+    return std::nullopt;
+  }
+  if (saw_quantized_source) {
     if (branch_quant_any && !branch_quant_all) {
       set_error(error_message,
                 "boxdecode selected quantized carrier requires typed Dequant qparams for every "
@@ -3155,7 +3177,7 @@ std::optional<ModelManagedRouteFlags> resolve_model_managed_boxdecode_route_flag
       return std::nullopt;
     }
     if (!branch_quant_any && !exact_selected_quant_contract_local(mla_stage->quant, selected_slots,
-                                                                  carrier_dtype, error_message)) {
+                                                                  carrier_dtypes, error_message)) {
       return std::nullopt;
     }
   }
@@ -3394,7 +3416,7 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
         (box_decode_type_is_ssd_family(*parsed_type) || *parsed_type == BoxDecodeType::SuperPoint ||
          *parsed_type == BoxDecodeType::YoloV5 || *parsed_type == BoxDecodeType::YoloXSegPose ||
          *parsed_type == BoxDecodeType::Detr || *parsed_type == BoxDecodeType::DetrFocal ||
-         box_decode_type_is_sam(*parsed_type))) {
+         box_decode_type_is_oriented(*parsed_type) || box_decode_type_is_sam(*parsed_type))) {
       out.decode_type = *parsed_type;
     }
     if (const auto parsed_option =
@@ -3664,12 +3686,17 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
   bool saw_dense_source = false;
   bool saw_quantized_source = false;
   bool saw_float_source = false;
+  const bool per_port_dtype = box_decode_type_uses_per_port_dtype(out.decode_type);
+  bool mixed_dtypes = false;
   std::string selected_carrier_dtype;
   for (std::size_t i = 0; i < out.tensors.size(); ++i) {
     const auto& facts = lineage_facts[i];
     auto& tensor = out.tensors[i];
 
-    if (out.tess_needed && !facts.detess_slice.has_value()) {
+    // A per-port decoder may read a dense port beside packed ones; only packed ports are tiled.
+    const bool dense_port =
+        facts.source_storage_kind == BoxDecodeSourceStorageKind::DenseHwcPhysical;
+    if (out.tess_needed && !facts.detess_slice.has_value() && !(per_port_dtype && dense_port)) {
       return fail("boxdecode tessellated route requires upstream detess slice facts for every "
                   "input tensor");
     }
@@ -3724,7 +3751,11 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
     if (selected_carrier_dtype.empty()) {
       selected_carrier_dtype = carrier_dtype;
     } else if (selected_carrier_dtype != carrier_dtype) {
-      return fail("boxdecode selected carrier lineages mix incompatible source dtypes");
+      if (!per_port_dtype || !dtype_is_per_port_mixable_local(selected_carrier_dtype) ||
+          !dtype_is_per_port_mixable_local(carrier_dtype)) {
+        return fail("boxdecode selected carrier lineages mix incompatible source dtypes");
+      }
+      mixed_dtypes = true;
     }
     if (dtype_is_quantized_like_local(carrier_dtype)) {
       saw_quantized_source = true;
@@ -3740,7 +3771,7 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
                   "qparams");
     }
   }
-  if (saw_quantized_source && saw_float_source) {
+  if (!per_port_dtype && saw_quantized_source && saw_float_source) {
     return fail("boxdecode selected carrier lineages mix quantized and BF16/float source "
                 "domains");
   }
@@ -3752,7 +3783,7 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
     return fail("boxdecode quantized carrier lineage requires exact typed Dequant qparams or "
                 "complete per-port MLA quant facts");
   }
-  if (saw_packed_source && saw_dense_source) {
+  if (!per_port_dtype && saw_packed_source && saw_dense_source) {
     return fail("boxdecode typed input boundary mixes packed and dense source storage");
   }
   if (saw_packed_source) {
@@ -3765,7 +3796,7 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
   } else if (out.tess_needed) {
     return fail("boxdecode tessellated route contradicts its typed dense source storage");
   }
-  out.input_dtype = out.tensors.front().data_type;
+  out.input_dtype = mixed_dtypes ? "MIXED" : out.tensors.front().data_type;
 
   const bool segmented_single_mla_parent =
       preserve_raw_packed_parent_source && mla_stage->output_tensors.size() == 1U &&
@@ -3799,67 +3830,53 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
     apply_permutation_local(&out.tensor_names, terminal_consumer_order);
     apply_permutation_local(&out.physical_inputs, terminal_consumer_order);
     apply_permutation_local(&lineage_facts, terminal_consumer_order);
-    out.input_dtype = out.tensors.front().data_type;
+    if (!mixed_dtypes) {
+      out.input_dtype = out.tensors.front().data_type;
+    }
   }
 
+  // Float ports of a per-port decoder keep the identity (1.0, 0).
+  out.dq_scale.assign(out.tensors.size(), 1.0);
+  out.dq_zp.assign(out.tensors.size(), 0);
   if (route_flags.quant_needed) {
-    std::vector<double> quant_scales;
-    std::vector<std::int64_t> quant_zps;
-    const bool branch_quant_complete =
-        !lineage_facts.empty() &&
-        std::all_of(lineage_facts.begin(), lineage_facts.end(), [](const auto& facts) {
-          return facts.dq_scale.has_value() && facts.dq_zp.has_value();
-        });
-    const bool branch_quant_any =
-        std::any_of(lineage_facts.begin(), lineage_facts.end(), [](const auto& facts) {
-          return facts.dq_scale.has_value() || facts.dq_zp.has_value();
-        });
+    std::vector<std::string> carrier_dtypes;
+    std::vector<int> selected_slots;
+    bool branch_quant_complete = true;
+    bool branch_quant_any = false;
+    for (std::size_t i = 0; i < out.tensors.size(); ++i) {
+      const auto& tensor = out.tensors[i];
+      carrier_dtypes.push_back(normalize_mpk_dtype_token_local(tensor.data_type));
+      selected_slots.push_back(tensor.source_output_slot >= 0 ? tensor.source_output_slot
+                                                              : tensor.source_logical_output_index);
+      if (dtype_is_quantized_like_local(carrier_dtypes.back())) {
+        const bool has_scale = lineage_facts[i].dq_scale.has_value();
+        const bool has_zp = lineage_facts[i].dq_zp.has_value();
+        branch_quant_complete = branch_quant_complete && has_scale && has_zp;
+        branch_quant_any = branch_quant_any || has_scale || has_zp;
+      }
+    }
     if (branch_quant_any && !branch_quant_complete) {
       return fail("boxdecode quantized route requires explicit per-branch quant facts for every "
-                  "input tensor");
+                  "quantized input tensor");
     }
-    if (branch_quant_complete) {
-      for (std::size_t i = 0; i < out.tensors.size(); ++i) {
-        if (!validate_selected_scalar_quant_local(*lineage_facts[i].dq_scale,
-                                                  *lineage_facts[i].dq_zp, selected_carrier_dtype,
-                                                  error_message)) {
-          return std::nullopt;
-        }
-        quant_scales.push_back(*lineage_facts[i].dq_scale);
-        quant_zps.push_back(*lineage_facts[i].dq_zp);
-      }
-    } else {
-      std::vector<int> selected_slots;
-      selected_slots.reserve(out.tensors.size());
-      for (std::size_t i = 0; i < out.tensors.size(); ++i) {
-        const int raw_index = out.tensors[i].source_output_slot >= 0
-                                  ? out.tensors[i].source_output_slot
-                                  : out.tensors[i].source_logical_output_index;
-        selected_slots.push_back(raw_index);
-      }
-      if (!exact_selected_quant_contract_local(mla_stage->quant, selected_slots,
-                                               selected_carrier_dtype, error_message)) {
-        return std::nullopt;
-      }
-      for (const int raw_index : selected_slots) {
-        quant_scales.push_back(mla_stage->quant->scales[static_cast<std::size_t>(raw_index)]);
-        quant_zps.push_back(mla_stage->quant->zero_points[static_cast<std::size_t>(raw_index)]);
-      }
-    }
-    if (quant_scales.size() < out.tensors.size() || quant_zps.size() < out.tensors.size()) {
-      return fail("boxdecode quantized route requires upstream quant contract facts");
+    if (!branch_quant_any && !exact_selected_quant_contract_local(mla_stage->quant, selected_slots,
+                                                                  carrier_dtypes, error_message)) {
+      return std::nullopt;
     }
     for (std::size_t i = 0; i < out.tensors.size(); ++i) {
-      if (!validate_selected_scalar_quant_local(quant_scales[i], quant_zps[i],
-                                                selected_carrier_dtype, error_message)) {
+      if (!dtype_is_quantized_like_local(carrier_dtypes[i])) {
+        continue;
+      }
+      const auto slot = static_cast<std::size_t>(selected_slots[i]);
+      out.dq_scale[i] =
+          branch_quant_any ? *lineage_facts[i].dq_scale : mla_stage->quant->scales[slot];
+      out.dq_zp[i] =
+          branch_quant_any ? *lineage_facts[i].dq_zp : mla_stage->quant->zero_points[slot];
+      if (!validate_selected_scalar_quant_local(out.dq_scale[i], out.dq_zp[i], carrier_dtypes[i],
+                                                error_message)) {
         return std::nullopt;
       }
     }
-    out.dq_scale = std::move(quant_scales);
-    out.dq_zp = std::move(quant_zps);
-  } else {
-    out.dq_scale.assign(out.tensors.size(), 1.0);
-    out.dq_zp.assign(out.tensors.size(), 0);
   }
 
   if (out.decode_type == BoxDecodeType::SuperPoint) {
@@ -3953,7 +3970,7 @@ std::optional<BoxDecodeStaticContract> build_boxdecode_static_contract_from_mpk(
     }
   }
 
-  if (route_flags.quant_needed && !out.tensors.empty()) {
+  if (route_flags.quant_needed && !mixed_dtypes && !out.tensors.empty()) {
     std::string quant_tensor_dtype;
     for (const auto& tensor : out.tensors) {
       if (dtype_is_quantized_like_local(tensor.data_type)) {

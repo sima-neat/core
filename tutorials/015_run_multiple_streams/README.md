@@ -17,11 +17,11 @@ Run multiple logical streams through one public `Graph` and combine two named in
 
 Earlier chapters pushed one input and pulled one output. Real multi-camera and parallel-branch systems are messier: several streams advance independently, and their results must be *rejoined* correctly before anything downstream can use them. This chapter shows the join primitive that makes that deterministic — a combine graph with two named inputs and one named output that emits a bundle only when both sides have produced the matching frame.
 
-Every sample you push carries a `stream_id` and a `frame_id`. The combine policy `ByFrame` waits until both named inputs (`left` and `right`) have delivered a sample with the same `frame_id`, then emits exactly one combined bundle. By the end you will have built a combine graph, fanned a deterministic per-stream / per-frame workload through its two inputs, and pulled back the joined bundles — verifying both the output count and that each bundle carries two fields.
+Every sample you push carries a `stream_id` and a `frame_id`. The combine policy `ByFrame` waits until both named inputs (`left` and `right`) have delivered a sample with the same `frame_id`, then emits a combined bundle. For each pair, the example checks that the bundle contains two fields and that the bundle and both fields carry the IDs that were pushed.
 
 ### Build the combine graph {#step-build-combine-graph}
 
-`graphs::Combine` (C++) / `graphs.combine` (Python) returns a normal public `Graph` fragment — there is nothing special about it beyond its shape: two named inputs, one named output, and a join policy. We pass `["left", "right"]` as the input names, `"combined"` as the output name, and `CombinePolicy.ByFrame` to select frame-id matching. Printing `describe()` shows the resulting topology, and `build()` turns the description into a runnable handle. The graph runs async by default so each stream can make progress on its own.
+`graphs::Combine` (C++) / `graphs.combine` (Python) returns a public `Graph` fragment. Pass `["left", "right"]` as the input names, `"combined"` as the output name, and `CombinePolicy.ByFrame` to select frame-ID matching. The C++ example prints the topology using `describe()`. Both call `build()` to create a runnable handle.
 
 The output queue is bounded. Instead of allocating enough queue space for the full workload, this example pulls each joined bundle before pushing the next pair. Producer and consumer advance together, so memory use stays bounded as the frame count grows.
 
@@ -29,23 +29,25 @@ The output queue is bounded. Instead of allocating enough queue space for the fu
 
 ### Push the streams {#step-push-streams}
 
-Now we drive the workload. For every frame and every stream we synthesize a small deterministic RGB sample tagged with its `stream_id` and a unique `frame_id`, then push it into *both* named inputs. Because the IDs are computed deterministically (`frame * streams + sid`), the join has an unambiguous pairing to find — `left` frame N always has a matching `right` frame N. After the matching `right` push, we drain that pair's joined output before moving to the next pair.
+For each stream and frame, push a synthetic RGB sample into each named input with the same `stream_id` and `frame_id`. The formula `frame * streams + sid` gives each pair a frame ID unique across the entire workload. This matters because `ByFrame` matches on frame ID, not stream ID. Drain that pair's output before pushing the next pair.
 
-**C++:** Each sample is constructed explicitly as a `Sample` wrapping a `Tensor` (HWC, UInt8, RGB) with `frame_id` and `stream_id` set; `run.push("left", sample)` returns a bool you should check against `run.last_error()`.
+**C++:** Each sample is constructed explicitly as a `Sample` wrapping a `Tensor` (HWC, UInt8, RGB) with `frame_id` and `stream_id` set. Check the bool returned by `run.push("left", sample)`. If it returns false, inspect `run.last_error()` for details.
 
 **Python:** `make_rgb_sample(...)` builds the `Sample` from a NumPy array via `Tensor.from_numpy(...)`; `run.push("left", [sample])` takes a list of samples.
 
 ### Pull each joined bundle {#step-pull-bundles}
 
-Immediately after each matching pair is pushed, we pull once from the named output `"combined"`. Each successful pull returns the bundle that the runtime emitted after both inputs delivered that frame. Draining as we produce prevents the bounded output queue from filling and propagating backpressure to the input side. Both examples verify that every bundle contains the two joined fields, then call `close()` to tear the run down cleanly. The expected bundle count equals `streams * frames`, proving no pairing was dropped.
+After pushing a pair, pull once from `"combined"` with a two-second timeout. Require a bundle with two fields, then compare its `stream_id` and `frame_id` and both fields' IDs against the pair just pushed. The bundle header takes its IDs from one input, so checking the header alone would miss a mismatch in the other field. Count the bundle only after these checks pass. This one-pair-at-a-time check does not assume outputs arrive in push order when several pairs are in flight.
 
-**C++:** `run.pull("combined", timeout_ms)` returns an optional bundle; we read `bundle.stream_id` and `bundle.fields.size()` and verify that each bundle has two fields.
+**C++:** `run.pull("combined", timeout_ms)` returns an optional sample. The example stops if there is no output, the sample is not a two-field bundle, or any ID differs from the expected value.
 
-**Python:** `run.pull("combined", 2000)` returns the bundle or `None`; the example fails immediately on a timeout and verifies each bundle's field count.
+**Python:** `run.pull("combined", 2000)` returns a sample or `None`. Apply the same checks and call `run.close()` in `finally` so the run also closes if a check fails.
 
 ## Run
 
 This chapter needs no model archive. Run the **Python** and **C++ (prebuilt)** commands from the **Neat install root** (the directory that contains `share/` and `lib/`); run the **build from source** commands from the **repo root**.
+
+Both `--streams` and `--frames` must be positive.
 
 **Python:**
 ```bash
@@ -66,7 +68,7 @@ python3 share/sima-neat/tutorials/015_run_multiple_streams/run_multiple_streams.
   --streams 8 --frames 4
 ```
 
-Expected output (the C++ build also prints the graph description; both builds print the first few bundles):
+The summary count is `streams * frames` when every pair passes its checks. The count alone does not verify pairing. With eight streams and four frames, expect the following summary after the first few bundle previews (C++ also prints the graph description):
 
 ```text
 received=32 fields=2

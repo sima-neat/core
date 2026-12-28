@@ -44,6 +44,8 @@ public:
   bool remove_cache(const std::string& served_name, const std::string& cache_id);
   void clear_caches(const std::string& served_name);
 
+  /// Serve on the calling thread until stop(); returns without listening if stop() came during
+  /// warm-up.
   void serve();
   /**
    * @brief Start serving in the background and return once the server accepts connections.
@@ -52,8 +54,12 @@ public:
    * @throws std::runtime_error if the server cannot listen on `host:port` (for example, the
    *         port is already in use), if warm-up fails, or if it is already started or running.
    *         The registered models are kept and start() can be called again.
+   * @throws std::runtime_error if stop() is called during warm-up. The server does not listen and
+   *         the registered models are removed, as by stop(); add them again before restarting.
    */
   void start();
+  /// Cancel active streams, stop listening and remove the registered models. A thread in serve()
+  /// or start() must return before the server is restarted or destroyed.
   void stop();
 
 private:

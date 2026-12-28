@@ -60,7 +60,7 @@ SDK 2.0.0, 2.1.2.0 і 2.1.2.1 потребують окремих команд �
 [Налаштування SDK](/getting-started/dev-environment/configure-sdk/). Для мережевих середовищ з обмеженим доступом див.
 [Офлайн-встановлення](/getting-started/dev-environment/offline-installation/).
 
-## Доступ до SDK
+## Доступ до SDK {#access-the-sdk}
 
 Після успішного налаштування ви можете працювати з SDK через термінал, браузер Chrome або VS Code.
 

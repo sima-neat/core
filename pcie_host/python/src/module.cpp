@@ -4,6 +4,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/variant.h>
 
 #include <simaai/neat/pcie/Model.h>
 #include <simaai/neat/pcie/Runtime.h>
@@ -388,10 +389,26 @@ void bind_genai(nb::module_& parent) {
       .def_rw("media_directory", &g::ConnectionOptions::media_directory)
       .def_rw("startup_timeout_ms", &g::ConnectionOptions::startup_timeout_ms)
       .def_rw("request_timeout_ms", &g::ConnectionOptions::request_timeout_ms);
+  nb::class_<g::EncodedAudio>(m, "EncodedAudio")
+      .def(nb::init<>())
+      .def_rw("data", &g::EncodedAudio::data)
+      .def_rw("format", &g::EncodedAudio::format);
   nb::class_<g::ChatMessage>(m, "ChatMessage")
       .def(nb::init<>())
       .def_rw("role", &g::ChatMessage::role)
       .def_rw("content", &g::ChatMessage::content)
+      .def_prop_rw(
+          "parts", [](const g::ChatMessage& m) { return m.parts; },
+          [](g::ChatMessage& m, const std::vector<nb::object>& items) {
+            std::vector<g::ChatContentPart> parts;
+            for (const auto& item : items) {
+              if (nb::hasattr(item, "__array_interface__"))
+                parts.emplace_back(tensor_from_numpy(item, false, pcie::PixelFormat::Unknown, ""));
+              else
+                parts.push_back(nb::cast<g::ChatContentPart>(item));
+            }
+            m.parts = std::move(parts);
+          })
       .def_prop_rw(
           "images", [](const g::ChatMessage& r) { return r.images; },
           [](g::ChatMessage& r, nb::object x) {
@@ -623,15 +640,13 @@ NB_MODULE(_pyneatpcie_core, m) {
   deprecated_field(color_spec, "enable", &pcie::ModelOptions::Preprocess::ColorConvert::enable,
                    deprecation::color_convert_enable_deprecation);
 
-  auto normalize_spec =
-      nb::class_<pcie::ModelOptions::Preprocess::Normalize>(m, "PreprocessNormalizeOptions");
-  normalize_spec.def(nb::init<>())
+  nb::class_<pcie::ModelOptions::Preprocess::Normalize>(m, "PreprocessNormalizeOptions")
+      .def(nb::init<>())
+      .def_rw("enable", &pcie::ModelOptions::Preprocess::Normalize::enable)
       .def_rw("preset", &pcie::ModelOptions::Preprocess::Normalize::preset)
       .def_rw("has_explicit_stats", &pcie::ModelOptions::Preprocess::Normalize::has_explicit_stats)
       .def_rw("mean", &pcie::ModelOptions::Preprocess::Normalize::mean)
       .def_rw("stddev", &pcie::ModelOptions::Preprocess::Normalize::stddev);
-  deprecated_field(normalize_spec, "enable", &pcie::ModelOptions::Preprocess::Normalize::enable,
-                   deprecation::normalize_enable_deprecation);
 
   nb::class_<pcie::ModelOptions::Preprocess>(m, "PreprocessOptions")
       .def(nb::init<>())

@@ -13,7 +13,6 @@
  * need actor-style work behind the public Graph surface.
  *
  * @see simaai::neat::Graph, simaai::neat::Run, GraphRun
- * @see "Runtime graph stages" (§73 / §84 of the design deep dive)
  */
 #pragma once
 

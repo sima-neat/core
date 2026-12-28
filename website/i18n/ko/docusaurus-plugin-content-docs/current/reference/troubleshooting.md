@@ -100,7 +100,7 @@ opt.top_k = 100
 :::
 
 :::tip 수정
-모델 입력 크기 이상(예: YOLOv8의 경우 ≥ 640x640)의 소스 이미지를 입력하거나, 업샘플링 커널이 포함된 빌드로 `neat-ev74-firmware`를 업데이트하십시오.
+모델 입력 크기 이상(예: YOLOv8의 경우 ≥ 640x640)의 소스 이미지를 입력하거나, 업샘플링을 지원하는 EV74 펌웨어가 포함된 최신 전체 Core 번들을 설치하십시오. 펌웨어만 업데이트하지 마십시오.
 *(이 메시지는 EV74 전처리 플러그인/펌웨어에서 생성됩니다.)*
 :::
 
@@ -359,11 +359,29 @@ case simaai::neat::PullStatus::Error:
 ### 23. 양자화된 INT8 모델의 이미지 입력 Model이 감지 결과를 적게 반환하거나, 전혀 반환하지 않거나, 품질이 낮음
 
 :::info 원인
-프리셋이나 명시적 통계 없이 설정하면 Core는 `preprocess.normalize=Auto resolved Off`를 표시하고 0–255의 원시 픽셀 값을 양자화합니다.
+정규화가 모델 학습 시의 전처리와 일치하지 않습니다. `preprocess.normalize.enable`이 `Auto`이면 이미지 입력을 255로 나눈 다음 `normalize.mean`과 `normalize.stddev`(사용자나 프리셋이 설정하지 않으면 0과 1)를 사용합니다. `Off`이면 스테이지는 0–255 원시 픽셀 값을 양자화합니다. 고정 소스 연산에서는 두 경우 모두 `preprocess.rescale_factor`가 픽셀 스케일을 결정합니다.
 :::
 
 :::tip 해결
-`[0,1]` 입력으로 학습된 감지기의 경우 `preprocess.normalize.has_explicit_stats = true`로 설정하고 평균과 표준편차는 기본값을 사용합니다. `0–255` 원시 픽셀로 학습된 모델의 경우 정규화 설정을 기본값으로 둡니다.
+`resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
+:::
+
+## 펌웨어 및 패키지 버전
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info 원인
+EV74 펌웨어와 Neat Library 패키지가 서로 다른 릴리스에서 온 것입니다. 예를 들어 둘 중 하나만 업데이트한 경우입니다. 애플리케이션이 실행되는 동안 펌웨어를 교체한 경우에도 이 오류가 발생할 수 있습니다. 자세한 내용은 `Reason` 줄에 표시됩니다. 릴리스 0.6의 패키지에서는 여전히 `runtime-field: firmware`와 함께 `The kernel execution failed.` 메시지가 표시될 수 있습니다.
+:::
+
+:::tip 수정
+애플리케이션을 중지하십시오. DevKit에서 일치하는 펌웨어와 패키지가 포함된 전체 Core 번들을 설치하십시오.
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+그런 다음 애플리케이션을 다시 시작하십시오. 펌웨어나 런타임 패키지를 하나씩 설치하지 마십시오. 오프라인 설치는 [Neat Library 설치 또는 업데이트](/getting-started/neat-library/install-or-update/)를 참조하십시오.
 :::
 
 ## 다른 스택에서 왔습니다.
@@ -372,7 +390,7 @@ case simaai::neat::PullStatus::Error:
 - **"CUDA 스트림/OpenCL 큐에 작업을 고정하려면 어떻게 해야 하나요?"** — 그렇게 할 필요가 없습니다. 비동기 `push`/`pull`을 사용하여 생산자와 소비자를 분리하고 대신 `RunOptions`를 조정하세요.
 - **"왜 처리량은 명시된 TOPS 값보다 낮을까요?"** — 일반적으로 호스트 오버헤드, 큐의 자원 부족, 출력 역압력 또는 드롭 정책이 원인이며, 가속기의 문제는 아닙니다. [그래프 실행](/develop-apps/development-workflow/pipeline)를 참조하십시오.
 
-## 문제가 발생했을 때: 문제 해결 방법
+## 문제가 발생했을 때: 문제 해결 방법 {#when-youre-stuck-diagnostics}
 
 섣불리 추측하기 전에 다음 사항을 확인하세요.
 
@@ -425,16 +443,16 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 
 ## 오류 코드
 
-`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 프레임워크는 정확히 이 코드를 정의하므로, 해당 코드를 활성화하고 메시지를 읽어 자세한 내용을 확인하십시오.
+`NeatError` (및 `GraphReport::error_code` / `PullError::code`)는 `domain.reason` 코드를 보고합니다. 아래 표는 주요 코드를 나열합니다. 코드에 따라 분기하고 메시지를 읽어 자세한 내용을 확인하십시오.
 
 | 코드 | 발생 조건 |
 |---|---|
-| `io.open` | 파일을 열거나 장치 경로에 접근할 수 없습니다. 파일이 없거나, 권한이 없거나, 커널 장치가 누락된 경우입니다(예: `/dev/rpmsg*`). |
+| `io.open` | Neat가 파일, 장치 또는 원격 리소스를 열 수 없습니다. 예를 들어 커널 장치가 없는 경우입니다(예: `/dev/rpmsg*`). 일부 파일 누락 및 권한 실패는 대신 `io.file_not_found` 또는 `io.permission_denied`를 보고합니다. |
 | `io.parse` | JSON/구성 파일 파싱 오류입니다. 일반적으로 잘못된 MPK 계약 또는 단계별 구성 파일이 원인입니다. |
 | `misconfig.pipeline_shape` | 파이프라인의 기하학적 구조 또는 최종 이름의 무결성에 문제가 있습니다. 예를 들어, 잘못된 싱크 개수, 순환 구조, 누락된 최종 `Output` 또는 중복된 요소 이름 등이 있습니다. |
 | `misconfig.caps` | 스트리밍 전에 캡스 오버라이드 또는 인접 노드 계약이 프레임워크 검증에 실패했습니다. |
 | `misconfig.media_caps` | 인접한 미디어 스테이지 간의 런타임 GStreamer 협상이 실패했습니다. |
-| `misconfig.input_shape` | 입력 텐서가 모델의 요구 사항(랭크, 공간 차원, 채널 수)을 위반합니다. |
+| `misconfig.input_shape` | 입력이 없거나, 입력 개수가 잘못되었거나, 입력의 형태, 레이아웃 또는 데이터 유형이 호환되지 않습니다. |
 | `misconfig.runtime_abi_mismatch` | 프레임워크/런타임 플러그인 ABI 불일치 — 일반적으로 `pyneat` 및 런타임 아티팩트가 혼합되어 발생합니다. |
 | `build.plugin_missing` | 필요한 GStreamer 요소 또는 코덱 플러그인을 사용할 수 없습니다. |
 | `build.property_invalid` | A GStreamer 요소 속성 이름 또는 값이 유효하지 않습니다. |

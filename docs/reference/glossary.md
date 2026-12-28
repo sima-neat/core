@@ -40,13 +40,13 @@ Terms and acronyms that appear across the framework's docs and code.
 | **OCM** | On-chip memory used by the MLA. |
 | **DMS** | Direct Memory Server — the SoC's memory controller / allocator service. |
 | **RPMsg** | Remote-processor messaging — the IPC channel between A65 and M4. |
-| **IOMMU** | I/O memory-management unit — maps physical to virtual for hardware. |
+| **IOMMU** | I/O memory-management unit — translates the addresses devices use (IOVA) into physical memory addresses. |
 
 ## Data formats
 
 | Term | Definition |
 |---|---|
-| **BF16** | Brain Float 16 — IEEE 754 binary16 with full FP32 exponent range. The MLA's preferred float dtype. |
+| **BF16** | Brain Float 16 — a 16-bit floating-point format with 1 sign bit, 8 exponent bits and 7 fraction bits, giving the same exponent range as FP32. The MLA's usual floating-point input dtype. |
 | **NV12** | YUV 4:2:0 with Y plane + interleaved UV plane. The framework's default decoded-video format. |
 | **I420** | YUV 4:2:0 with separate Y, U, V planes. |
 | **HWC / CHW** | Tensor layouts (Height-Width-Channels vs. Channels-Height-Width). |
@@ -62,11 +62,12 @@ Terms and acronyms that appear across the framework's docs and code.
 | **DetectionMeta** | The metadata struct attached to detection-model output samples by BoxDecode. |
 | **GstSimaMeta** | The framework's GStreamer metadata struct, attached to every framework-managed buffer. |
 | **Route plan** | The framework's compile-time decision about which processor runs each stage and which segments hold each buffer. |
-| **Repro launch string** | The deterministic `gst-launch` text reproducer emitted by `Graph::describe()`. |
+| **Repro launch string** | A diagnostic `gst-launch` command that may be present in `report.repro_gst_launch`. It may need changes to run outside Neat and does not guarantee identical behavior. |
 
 ## See also
 
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — emits the repro launch string.
+- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — Summarizes the graph structure; does not return a launch string.
+- [`Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — Can return GStreamer launch text for linear graphs. For connected graphs, it returns an execution-plan summary instead.
 - [The dtype contract](/develop-apps/advanced-concepts/dtype_contract).
 - [Memory model](/develop-apps/advanced-concepts/memory_model).
 - [Processor backends](/develop-apps/advanced-concepts/processor_backends).

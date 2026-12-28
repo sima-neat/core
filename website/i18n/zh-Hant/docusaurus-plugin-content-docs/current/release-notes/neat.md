@@ -11,9 +11,30 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 重大變更 {#v070-breaking}
 
+- 現在，若在模型或圖形選項或 `SIMA_PROCESSCVU_RUN_TARGET` 中指定無法辨識的 ProcessCVU 目標，會引發 `misconfig.option_out_of_range` 錯誤。請將無效的值改為 `AUTO`、`CPU` 或 `DSP`。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
+- `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
+- 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
+- C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
+- 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
+
+### EV74 韌體 {#v070-ev74-firmware}
+
+- 請同時更新 Neat Library 與 EV74 韌體：安裝完整的 Core 套件組。Neat Library 現在會從韌體讀取 EV74 要求的佈局。請參閱[安裝或更新 Neat Library](/getting-started/neat-library/install-or-update/)。
+- Neat Library 0.6 會拒絕 0.7 的韌體。若要回到 0.6，請安裝該版本的完整 Core 套件組。
+- 目前，對於版本未變更的運算，Neat Library 0.7 仍可使用 0.6 的韌體。`Preproc` 已變更，需要 0.7 的韌體。
+- 在 DevKit 上，準備含有 EV74 階段的模型或圖時，現在會存取 EV74，`Graph::validate()` 也是如此。應用程式需要 `/dev/cvu` 與 `/dev/dma_heap/linux,cma` 的存取權限，以及相符的韌體。沒有 EV74 的電腦則不需要。
+- 當 Neat 發現韌體不相符時，核心錯誤現在是 `misconfig.kernel_unsupported`，而不是 `infra.accelerator_execution_failed`，並會提示您安裝完整的 Core 套件組。請參閱[疑難排解](/reference/troubleshooting#firmware-mismatch)。
+
+### 圖形輸出名稱 {#v070-graph-outputs}
+
+- 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
+- 儲存已連接的圖形時，系統會將自動產生的輸出名稱記錄為明確指定的名稱。載入後，`Graph::outputs()` 會依節點順序列出這些名稱。如果打算合併片段，請在儲存前指定不重複的名稱。
 
 ### 輸出配置 {#v070-output-placement}
 
@@ -28,9 +49,11 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 中用於覆寫模型前處理量化參數和圖塊形狀的選項已棄用，並將於 1.0 移除。請使用模型套件中的值。
 - C++ 和 PyNeat 的模型前處理選項 `layout_convert` 和 `transforms` 已棄用，並將於 1.0 移除。請以模型所需的配置提供輸入，並直接設定縮放、色彩轉換與正規化。
-- 模型的 `color_convert.enable` 和 `normalize.enable` 自 0.7 起已棄用，將於 1.0 移除。請直接設定色彩格式與正規化統計值，或使用預設組合。在原生 Core 和 PCIe 上，可用 `resize.enable = On` 要求[預設的等比例縮放與補邊](/reference/nodes/preproc)。
+- 請直接設定色彩格式。`color_convert.enable` 自 0.7 起已棄用，將於 1.0 移除。 如需[預設的等比例縮放與補邊](/reference/nodes/preproc)，請設定 `resize.enable = On`。在標準影像路徑中，若要使用原始像素值，請保留 `normalize.enable = Off`。若要搭配預設組合保留自訂統計值，請設定 `normalize.has_explicit_stats = true`。
+- 使用 `preprocess.kind = Auto` 時，非預設的 `resize.mode` 或 `resize.pad_value` 現在會要求影像輸入和縮放。0.7 版明確指定 `Tensor` 時，若僅設定拉伸或補邊，系統會發出警告並忽略設定。請於 1.0 前移除這些設定。
 - 模型選項 `preprocess.resize.width` 和 `preprocess.resize.height` 自 0.7 起棄用，並將於 1.0 移除。 Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 - 原生模型選項 `preprocess.resize.scaling_type` 自 0.7 起棄用，並將於 1.0 移除。重新取樣請使用具型別的 `preprocess.resize.interpolation`。舊版的 `NO_SCALING` 在 0.7 仍可使用。PCIe 主機模型使用 `resize.scaling_type`。
+- C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
 
 ## 0.6.2 {#v062}
 
