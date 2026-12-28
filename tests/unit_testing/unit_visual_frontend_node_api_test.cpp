@@ -101,6 +101,49 @@ void test_track_descriptor_public_api() {
   require(factory && factory->kind() == "TrackDescriptor", "TrackDescriptor factory mismatch");
 }
 
+void test_visual_frontend_option_refusals() {
+  using simaai::neat::FeatureHistogram;
+  using simaai::neat::GriderFast;
+  using simaai::neat::TrackDescriptor;
+  const auto rejected = [](const auto& node, const std::string& message) {
+    bool failed = false;
+    try {
+      (void)node.contract_definition();
+    } catch (const std::runtime_error& error) {
+      failed = error.what() == message;
+    }
+    require(failed, "expected refusal: " + message);
+  };
+
+  simaai::neat::FeatureHistogramOptions histogram;
+  rejected(FeatureHistogram(histogram), "FeatureHistogram: width is out of range");
+  histogram.width = 320;
+  histogram.height = 240;
+  histogram.input_name.clear();
+  rejected(FeatureHistogram(histogram), "FeatureHistogram: input_name must not be empty");
+  histogram.input_name = histogram.output_name;
+  rejected(FeatureHistogram(histogram), "FeatureHistogram: tensor port names must be distinct");
+
+  simaai::neat::GriderFastOptions grider;
+  rejected(GriderFast(grider), "GriderFast: width is out of range");
+  grider.width = 320;
+  grider.height = 240;
+  grider.output_name.clear();
+  rejected(GriderFast(grider), "GriderFast: output_name must not be empty");
+  grider.output_name = grider.input_name;
+  rejected(GriderFast(grider), "GriderFast: tensor port names must be distinct");
+
+  simaai::neat::TrackDescriptorOptions descriptor;
+  rejected(TrackDescriptor(descriptor), "TrackDescriptor: width is out of range");
+  descriptor.width = 320;
+  descriptor.height = 240;
+  descriptor.descriptors_output_name.clear();
+  rejected(TrackDescriptor(descriptor),
+           "TrackDescriptor: descriptors_output_name must not be empty");
+  descriptor.descriptors_output_name = descriptor.features_output_name;
+  rejected(TrackDescriptor(descriptor), "TrackDescriptor: tensor port names must be distinct");
+}
+
 void test_track_klt_public_api() {
   simaai::neat::TrackKLTOptions opt;
   opt.width = 320;
@@ -213,6 +256,7 @@ int main() {
     test_feature_histogram_public_api();
     test_grider_fast_public_api();
     test_track_descriptor_public_api();
+    test_visual_frontend_option_refusals();
     test_track_klt_public_api();
     test_track_klt_quality_api();
     std::cout << "[OK] unit_visual_frontend_node_api_test passed\n";
