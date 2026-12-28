@@ -614,6 +614,72 @@ RUN_TEST(
         require_code(classify_gst_error(std::move(raw)), error_codes::kKernelBinding);
       }
 
+      // A firmware mismatch is recognized by Runner's field or Kernels' rule. The
+      // same field with another category, and a kernel that failed, keep their text.
+      struct FirmwareCase {
+        const char* category;
+        const char* field;
+        const char* rule;
+        bool mismatch;
+      };
+      for (const auto& c : {
+               FirmwareCase{"execution_failed", "capability", "", true},
+               FirmwareCase{"execution_failed", "schema", "", true},
+               FirmwareCase{"execution_failed", "transport_epoch", "", true},
+               FirmwareCase{"execution_failed", "layout", "", true},
+               FirmwareCase{"unsupported_implementation", "schema", "", true},
+               FirmwareCase{"unsupported_target", "preproc.version",
+                            "ev74.packet_schema.operation_unavailable", true},
+               FirmwareCase{"execution_failed", "firmware", "", false},
+               FirmwareCase{"execution_failed", "device", "", false},
+               FirmwareCase{"execution_failed", "allocation", "", false},
+               FirmwareCase{"execution_failed", "query_config", "", false},
+               FirmwareCase{"retirement_unknown", "recovery", "", false},
+               FirmwareCase{"retirement_unknown", "layout", "", false},
+               FirmwareCase{"invalid_request", "layout", "", false},
+               FirmwareCase{"unsupported_implementation", "layout", "", false},
+               FirmwareCase{"unsupported_target", "prepared.ev74", "", false},
+           }) {
+        auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
+                             "the provider names the operation; password=firmware-secret");
+        raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
+        raw.details["runtime-category"] = c.category;
+        raw.details["runtime-field"] = c.field;
+        if (*c.rule)
+          raw.details["kernel-rule"] = c.rule;
+        const auto diagnostic = classify_gst_error(std::move(raw));
+        const auto text = render_diagnostic_body(diagnostic, false);
+        const std::string name = std::string(c.category) + "/" + c.field;
+        require((diagnostic.diagnostic_id == "neatkernelrunner.firmware_mismatch") == c.mismatch,
+                name + ": wrong firmware mismatch classification");
+        require((text.find("The EV74 firmware does not match the Neat Library that this "
+                           "application uses.") != std::string::npos) == c.mismatch,
+                name + ": wrong title");
+        // Every failure names its cause, without the credential.
+        require_contains(text, "Reason: the provider names the operation",
+                         name + ": the provider's reason was hidden");
+        require(text.find("firmware-secret") == std::string::npos, name + ": leaked a credential");
+        if (!c.mismatch) {
+          if (std::string(c.category) == "execution_failed") {
+            require_code(diagnostic, error_codes::kAcceleratorExecutionFailed);
+            const std::string field = c.field;
+            const bool no_access = field == "device" || field == "allocation";
+            require_contains(text,
+                             no_access ? "The application cannot use the EV74."
+                                       : "The kernel execution failed.",
+                             name + ": wrong title for a device failure");
+            require((text.find("can access /dev/cvu and /dev/dma_heap/linux,cma") !=
+                     std::string::npos) == no_access,
+                    name + ": wrong advice for a device failure");
+          }
+          continue;
+        }
+        require_code(diagnostic, error_codes::kKernelUnsupported);
+        require_contains(text, "install the complete Core bundle", name + ": missing fix");
+        require(text.find("retirement or recovery") == std::string::npos,
+                name + ": suggested device recovery");
+      }
+
       {
         const auto diagnostic = classify_gst_error(
             raw_error("neatdecoder", "gst-resource-error-quark", GST_RESOURCE_ERROR_NO_SPACE_LEFT,
@@ -1606,6 +1672,15 @@ RUN_TEST(
                 "typed pull propagation should preserve the original error code");
         require(pull_error.message == once,
                 "typed pull propagation should not duplicate the bracketed prefix");
+
+        for (const auto* code : {error_codes::kKernelRequest, error_codes::kKernelUnsupported,
+                                 error_codes::kKernelBinding, error_codes::kKernelDependency}) {
+          PullError kernel_error;
+          const auto message = error_util::decorate_error(code, "A kernel was refused.");
+          error_util::set_pull_error(&kernel_error, error_codes::kRuntimeElementFailed, message);
+          require(kernel_error.code == code && kernel_error.message == message,
+                  std::string(code) + ": pull propagation lost the kernel error code");
+        }
 
         PullError third_party_error;
         error_util::set_pull_error(&third_party_error, error_codes::kRuntimeElementFailed,
