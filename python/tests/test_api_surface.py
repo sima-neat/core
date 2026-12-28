@@ -547,6 +547,17 @@ def test_model_option_structs_are_mutable():
   assert opt.boxdecode_resize_mode == pyneat.ResizeMode.Letterbox
 
 
+def test_model_options_decode_defaults():
+  opt = pyneat.ModelOptions()
+
+  assert opt.decode_type == pyneat.BoxDecodeType.Unspecified
+  assert opt.decode_type_option == pyneat.BoxDecodeTypeOption.Auto
+  assert opt.score_threshold == 0.0
+  assert opt.nms_iou_threshold == 0.0
+  assert opt.top_k == 0
+  assert opt.num_classes == 0
+
+
 def test_benchmark_options_are_mutable():
   opt = pyneat.BenchmarkOptions()
 
