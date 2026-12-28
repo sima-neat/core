@@ -20,6 +20,8 @@ SUFFIX = "_parse_test"
 # The source is node 0, which makes the parser node 1.
 PARSE_NAME = f"n1_h264parse{SUFFIX}"
 CAPS_NAME = f"n1_h264_caps{SUFFIX}"
+SOURCE_FACTORIES = ["videotestsrc", "x264enc"]
+SINK_FACTORY = "appsink"
 PARSE_FACTORY = "h264parse"
 CAPS_FACTORY = "capsfilter"
 MEDIA_TYPE = "video/x-h264"
@@ -65,9 +67,11 @@ def _backend_elements(source, node, suffix):
 
 def _parser_elements(parse_node):
   elements = _backend_elements(SOURCE, parse_node, SUFFIX)
+  # The source and the output node are fixed, so everything between them belongs to the parser.
+  assert [element[0] for element in elements[:2]] == SOURCE_FACTORIES, elements
+  assert elements[-1][0] == SINK_FACTORY, elements
   # Property order is not part of the contract.
-  return [(element[0], _properties(element[1:])) for element in elements
-          if element[0] in (PARSE_FACTORY, CAPS_FACTORY)]
+  return [(element[0], _properties(element[1:])) for element in elements[2:-1]]
 
 
 def _parse_element(config_interval):
