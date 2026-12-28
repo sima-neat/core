@@ -139,6 +139,8 @@ ROI 목록 호출에 사용되는 모든 소스 이미지에는 일치하는 너
 
 Python의 경우, `cv2.imread` 이미지에는 `image_format=pyneat.PixelFormat.BGR`를, RGB 배열에는 `RGB`를, HW 흑백 배열에는 `GRAY8`를 전달합니다. CHW 텐서는 `pyneat.stages.preproc`에서 거부되므로, 스테이지를 호출하기 전에 HWC로 변환해야 합니다.
 
+릴리스 0.7부터 EV74 펌웨어는 새 ROI 목록을 실행하기 전에 확인합니다. 호출할 때마다 목록이 바뀌면 호출마다 펌웨어와의 짧은 통신이 한 번 추가됩니다. 직전 목록을 반복하면 추가되지 않습니다.
+
 ## 출력 의미
 
 `stages::Preproc(images, model, rois)`는 다음 값을 반환합니다.
