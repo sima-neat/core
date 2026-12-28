@@ -29,6 +29,7 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_DEBUG_INPUT_POOL`
 - `SIMA_DEBUG_LEVEL`
 - `SIMA_DEBUG_PROFILE`
+- `SIMA_DECODER_POOL_STALL_MS`
 - `SIMA_DETESS_ASSERT_ON_ZERO`
 - `SIMA_DETESS_FORCE_CPU_OUT`
 - `SIMA_DETESS_ZERO_COPY`
