@@ -125,61 +125,37 @@ The Python wheel packages the `_pyneat_core` extension produced by the main
 CMake build. Wheel creation does not configure or compile a second CMake tree,
 so the library, DEBs, extras archive, and wheel share one compilation.
 
-## Build Profiles & CMake Options
+## CMake Options
 
-The framework's top-level `CMakeLists.txt` exposes a handful of options that
-control what gets built and how. The options below are the load-bearing ones.
+`build.sh` passes the options below to CMake. Set them yourself only when you
+configure CMake directly. The top-level `CMakeLists.txt` is the source of truth
+for option names and defaults.
 
-### Build profiles
+| Option | CMake default | Turned on by `build.sh` | Effect |
+|--------|---------|---------|--------|
+| `SIMANEAT_BUILD_TESTS` | `ON` | `--all`, `--install`, `--fuzz` | Build the test targets. |
+| `SIMANEAT_BUILD_TUTORIALS` | `ON` | `--all`, `--install`, `--fuzz` | Build the tutorial applications. |
+| `SIMANEAT_BUILD_PYTHON` | `OFF` | `--python`, `--all`, `--install`, `--fuzz` | Build the `pyneat` nanobind module. |
+| `SIMANEAT_BUILD_DOCS` | `OFF` | `--doc`, `--all`, `--install` | Configure the documentation targets. |
+| `SIMANEAT_STRICT_WARNINGS` | `OFF` | `SIMANEAT_STRICT_WARNINGS=ON` | Enable strict compiler warnings and treat them as errors. `build.sh` reads this environment variable. |
+| `SIMA_ENABLE_ASAN`, `SIMA_ENABLE_UBSAN` | `OFF` | `--asan-ubsan` | Enable AddressSanitizer and UndefinedBehaviorSanitizer instrumentation. |
+| `SIMA_ENABLE_TSAN` | `OFF` | `--tsan` | Enable ThreadSanitizer instrumentation. |
+| `FUZZING` | `OFF` | `--fuzz` | Build the fuzzing harnesses and corpus runners. |
+| `SIMA_WITH_OPENCV` | `ON` | Not passed | Enable the OpenCV convenience APIs. |
 
-The framework supports three named profiles:
+`build.sh` passes every option in the table except `SIMA_WITH_OPENCV`. Without
+those flags it passes `OFF`, so `./build.sh` builds no tests, tutorials, or
+Python bindings, while a plain `cmake` configure builds tests and tutorials but
+not the Python bindings. The sanitizer flags also turn tutorials off.
 
-| Profile | Use case | What's compiled |
-|---------|----------|-----------------|
-| **Production** | Customer-facing builds | All public Nodes, model-archive loading, Modalix backends, optimized |
-| **Developer** | Framework engineers | Production set + debug Nodes + extended diagnostics + tests |
-| **Sandbox** | Multi-tenant deployments | Production set + tightened model-archive security defaults |
+There is no CMake toolchain file. For Modalix cross-compilation in the Palette
+SDK, `build.sh` points CMake at the SDK sysroot; use `build.sh` for those builds.
 
-Pick via `-DSIMA_NEAT_PROFILE=Production|Developer|Sandbox` at configure time,
-or accept the default in `CMakeLists.txt`.
-
-### Common CMake options
-
-| Option | Default | Effect |
-|--------|---------|--------|
-| `SIMA_NEAT_BUILD_TESTS` | `ON` (Developer) | Build the gtest suite. Disable for faster CI on production builds. |
-| `SIMA_NEAT_BUILD_TUTORIALS` | `OFF` | Build the tutorial binaries. |
-| `SIMA_NEAT_BUILD_PYTHON` | `ON` | Build the `pyneat` nanobind module. |
-| `SIMA_NEAT_BUILD_INTERNALS` | `OFF` (public) | Build the internal reach-through tier (`core/src/pipeline/internal/sima/`). |
-| `SIMA_NEAT_ENABLE_TVM_FALLBACK` | `ON` | Compile TVM-backed fallback kernels for ops the MLA can't handle. |
-| `SIMA_NEAT_ENABLE_RTSP` | `ON` | Build the RTSP source/sink Nodes. |
-| `SIMA_NEAT_DEBUG_PLUGINS` | `OFF` | Forward GStreamer plugin debug to stdout. |
-| `SIMA_NEAT_USE_SYSTEM_GSTREAMER` | `ON` (host) / `OFF` (cross) | Link against the system's GStreamer instead of bundling. |
-| `SIMA_NEAT_WARN_AS_ERROR` | `OFF` | Promote compile warnings to errors. Recommended for CI. |
-
-### Toolchain knobs
-
-For cross-compilation toward Modalix:
-
-```bash
-cmake -B build \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/modalix.cmake \
-  -DSIMA_NEAT_PROFILE=Production
-```
-
-For host-side development:
-
-```bash
-cmake -B build -DSIMA_NEAT_PROFILE=Developer
-```
-
-To enumerate what your tree exposes:
+To list the cache variables of a configured build tree:
 
 ```bash
 cmake -L -B build       # list all cache variables
 cmake -LA -B build      # include advanced
 ```
-
-The top-level `CMakeLists.txt` is the source of truth for option names.
 
 Core inherits firmware and the exact sysroot from the selected Scheduler package receipt; it does not declare firmware separately. The receipt must match Core’s platform and SDK channel. CI retains that policy with the build artifacts and uses it to select the exact DevKit without fallback. Before installing LLiMa, Core checks its published firmware, platform and SDK channel against Scheduler and verifies the selected DEBs against the same publication. LLiMa does not publish an exact sysroot receipt, so this check establishes declared firmware compatibility, not identical sysroot inventories. For local `--llima PATH` builds, provide the root LLiMa distribution containing the core/dev/cli DEBs, `llima-package-manifest.json` and `metadata.json`. Missing or conflicting evidence stops the build. Rebuild and publish Kernels → Runner → Scheduler, and matching LLiMa, before rebuilding Core.

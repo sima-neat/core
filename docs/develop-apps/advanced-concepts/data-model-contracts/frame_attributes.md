@@ -22,9 +22,8 @@ NUL byte because the GStreamer string representation cannot preserve them.
 > default `HttpMjpegDecodedInput` path, Queue/Branch, and Core Sample-to-GStreamer
 > materialized boundaries.
 
-That is the whole promise for this release. Anything outside it is listed under
-[Unsupported paths](#unsupported-paths), and Neat fails graph construction rather than
-silently dropping attributes.
+See [Unsupported paths](#unsupported-paths) for paths outside this guarantee. Neat fails
+graph construction rather than silently dropping attributes.
 
 ## Enabling capture
 
@@ -101,14 +100,16 @@ Parsing fails rather than truncating when any of these is exceeded:
 | `kMultipartHeaderCaptureMaxBlockBytes` | 64 KiB per part header block |
 | Multipart JPEG body | 64 MiB per MIME part |
 
-A malformed allowlist is rejected at construction with `std::invalid_argument`.
+`MultipartJpegDemux` and `HttpMjpegDecodedInput` reject a malformed allowlist at construction
+with `NeatError` and `misconfig.option_out_of_range`. `normalize_multipart_header_capture()`
+itself still throws `std::invalid_argument`.
 
-## Unsupported paths
+## Unsupported paths {#unsupported-paths}
 
 While capture is enabled, `HttpMjpegDecodedInput` refuses to build a graph containing
-`use_videoconvert`, `use_videoscale`, `use_videorate`, or `extra_fragment`. Preservation
-through those elements has not been proven, and a clear construction error is better than
-metadata that quietly disappears mid-stream.
+`use_videoconvert`, `use_videoscale`, `use_videorate`, or `extra_fragment`, with `NeatError`
+and `misconfig.pipeline_shape`. Preservation through those elements has not been proven, and a
+clear construction error is better than metadata that quietly disappears mid-stream.
 
 Attributes are also not defined for nodes that create a new logical Sample from several
 inputs — models, joins, aggregators. Those nodes do not merge attributes.
@@ -135,8 +136,9 @@ encoded sources later without redesign.
 field name or aggregate initialization keeps compiling.
 
 The binary layout of those public structs changed, so **already-built consumers must be
-rebuilt**. The current Neat ABI/SOVERSION is **6**; the package version is
-**%%release.core%%**. Install matching headers, runtime libraries and Python bindings.
+rebuilt**. Install matching headers, runtime libraries and Python bindings. The package
+version is **%%release.core%%**. See the [Neat Library Release Notes](/release-notes/neat/)
+for the C++ ABI by release.
 
 ## Adding another source later
 

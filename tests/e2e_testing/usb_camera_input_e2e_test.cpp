@@ -76,7 +76,6 @@ int run_yuyv(const simaai::neat::UsbCameraInputOptions& opt) {
   require(!model_path.empty(), "missing model archive; set SIMA_YOLO_TAR or install yolo_v8s");
   neat::Model::Options model_options;
   model_options.preprocess.kind = neat::InputKind::Image;
-  model_options.preprocess.enable = neat::AutoFlag::On;
   model_options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::YUYV;
   model_options.preprocess.input_max_width = static_cast<int>(opt.width);
   model_options.preprocess.input_max_height = static_cast<int>(opt.height);

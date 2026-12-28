@@ -25,6 +25,7 @@
 #include "pipeline/FormatSpec.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -1025,7 +1026,12 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
                                        OutputPlacement placement, const std::string& output_name) {
   InputStreamOptions stream_opt;
   stream_opt.output_placement = placement;
-  const int queue_depth = (opt.queue_depth > 0) ? opt.queue_depth : 0;
+  // An unset depth arrives only from the graph-level public-output loan gate. Synchronous runs
+  // size that window from the default preset because a synchronous graph keeps one sample in
+  // flight.
+  const RunPreset depth_preset = (mode == RunMode::Sync) ? RunOptions{}.preset : opt.preset;
+  const int queue_depth =
+      (opt.queue_depth < 0) ? preset_default_queue_depth(depth_preset) : opt.queue_depth;
   // Single source of truth for public-output memory kind (mode-aware Auto +
   // reversible env override). See resolve_output_memory().
   const OutputMemoryResolution output_mem =
@@ -1038,7 +1044,7 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
   stream_opt.copy_output = !output_mem.zero_copy;
   stream_opt.preserve_framework_output = output_mem.preserve_framework;
   if (output_mem.zero_copy || output_mem.preserve_framework) {
-    stream_opt.holder_loan_sample_window = std::max(3, queue_depth + 2);
+    stream_opt.holder_loan_sample_window = std::clamp(queue_depth, 1, INT_MAX - 2) + 2;
     stream_opt.holder_loan_credits = stream_opt.holder_loan_sample_window;
     stream_opt.holder_loan_credits_auto = true;
   } else {
@@ -1073,13 +1079,12 @@ void finalize_public_zero_copy_holder_loan_credits(InputStreamOptions& stream_op
       !stream_opt.public_output_contract) {
     return;
   }
-  const int sample_window = std::max(1, stream_opt.holder_loan_sample_window);
   int arity = 1;
   if (stream_opt.output_override.has_value()) {
     arity = estimate_public_zero_copy_holder_arity(*stream_opt.output_override);
   }
   stream_opt.holder_loan_per_sample_arity = std::max(1, arity);
-  stream_opt.holder_loan_credits = sample_window * stream_opt.holder_loan_per_sample_arity;
+  stream_opt.update_holder_loan_credits();
 }
 
 void validate_shape_limits_or_throw(const InputStreamOptions::ResolvedShapeLimits& limits,
@@ -1388,9 +1393,17 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
                    "CPU visibility.\n");
     });
   }
-  if (opt.queue_depth < 0) {
-    session_build_throw_session_error_simple(error_codes::kOptionOutOfRange,
-                                             "RunOptions.queue_depth must be >= 0");
+  if (opt.queue_depth < -1) {
+    session_build_throw_session_error_simple(
+        error_codes::kOptionOutOfRange,
+        "RunOptions.queue_depth must be -1 (preset default) or >= 0, got " +
+            std::to_string(opt.queue_depth));
+  }
+  if (!opt.run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.run_export.indent, "RunOptions.run_export.indent");
+  } else if (!opt.graph_run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.graph_run_export.indent,
+                                            "RunOptions.graph_run_export.indent");
   }
   RunOptions out = opt;
   const RunOptions defaults{};
@@ -1399,7 +1412,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
     if (out.preset == defaults.preset) {
       out.preset = sync_defaults.preset;
     }
-    if (out.queue_depth == defaults.queue_depth) {
+    if (out.queue_depth < 0) {
       out.queue_depth = sync_defaults.queue_depth;
     }
     if (out.output_memory == defaults.output_memory) {
@@ -1415,7 +1428,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
       out.advanced.sync_num_buffers_override = sync_defaults.advanced.sync_num_buffers_override;
     }
   }
-  if (out.queue_depth == defaults.queue_depth) {
+  if (out.queue_depth < 0) {
     out.queue_depth = preset_default_queue_depth(out.preset);
   }
   out.overflow_policy = runtime::resolve_overflow_policy(out);
@@ -1891,6 +1904,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
       &br, &build_nodes, sess_opt, input_contract_from_input(sample), seed_spec,
       contract_compile_sample_from_input(sample), "Graph::build(input)");
   InputStreamOptions stream_opt = opt;
+  stream_opt.class_map_window = br.class_map_window;
   // Execution and output ownership are independent: a completed frame may
   // remain retained by the application after its execution slot is reusable.
   br.kernel_runner_capacity =
@@ -3005,8 +3019,7 @@ void session_build_tune_internal_zero_copy_holder_window(InputStreamOptions& str
       static_cast<int>(std::min<std::size_t>(edge_queue, static_cast<std::size_t>(INT_MAX)));
   stream_opt.holder_loan_sample_window =
       std::max(stream_opt.holder_loan_sample_window, std::max(1, edge_window));
-  stream_opt.holder_loan_credits =
-      stream_opt.holder_loan_sample_window * std::max(1, stream_opt.holder_loan_per_sample_arity);
+  stream_opt.update_holder_loan_credits();
 }
 
 void session_build_reserve_kernel_runner_outputs(BuildResult& build,

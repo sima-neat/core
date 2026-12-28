@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat {
@@ -51,6 +52,28 @@ struct CameraInputOptions {
   // This is an explicit compatibility escape hatch for camera stacks that do
   // not deliver each frame as one DMA-BUF.
   bool allow_cpu_fallback = false;
+
+  // ── Camera controls ───────────────────────────────────────────────────────
+  // Unset (default) adds no setting. A set value goes unchanged to libcamerasrc when the graph
+  // starts; it cannot be changed or read back while the graph runs. The camera may ignore it.
+
+  std::optional<bool> auto_exposure = std::nullopt;      ///< libcamerasrc `ae-enable`.
+  std::optional<bool> auto_white_balance = std::nullopt; ///< libcamerasrc `awb-enable`.
+  /// Exposure time in microseconds, positive (libcamerasrc `exposure-time`). Requires
+  /// auto_exposure = false.
+  std::optional<std::int32_t> exposure_time_us = std::nullopt;
+  /// Analogue gain, at least 1 (libcamerasrc `analogue-gain`). Requires auto_exposure = false.
+  /// The camera may round or limit it. Do not assume that 2 doubles the signal on Platform 3.0.1.
+  /// Gain behavior was measured only on Platform 3.1.0 and is unverified on Platform 3.0.1.
+  std::optional<float> analogue_gain = std::nullopt;
+  /// Digital gain, at least 1, the minimum the Modalix camera reports (libcamerasrc
+  /// `digital-gain`). Requires auto_exposure = false. A sensor without digital gain may ignore it.
+  /// Gain behavior was measured only on Platform 3.1.0 and is unverified on Platform 3.0.1.
+  std::optional<float> digital_gain = std::nullopt;
+  /// Red (first) and blue (second) gains, nonnegative (libcamerasrc `colour-gains`); a Modalix
+  /// camera reports 0 to 4095 with a default of 256. Requires auto_white_balance = false.
+  /// Gain behavior was measured only on Platform 3.1.0 and is unverified on Platform 3.0.1.
+  std::optional<std::pair<float, float>> color_gains = std::nullopt;
 };
 
 class CameraInput final : public Node, public OutputSpecProvider {

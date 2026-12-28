@@ -43,7 +43,6 @@ Neat 프레임워크의 공개 API는 단순히 개발자가 직접 코드를 �
 
 ## 더 읽어보기
 
-- “Neat을 소개합니다” — 디자인 심층 분석의 제0.1절.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 프로그램별 계획 요약.
 - [`NeatError`](/reference/cppapi/classes/simaai-neat-neaterror) — 구조화된 오류 유형입니다.
 - [`Model`](/reference/cppapi/classes/simaai-neat-model) — 모델 아카이브를 로드하고 MPK 계약을 분석했습니다.

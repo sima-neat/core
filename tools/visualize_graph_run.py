@@ -72,6 +72,9 @@ def _canonical_lowered_edge_id(value: Any) -> str:
 
 def _avg_ms(metric: Mapping[str, Any]) -> float | None:
     latency = _as_map(metric.get("latency_ms"))
+    if (metric.get("timing_semantics") == "boundary_flow"
+            and latency.get("max_semantics") == "unavailable"):
+        return None
     value = latency.get("avg_ms")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
@@ -726,6 +729,7 @@ def _render_plugin_metrics(payload: Mapping[str, Any]) -> str:
 
 def _edge_row(edge: Mapping[str, Any]) -> str:
     latency = _as_map(edge.get("latency_ms"))
+    average = _avg_ms(edge)
     endpoint = " → ".join(
         part for part in (str(edge.get("from_node") or ""), str(edge.get("to_node") or "")) if part
     )
@@ -735,7 +739,7 @@ def _edge_row(edge: Mapping[str, Any]) -> str:
         f"<td>{html.escape(endpoint or '—')}</td>"
         f"<td>{html.escape(str(edge.get('stream_id') or '—'))}</td>"
         f"<td>{html.escape(str(edge.get('samples', '—')))}</td>"
-        f"<td>{html.escape(_fmt(latency.get('avg_ms'), ' ms'))}</td>"
+        f"<td>{html.escape(_fmt(average, ' ms') if average is not None else 'N/A')}</td>"
         f"<td>{html.escape(_latency_table_cell(latency, 'p50_ms', ' ms', 'percentiles_available'))}</td>"
         f"<td>{html.escape(_latency_table_cell(latency, 'p95_ms', ' ms', 'percentiles_available'))}</td>"
         f"<td>{html.escape(_latency_table_cell(latency, 'max_ms', ' ms', 'min_max_available'))}</td>"

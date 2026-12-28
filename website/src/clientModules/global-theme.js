@@ -6,11 +6,25 @@ function normalizeTheme(value) {
   return VALID_THEMES.has(value) ? value : null;
 }
 
-function readCookieTheme() {
-  const entry = document.cookie
-    .split("; ")
-    .find((cookie) => cookie.startsWith(`${THEME_COOKIE}=`));
-  return normalizeTheme(entry ? decodeURIComponent(entry.split("=").slice(1).join("=")) : null);
+function readPreferredTheme() {
+  try {
+    const prefix = `${THEME_COOKIE}=`;
+    const entry = document.cookie.split("; ").find((cookie) => cookie.startsWith(prefix));
+    const cookieTheme = entry && normalizeTheme(decodeURIComponent(entry.slice(prefix.length)));
+    if (cookieTheme) return cookieTheme;
+  } catch (_) {
+    // A malformed or inaccessible cookie must not hide a saved local preference.
+  }
+
+  try {
+    for (const key of THEME_KEYS) {
+      const theme = normalizeTheme(window.localStorage.getItem(key));
+      if (theme) return theme;
+    }
+  } catch (_) {
+    // Storage may be unavailable in restricted browser modes.
+  }
+  return null;
 }
 
 function cookieDomain() {
@@ -31,7 +45,11 @@ function writeCookieTheme(theme) {
   const domain = cookieDomain();
   const domainPart = domain ? `; Domain=.${domain}` : "";
   const securePart = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `${THEME_COOKIE}=${encodeURIComponent(theme)}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}${domainPart}`;
+  try {
+    document.cookie = `${THEME_COOKIE}=${encodeURIComponent(theme)}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}${domainPart}`;
+  } catch (_) {
+    // Cookies may be unavailable in restricted browser modes; storage still holds the theme.
+  }
 }
 
 function writeLocalTheme(theme) {
@@ -57,15 +75,15 @@ function persistTheme(theme) {
   writeCookieTheme(theme);
 }
 
-function syncFromCookie() {
-  const cookieTheme = readCookieTheme();
-  if (cookieTheme && cookieTheme !== document.documentElement.getAttribute("data-theme")) {
-    applyTheme(cookieTheme);
+function syncPreferredTheme() {
+  const theme = readPreferredTheme();
+  if (theme && theme !== document.documentElement.getAttribute("data-theme")) {
+    applyTheme(theme);
   }
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
-  applyTheme(readCookieTheme());
+  applyTheme(readPreferredTheme());
 
   let lastTheme = normalizeTheme(document.documentElement.getAttribute("data-theme"));
   const observer = new MutationObserver(() => {
@@ -81,10 +99,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     attributeFilter: ["data-theme"],
   });
 
-  window.addEventListener("focus", syncFromCookie);
+  window.addEventListener("focus", syncPreferredTheme);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      syncFromCookie();
+      syncPreferredTheme();
     }
   });
 }

@@ -55,7 +55,7 @@ SDK 2.0.0、2.1.2.0 和 2.1.2.1 需要分別執行映像提取與設定命令。
 
 若要在安裝後變更 SDK 設定，請參閱[設定 SDK](/getting-started/dev-environment/configure-sdk/)。受限網路環境請參閱[離線安裝](/getting-started/dev-environment/offline-installation/)。
 
-## 访问 SDK
+## 访问 SDK {#access-the-sdk}
 
 設定成功後，可以從終端機、Chrome 瀏覽器或 VS Code 访问 SDK。
 

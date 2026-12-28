@@ -29,7 +29,7 @@ slug: /develop-apps/advanced-concepts/threading
 
 - **직접 API 호출**: `build(...)`, `run(...)`, `push(...)`, `try_push(...)`, `pull(...)`, `close_input()`, `stop()` 및 `close()`는 해당 API를 호출하는 애플리케이션 스레드에서 실행됩니다.
 - **드롭 콜백**: `RunOptions.on_input_drop`은 푸시 경로에서 실행됩니다. 짧게 유지하고, 개수를 세고 반환합니다.
-- **텐서 콜백**: `Graph::set_tensor_callback(...)`은 C++ 콜백 스타일의 소비입니다. 콜백을 짧게 유지하십시오. 긴 작업은 런타임 경로에 역압력을 가합니다.
+- **텐서 콜백**: C++의 `Graph::set_tensor_callback(...)`과 Python의 `graph.set_tensor_callback(...)`은 소스 실행을 호출한 스레드에서 텐서를 전달합니다. 콜백은 짧게 실행하세요. Python에서는 소스 실행이 반환된 후에만 콜백을 교체하거나 해제하세요.
 - **사용자 지정 노드 설명**: 공개 노드 구성 및 그래프 구성은 빌드 시간에 애플리케이션 스레드에서 발생합니다.
 
 콜백에 시간이 오래 걸리는 작업을 숨기지 마십시오. 콜백에서 많은 작업을 수행해야 하는 경우 샘플을 자체 큐로 전달하고 반환합니다.

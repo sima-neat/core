@@ -15,25 +15,25 @@
 
 ## Walkthrough
 
-效能調整只有在您的正確性基準穩定時才會有所幫助；本章假設已達到穩定狀態，並著重於決定非同步管線在工作量以超過其處理能力的速度到達時的行為方式。您將設定佇列深度，選擇在該佇列已滿時發生的情況，以非阻塞方式推送一組確定的影格，排出結果，並讀取測量報告，以了解您是否丟棄了任何內容以及每個影格需要多長時間。
-
-到最後，您將擁有一個用於測量在反壓情況下非同步運行的可用框架：佇列計數、丟棄計數、提取的輸出、平均延遲和推送成本。相同的迴圈是針對真實管線，根據 [實際應用](#in-practice) 中的啟發式方法進行調整的基礎。
+確認管線能產生正確結果後，再使用此範例。以非阻塞方式嘗試提交固定數量的影格，取出結果，並確認輸入佇列深度與溢位策略如何影響計數、延遲和推送成本。請參考[實際應用](#in-practice)的指引，為您的管線選擇適合的設定。
 
 ### 設定執行選項 {#step-configure-run-options}
 
-使用 `queue_depth` 設定各佇列的容量，並使用 `overflow_policy` 設定輸入佇列已滿時 `try_push(...)` 的行為。使用 `output_memory = Owned` 時，取出的張量擁有自己的資料。呼叫 `build()` 即可開始非同步執行。
+使用 `queue_depth` 設定執行階段每個佇列的深度，並使用 `overflow_policy` 設定輸入佇列已滿時 `try_push(...)` 的行為。明確加入的 `Output` 節點有獨立的佇列，容量有限且不會捨棄影格。使用 `output_memory = Owned` 時，取出的張量擁有自己的資料。呼叫 `build()` 即可開始非同步執行。
 
-**C++：** 超出限制策略從 `--drop` 解析為 `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`；`graph.build(input, opt)` 傳回運行句柄。
+**C++:** 將 `--drop` 解析為 `simaai::neat::OverflowPolicy::{Block,KeepLatest,DropIncoming}`；`graph.build(inputs, opt)` 傳回執行控制代碼。
 
-**Python：** 策略使用 `getattr(pyneat.OverflowPolicy, ...)` 解析；`graph.build([tensor], opt)` 傳回運行句柄。
+**Python:** 使用 `getattr(pyneat.OverflowPolicy, ...)` 決定策略；`graph.build(inputs, opt)` 傳回執行控制代碼。
 
 ### 推送工作負載並排出 {#step-push-workload}
 
-使用 `try_push(...)` 連續提交樣本，接著呼叫 `close_input()`，再以 `pull(...)` 取出結果，直到輸出關閉。使用 `KeepLatest` 時，提交成功的樣本可能取代較早進入佇列的樣本。
+每次呼叫 `try_push(...)` 時都重複使用同一個輸入容器。採用 `Block` 時，若提交遭到拒絕，請以 10000 ms 的逾時設定呼叫 `pull(...)`，釋放下游空間後再重試同一個影格。若未取到輸出，就以錯誤結束，不要跳過該影格。此方法適用於這個圖，因為每個保留的輸入都會產生一個輸出；若圖需要多個輸入才會產生輸出，可能需要採用其他做法。
+
+整批影格都嘗試提交後，呼叫 `close_input()`，接著以相同的 10000 ms 逾時持續取出輸出，直到 pull 傳回 `Closed`：C++ 使用 `pull(timeout_ms, sample, &error)`，Python 使用 `pull_status(...)`。逾時或發生錯誤時，執行會直接失敗，不會無限期等待。接著程式會停止測量並核對總數；下一步則讀取結果。
 
 ### 讀取測量報告 {#step-read-measurement}
 
-在執行完畢後，我們停止測量範圍。報告 `counters` 群組會在執行階段提供數值，例如：已排入佇列的輸入、已捨棄的輸入、已產出的輸出等等。 `input` 提供推送端的指標，例如平均推送成本和重新協商的輸入。這些指標可以幫助您判斷，您的佇列深度和溢出策略是否達到預期效果：是否發生封包遺失、延遲是否增加，以及推送路徑的成本是否降低。
+取出剩餘輸出後，停止測量。從報告的 `counters` 讀取 `inputs_enqueued` 和 `inputs_dropped`。此範例自行統計 `outputs_pulled`，涵蓋提交影格和取出剩餘輸出的兩個階段。每個要求提交的影格都必須計為已取出的輸出，或依策略捨棄的影格。報告也會顯示平均延遲；`input` 則提供推送成本和輸入重新協商次數。
 
 ## Run
 
@@ -58,7 +58,7 @@ python3 share/sima-neat/tutorials/016_tune_throughput_and_queues/tune_throughput
   --iters 32 --queue 4 --drop block
 ```
 
-預期輸出（確切的數量和時間取決於主機和策略）：
+使用這些引數成功執行 `block` 時，必須將 32 個影格全數排入佇列並取出，且不得捨棄任何影格。時間量測結果可能變動，允許捨棄影格的策略也可能得到不同的計數。輸出範例：
 
 ```text
 inputs_enqueued=32
@@ -87,9 +87,9 @@ renegotiations=0
 
 ### 溢出策略 (`RunOptions::overflow_policy`)
 
-- 佇列已滿時，`Block` 會傳回 `false`。如要保留樣本，請重試。
-- `DropIncoming`：保留佇列中的工作，當達到飽和狀態時，捨棄傳入的樣本。
-- `KeepLatest`：優先選擇最新的影格，捨棄最舊的佇列樣本。
+- `Block`：輸入佇列已滿時，`try_push(...)` 會傳回 `false`，不增加排入佇列或捨棄的計數。如要保留影格，請重試。
+- `DropIncoming`：輸入佇列已滿時，保留已在佇列中的影格。傳入的影格計為捨棄，不計為排入佇列；請勿重試。
+- `KeepLatest`：輸入佇列已滿時，以新影格取代最舊的影格。新影格計為排入佇列，被取代的影格計為捨棄。
 
 對於即時串流，`KeepLatest` 通常會產生最低的端到端延遲。
 

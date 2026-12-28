@@ -240,6 +240,15 @@ RUN_TEST(
                                "sync run tensor second");
       }
 
+      // Named endpoints take the same sync run path.
+      {
+        Graph graph;
+        graph.add(nodes::Input("in"));
+        graph.add(nodes::Output("out"));
+        require_tensor_outputs(graph.run(std::vector<cv::Mat>{mat_seed}, run_opt),
+                               "sync run mat on named endpoints");
+      }
+
       // Async build parity for Mat/Tensor/Sample.
       {
         Graph graph = make_rgb_graph();
@@ -315,6 +324,9 @@ RUN_TEST(
             {"Explicit EV74", sima_test::legacy_input_policy::Cma, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Explicit MLA", sima_test::legacy_input_policy::Dms0, false, "Identity",
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
+            // Ahead of EV74 preprocessing too: its refusals then advise DSP memory first.
+            {"Explicit MLA before Preproc", sima_test::legacy_input_policy::Dms0, true, "Preproc",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
         };
         for (const auto& test : cases) {

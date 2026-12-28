@@ -26,6 +26,10 @@ struct RawGstError {
   std::string debug;
   std::map<std::string, std::string> details;
   std::int64_t wall_time_us = 0;
+  // The failing element is a video decoder whose encoded input declares no frame rate: as 0/1
+  // (which neatdecoder always refuses), or without the field.
+  enum class MissingRate { none, zero, absent };
+  MissingRate decoder_input_rate_missing = MissingRate::none;
 };
 
 struct NormalizedDiagnostic {

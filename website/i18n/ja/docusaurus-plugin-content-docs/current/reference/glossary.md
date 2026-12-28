@@ -54,7 +54,7 @@ sidebar_position: 9
 | **DMS** | ダイレクト メモリ サーバー — SoCのメモリコントローラー／アロケーターサービス。|
 | **RPMsg** | リモートプロセッサ間メッセージング — A65とM4間のIPC（プロセス間通信）チャネル。|
 
-| **IOMMU** | I/O メモリ管理ユニット。ハードウェア向けに物理アドレスを仮想アドレスにマッピングします。|
+| **IOMMU** | I/O メモリ管理ユニット。デバイスが使用するアドレス（IOVA）を物理メモリアドレスに変換します。|
 
 ## データ形式
 
@@ -62,7 +62,7 @@ sidebar_position: 9
 | 用語 | 定義 |
 |---|---|
 
-| **BF16** | Brain Float 16 — IEEE 754のbinary16形式で、FP32の指数範囲全体をサポート。MLA（機械学習アクセラレータ）で推奨される浮動小数点型。|
+| **BF16** | Brain Float 16 — 符号 1 ビット、指数 8 ビット、仮数 7 ビットからなる 16 ビット浮動小数点形式で、指数範囲は FP32 と同じです。MLA（機械学習アクセラレータ）の通常の浮動小数点入力型。|
 | **NV12** | YUV 4:2:0形式。Y平面とインターリーブされたUV平面を持つ。フレームワークのデフォルトのデコード済みビデオ形式である。|
 | **I420** | Y、U、Vの各プレーンが分離されたYUV 4:2:0形式。|
 | **HWC / CHW** | テンソルのレイアウト（高さ-幅-チャンネル vs. チャンネル-高さ-幅）。|
@@ -82,11 +82,12 @@ sidebar_position: 9
 | **DetectionMeta** | BoxDecodeによって検出モデルの出力サンプルに付加されるメタデータ構造体。|
 | **GstSimaMeta** | これは、フレームワークによって管理されるすべてのバッファーにアタッチされる、フレームワークの GStreamer メタデータ構造体です。|
 | **ルート計画** | フレームワークが、コンパイル時に各ステージをどのプロセッサで実行し、各バッファをどのセグメントに配置するかを決定すること。|
-| **再現可能な起動文字列** | これは、`Graph::describe()`によって生成された、再現可能な`gst-launch`テキストです。|
+| **再現用の起動文字列** | 診断用の `gst-launch` コマンドです。利用できる場合は `report.repro_gst_launch` に格納されます。Neat の外で実行するには調整が必要なことがあり、同じ動作を再現できるとは限りません。 |
 
 ## 関連項目
 
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 再生起動文字列を出力します。
+- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — グラフの構造を要約します。起動文字列は返しません。
+- [`Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — 線形グラフでは GStreamer の起動文字列を返すことがあります。接続グラフでは、代わりに実行計画の概要を返します。
 - [dtype の規約](/develop-apps/advanced-concepts/dtype_contract).
 - [メモリモデル](/develop-apps/advanced-concepts/memory_model).
 - [プロセッサのバックエンド](/develop-apps/advanced-concepts/processor_backends).

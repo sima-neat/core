@@ -5,12 +5,15 @@
 #include "pipeline/Run.h"
 #include "test_utils.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -183,11 +186,12 @@ GraphOutputs pull_graph_outputs(simaai::neat::Run& run, bool stop_on_error = fal
     if (auto sample = run.pull("done", 10)) {
       outputs.done = *sample;
       outputs.saw_done = true;
-      if (outputs.tokens.empty()) {
-        if (auto trailing_token = run.pull("tokens", 500)) {
-          outputs.tokens += sample_text(*trailing_token);
-        }
+      // Every token of a request is queued before its done; read the ones still queued.
+      while (auto token = run.pull("tokens", 0)) {
+        outputs.tokens += sample_text(*token);
       }
+      require(outputs.tokens == bundle_field_text(outputs.done, "text"),
+              "ASR graph tokens should match done text");
       break;
     }
     if (auto sample = run.pull("error", 10)) {
@@ -211,6 +215,52 @@ void require_asr_metadata(const GraphOutputs& outputs, const std::string& label,
           label + " no_speech_prob should be within [0, 1]");
   const double avg_logprob = std::stod(bundle_field_text(outputs.done, "avg_logprob"));
   require(std::isfinite(avg_logprob), label + " avg_logprob should be finite");
+}
+
+// With streaming off, each request emits one token sample. Four unread answers fill the tokens
+// queue, so the fifth answer must wait for room before its done. The negative done wait is
+// bounded by the measured answer times; the order, frame_id and drain checks are exact.
+void require_done_waits_for_queued_tokens(simaai::neat::Run& run,
+                                          const std::function<bool(int64_t)>& push_request,
+                                          const std::string& label) {
+  constexpr int kQueuedRequests = 4;
+  constexpr int64_t kFirstFrameId = 10;
+  long long slowest_ms = 0;
+  for (int i = 0; i < kQueuedRequests; ++i) {
+    const auto started = std::chrono::steady_clock::now();
+    require(push_request(kFirstFrameId + i), label + " push failed");
+    const auto done = run.pull("done", 60000);
+    require(done.has_value(), label + " did not emit done");
+    require(done->frame_id == kFirstFrameId + i, label + " done has the wrong frame_id");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    std::cout << label << " answer_ms=" << elapsed << "\n";
+    slowest_ms = std::max(slowest_ms, static_cast<long long>(elapsed));
+  }
+
+  const int64_t last_frame_id = kFirstFrameId + kQueuedRequests;
+  require(push_request(last_frame_id), label + " push failed");
+  const int wait_ms = static_cast<int>(2 * slowest_ms + 500);
+  std::cout << label << " full_queue_wait_ms=" << wait_ms << "\n";
+  require(!run.pull("done", wait_ms), label + " emitted done while its token could not be queued");
+
+  const auto first = run.pull("tokens", 0);
+  require(first.has_value() && first->frame_id == kFirstFrameId,
+          label + " lost the first queued token");
+  const auto done = run.pull("done", 60000);
+  require(done.has_value(), label + " did not emit done after the tokens queue had room");
+  require(done->frame_id == last_frame_id, label + " done has the wrong frame_id");
+  for (int64_t frame_id = kFirstFrameId + 1; frame_id <= last_frame_id; ++frame_id) {
+    const auto token = run.pull("tokens", 0);
+    require(token.has_value(), label + " drain missed a queued token");
+    require(token->frame_id == frame_id, label + " queued tokens are out of order");
+    if (frame_id == last_frame_id) {
+      require(sample_text(*token) == bundle_field_text(*done, "text"),
+              label + " last token does not match done text");
+    }
+  }
+  require(!run.pull("tokens", 0), label + " drain returned more tokens than requests");
 }
 
 } // namespace
@@ -287,6 +337,13 @@ int main(int argc, char** argv) {
     require(normalize_transcript(sync_outputs.tokens) == kExpectedTranslation,
             "ASR graph German-to-English translation mismatch: " + trim_text(sync_outputs.tokens));
     require_asr_metadata(sync_outputs, "ASR graph translation audio_path", "de");
+
+    require_done_waits_for_queued_tokens(
+        sync_run,
+        [&](int64_t frame_id) {
+          return sync_run.push("audio_path", make_audio_path_input(german_audio_path, frame_id));
+        },
+        "GENAI_GRAPH_ASR_SYNC_QUEUED");
     sync_run.stop();
 
     std::cout << "[OK] genai_graph_asr_run_test passed\n";

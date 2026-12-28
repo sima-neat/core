@@ -31,10 +31,45 @@ Scheduler는 검증된 구성원을 Runner를 통해 제출합니다.
 백엔드 p99는 진단용으로 보고되며 제한이 없습니다. 일반 처리량 허용 오차는 이 구성 요소 제한을 확대하지 않습니다.
 진단하는 동안 제한, 픽스처, 워밍업, 반복 횟수 및 제한 시간을 그대로 유지하세요.
 
+## 워크로드와 메모리 제한 확인하기
+
+`yolov8s_boxdecode`는 Core 테스트 extras에 포함된 이미지 `tests/images/people.jpg`(640x427)를 읽습니다. 이 이미지나 `SIMA_YOLO_TAR` 모델 아카이브가 없거나 읽을 수 없으면 건너뛰지 않고 실패합니다. 아무것도 내려받지 않습니다. 이 이미지를 사용하기 전의 결과는 더 큰 내려받은 이미지로 측정되었으므로 새 결과와 비교하지 마세요.
+
+베이스라인과 결과를 비교하는 것은 성능 매트릭스뿐입니다.
+
+- 최대 RSS 등 일반 제한에는 10% 허용 범위가 적용되므로, 270,000 KB 최대 RSS 제한은 297,000 KB를 넘을 때만 실패합니다.
+- 0.85 ms 스테이지 p99 제한에는 허용 범위가 없습니다.
+- CTest 항목 `yolov8s_boxdecode_perf_smoke`는 테스트가 실행되고 출력이 완전한지 확인합니다. 제한과는 비교하지 않습니다.
+
+`rss_peak_kb`는 프로세스 전체의 최대 메모리로, 모델 로드, 그래프 준비, 지연 시간 수집, 공유 라이브러리를 포함합니다. 어떤 할당이 메모리를 사용하는지는 보여 주지 않으며, 가속기 메모리는 포함하지 않습니다.
+
+이 시나리오는 매주 `--include-long` 매트릭스의 마지막 시나리오로 실행됩니다. CI는 매트릭스로만 실행합니다. CTest 항목에는 `long` 레이블이 있어 CI 성능 단계에서 실행되지 않으므로, 로컬 확인에는 직접 실행하세요. 모든 풀 리퀘스트에서 실행하지 않는 이유는 테스트용 DevKit에서 스테이지 p99가 실행마다 크게 달라져 제한까지의 여유를 유지하지 못했기 때문입니다.
+
+결과는 Platform 빌드, 모델 아카이브, 이미지, Core 빌드, 저장소 설정이 같을 때만 비교하세요. 테스트는 빌드에 사용한 Core 런타임에서만 실행하세요. CI 매트릭스는 `SIMA_MPK_EXTRACT_ROOT`와 `SIMA_GST_REGISTRY_DIR`를 설정하지 않고, CI 성능 CTest 단계는 둘 다 새 디렉터리로 설정합니다. 테스트를 직접 실행할 때 매트릭스와 맞추려면 둘 다 설정 해제하고, CTest 단계와 맞추려면 둘 다 비어 있는 새 디렉터리로 export하세요. 매트릭스 작업 로그에는 기본 모델 저장 디렉터리, `/tmp` 레지스트리 캐시, 설치된 이미지의 SHA-256이 기록됩니다.
+
+실행 중 메모리 사용량의 변화를 보려면 DevKit에서 설치된 테스트를 실행하고 프로세스 밖에서 샘플링하세요.
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+샘플링은 짧은 최대치를 놓칠 수 있으며 어떤 할당이 메모리를 사용하는지 보여 주지 않습니다. 이를 확인하려면 할당 프로파일러를 사용하세요. `SIMA_PERF_ITERS`와 `SIMA_YOLOV8S_PERF_WARMUP`은 진단 목적으로만 반복 횟수와 워밍업 횟수를 바꿉니다. 이렇게 바꾼 결과는 베이스라인 비교에 사용할 수 없습니다.
+
 ## 기존 증거 보존하기
 
-성능 매트릭스는 이제 성공한 실행, 잘못된 출력, 건너뛰기 및 감독자 실패를 포함하여
-모든 시나리오 시도의 stdout과 stderr를 완전히 저장합니다. 각 결과의
+성능 매트릭스는 이제 성공한 실행, 실패한 실행, 잘못된 출력 및 감독자 실패를 포함하여
+모든 시나리오 시도의 stdout과 stderr를 완전히 저장합니다. 현재 시나리오는 통과하거나
+실패할 뿐이며, 결과 스키마는 이전 매트릭스 실행이 저장한 `SKIP` 결과를 계속 읽습니다. 각 결과의
 `run_meta.artifacts`는 다음을 포함하는 고유한 `scenario-logs/` 디렉터리를 가리킵니다.
 
 - `stdout.log`와 `stderr.log`: 마지막 부분만이 아닌 전체 캡처 스트림.
@@ -67,7 +102,7 @@ Scheduler는 검증된 구성원을 Runner를 통해 제출합니다.
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"

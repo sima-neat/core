@@ -63,7 +63,6 @@ The output is a `RouteGraph` where every stage carries a target processor and a 
 
 ## Further reading
 
-- "Processor backends" — §21 and §22 of the design deep dive.
 - "CVU kernels and graphs catalog" — see [CVU kernels](/develop-apps/advanced-concepts/cvu_kernels).
 - "Memory model" — see [memory model](/develop-apps/advanced-concepts/memory_model).
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — dump the route plan.

@@ -242,6 +242,7 @@ enum class RunMode {
  * Use this to select executors for pre- and post-MLA stages. The public tokens
  * are `"AUTO"`, `"DSP"`, and `"CPU"` (case-insensitive). The legacy
  * `"EV74"`, `"CVU"`, and `"A65"` spellings are deprecated in 0.7 and planned for removal in 1.0.
+ * Unknown tokens are refused.
  *
  * Example:
  *
@@ -356,8 +357,8 @@ struct AdvancedExecutionOptions {
  * @ingroup pipeline
  */
 struct GraphOptions {
-  int callback_timeout_ms = 1000; ///< Maximum time a user callback (e.g., `set_tensor_callback`)
-                                  ///< may take before the framework intervenes.
+  int callback_timeout_ms = 1000; ///< Source pull wait in milliseconds; timeouts retry the pull.
+                                  ///< Does not limit the callback's execution time.
   /// Prefix prepended to every generated GStreamer element name (sanitized to valid characters).
   std::string element_name_prefix;
   /// Suffix appended to every generated GStreamer element name (sanitized to valid characters).

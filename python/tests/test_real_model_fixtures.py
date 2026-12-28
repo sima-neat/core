@@ -78,6 +78,13 @@ def _resolve_fixture_image(rel_path: Path) -> Path | None:
   return None
 
 
+def _required_fixture_image(rel_path) -> Path:
+  # A missing fixture must fail, not skip, or the check silently stops running.
+  path = _resolve_fixture_image(Path(rel_path))
+  assert path is not None, f"{rel_path} is not installed"
+  return path
+
+
 def _fixture_image_path(rel_path: Path) -> Path:
   path = _resolve_fixture_image(rel_path)
   if path is not None:
@@ -150,6 +157,43 @@ def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
   for crop, roi in zip(crops, rois):
     single, = preprocess([bgr], pyneat.PixelFormat.BGR, [roi])
     assert bytes(crop.copy_payload_bytes()) == bytes(single.copy_payload_bytes())
+
+
+PREPROC_ROIS = [pyneat.PreprocessRoi(0, 0, 0, 32, 32), pyneat.PreprocessRoi(0, 16, 8, 32, 32)]
+
+
+def _chw_pixels() -> np.ndarray:
+  # Only the first axis of 3 x 48 x 64 looks like a channel count, which the binding reads as CHW.
+  return (np.arange(3 * 48 * 64) % 251).astype(np.uint8).reshape(3, 48, 64)
+
+
+def test_standalone_preproc_rejects_empty_image_list_with_rois():
+  model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+  with pytest.raises(RuntimeError) as error:
+    pyneat.stages.preproc([], model, rois=PREPROC_ROIS)
+  assert str(error.value) == "pyneat.stages.preproc: images must not be empty"
+
+
+@pytest.mark.parametrize("as_tensor", [False, True], ids=["numpy", "tensor"])
+def test_standalone_preproc_rejects_chw_image_with_rois(as_tensor):
+  model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+  image, image_format = _chw_pixels(), None
+  if as_tensor:
+    # With image_format given, the binding converts a CHW NumPy array to HWC but not a Tensor.
+    image = pyneat.Tensor.from_numpy(image, copy=True, layout=pyneat.TensorLayout.CHW,
+                                     memory=pyneat.TensorMemory.CPU)
+    image_format = pyneat.PixelFormat.BGR
+  with pytest.raises(RuntimeError) as error:
+    pyneat.stages.preproc([image], model, rois=PREPROC_ROIS, image_format=image_format)
+  assert str(error.value) == (
+      "pyneat.stages.preproc: CHW Tensor inputs are unsupported; pass HWC/HW images")
+
+
+def test_standalone_preproc_accepts_the_same_pixels_in_hwc_order_with_rois():
+  model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+  hwc = np.ascontiguousarray(_chw_pixels().transpose(1, 2, 0))
+  out = pyneat.stages.preproc([hwc], model, rois=PREPROC_ROIS, image_format=pyneat.PixelFormat.RGB)
+  assert len(out) == len(PREPROC_ROIS)
 
 
 def _rgb_tensor(image: np.ndarray) -> pyneat.Tensor:
@@ -726,9 +770,7 @@ def test_yolo_boxdecode_real_fixture_path_is_runtime_usable(tmp_path):
 
 def test_yolo_model_run_respects_input_format():
   model_tar = _env_path("SIMA_YOLO_TAR")
-  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
-  assert image_path is not None, "Missing tests/images/people.jpg"
-  rgb = _decode_rgb_image(image_path)
+  rgb = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image

@@ -1,4 +1,3 @@
-import hashlib
 import importlib.util
 import json
 import sys
@@ -67,18 +66,6 @@ def _write_locale_support(root: Path, modules: list[Path]) -> None:
     catalog["title"] = "チュートリアル"
     (locale_root / "ja.json").write_text(
         json.dumps(catalog, ensure_ascii=False), encoding="utf-8"
-    )
-    manifest = {
-        "ja": {
-            (module / "README.md")
-            .relative_to(root)
-            .as_posix(): hashlib.sha256((module / "README.md").read_bytes())
-            .hexdigest()
-            for module in modules
-        }
-    }
-    (locale_root / "translation-sources.json").write_text(
-        json.dumps(manifest), encoding="utf-8"
     )
 
 
@@ -242,16 +229,19 @@ def test_removes_stale_generated_locale_when_translations_are_removed(
     assert authored_page.read_text(encoding="utf-8") == "# Authored page\n"
 
 
-def test_rejects_stale_translation(tmp_path: Path) -> None:
+def test_generates_translation_without_a_source_hash_manifest(
+    tmp_path: Path, monkeypatch
+) -> None:
     module = _write_module(tmp_path, "001_run_a_model")
     _write_locale_support(tmp_path, [module])
-    canonical = tutorial_docs.parse_module(module, tmp_path)
     (module / "README.md").write_text(README + "\nChanged.\n", encoding="utf-8")
+    canonical = tutorial_docs.parse_module(module, tmp_path)
+    monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(ValueError, match="is stale"):
-        tutorial_docs.generate_localized_tutorials(
-            tmp_path, [module], [canonical], "main"
-        )
+    assert not (tmp_path / "tutorials/i18n/translation-sources.json").exists()
+    assert tutorial_docs.generate_localized_tutorials(
+        tmp_path, [module], [canonical], "main"
+    ) == ["ja"]
 
 
 def test_rejects_translation_that_changes_protected_structure(tmp_path: Path) -> None:

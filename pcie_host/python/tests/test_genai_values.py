@@ -53,6 +53,24 @@ def test_in_memory_vlm_images():
       value.image_files = ["image.jpg"]
 
 
+def test_ordered_chat_parts(tmp_path):
+  message = genai.ChatMessage()
+  encoded = genai.EncodedAudio()
+  encoded.data, encoded.format = "YXVkaW8=", "wav"
+  image = np.zeros((2, 3, 3), dtype=np.uint8)
+  pcm = np.zeros(10, dtype=np.float32)
+  clip = tmp_path / "call.wav"
+  with pytest.raises(TypeError):
+    message.parts = "Gauge"
+  message.parts = ["Gauge", image, clip, "Compare", pcm, encoded]
+  request = genai.GenerationRequest()
+  request.messages = [message]
+  parts = request.messages[0].parts
+  assert parts[0] == "Gauge" and parts[1].shape == [2, 3, 3]
+  assert parts[2] == clip and parts[3] == "Compare"
+  assert parts[4].shape == [10] and parts[5].data == encoded.data
+
+
 def test_asr_and_tools():
   request = genai.GenerationRequest()
   request.audio = np.zeros(160, dtype=np.float32)

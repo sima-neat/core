@@ -2,8 +2,9 @@
 // at batch 1. The test feeds the vector estimator synthetic batch-2 inputs and checks its input and
 // output contract, that one run of one batch-2 input set returns one batch-2 result, that results
 // repeat, that the two batch slots do not affect each other, that async results match sync ones in
-// order, that a retained output survives later runs and that malformed inputs are refused. It then
-// feeds one guided latent update to the vocoder. No reference audio is compared.
+// order, that a retained output survives later runs, that measurement and Model::benchmark count
+// single inferences, and that malformed inputs are refused. It then feeds one guided latent update
+// to the vocoder. No reference audio is compared.
 #include "cli_utils.h"
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
@@ -206,6 +207,17 @@ bool throws(const std::function<void()>& fn, std::string* what) {
   return false;
 }
 
+// Model::benchmark prints its summary to std::cout; the test reads it back.
+struct CoutCapture {
+  explicit CoutCapture(std::ostream& to) : old(std::cout.rdbuf(to.rdbuf())) {}
+  ~CoutCapture() {
+    std::cout.rdbuf(old);
+  }
+  CoutCapture(const CoutCapture&) = delete;
+  CoutCapture& operator=(const CoutCapture&) = delete;
+  std::streambuf* old;
+};
+
 std::string resolve_component(const char* var, const char* component, int argc, char** argv) {
   std::string path;
   if (const char* env = std::getenv(var); env && *env)
@@ -348,6 +360,10 @@ int main(int argc, char** argv) {
     check(bitwise_equal(read_floats(kept), a), "a retained output is unchanged after later runs");
     kept = simaai::neat::Tensor{};
 
+    // Measured with default options, the Runner counts the model's two inferences per batch.
+    simaai::neat::MeasureOptions auto_opt;
+    simaai::neat::MeasureScope auto_scope = runner.start_measurement(auto_opt);
+
     // Four input sets pushed before any pull must come back in order with their sync results.
     {
       std::vector<Inputs> sets;
@@ -371,7 +387,78 @@ int main(int argc, char** argv) {
       }
       check(ok, "four async results match the sync results bitwise, in order", detail);
     }
+    {
+      const simaai::neat::MeasureReport r = auto_scope.stop();
+      const double batches = r.throughput_batches_per_s;
+      const double inferences = r.throughput_inferences_per_s;
+      check(r.options.logical_batch_size == kSlots && r.counters.outputs_pulled == 8 &&
+                batches > 0.0 && std::abs(inferences - kSlots * batches) <= 1e-9 * inferences,
+            "a default measurement counts 2 inferences per pulled batch",
+            "logical_batch_size=" + std::to_string(r.options.logical_batch_size) +
+                " outputs_pulled=" + std::to_string(r.counters.outputs_pulled) + " batches/s=" +
+                std::to_string(batches) + " inferences/s=" + std::to_string(inferences));
+      check(auto_opt.logical_batch_size == 0, "the caller's MeasureOptions stay unchanged");
+
+      simaai::neat::MeasureOptions one_opt;
+      one_opt.logical_batch_size = 1;
+      simaai::neat::MeasureScope one_scope = runner.start_measurement(one_opt);
+      (void)runner.run(to_tensors(base), kTimeoutMs);
+      const simaai::neat::MeasureReport one = one_scope.stop();
+      check(one.options.logical_batch_size == 1 && one.counters.outputs_pulled == 1 &&
+                one.throughput_batches_per_s > 0.0 &&
+                one.throughput_inferences_per_s == one.throughput_batches_per_s,
+            "an explicit logical_batch_size of 1 is kept",
+            "logical_batch_size=" + std::to_string(one.options.logical_batch_size) +
+                " outputs_pulled=" + std::to_string(one.counters.outputs_pulled) +
+                " batches/s=" + std::to_string(one.throughput_batches_per_s));
+    }
     runner.close();
+
+    // A Runner built without seed inputs or from a Sample counts the same two inferences per batch.
+    for (const bool from_sample : {false, true}) {
+      auto other = from_sample ? vector.build(simaai::neat::sample_from_tensors(to_tensors(base)))
+                               : vector.build();
+      simaai::neat::MeasureScope scope = other.start_measurement();
+      (void)other.run(to_tensors(base), kTimeoutMs);
+      const simaai::neat::MeasureReport r = scope.stop();
+      check(r.options.logical_batch_size == kSlots && r.counters.outputs_pulled == 1,
+            from_sample ? "a Runner from build(Sample) counts 2 inferences per batch"
+                        : "a Runner from build() without inputs counts 2 inferences per batch",
+            "logical_batch_size=" + std::to_string(r.options.logical_batch_size) +
+                " outputs_pulled=" + std::to_string(r.counters.outputs_pulled));
+      other.close();
+    }
+
+    // num_samples counts inferences: 3 need two whole batches, which measure 4 inferences.
+    {
+      simaai::neat::BenchmarkOptions bench_opt;
+      bench_opt.num_samples = 3;
+      bench_opt.min_duration_ms = 0;
+      std::ostringstream printed;
+      simaai::neat::BenchmarkReport bench;
+      {
+        const CoutCapture capture(printed);
+        bench = vector.benchmark(bench_opt);
+      }
+      std::cout << printed.str();
+      const double window_inferences = bench.fps * bench.throughput_duration_ms / 1000.0;
+      check(bench.throughput_samples == 4 && std::abs(window_inferences - 4.0) <= 1e-6,
+            "benchmark of 3 inferences measures two batches of 2",
+            "throughput_samples=" + std::to_string(bench.throughput_samples) +
+                " fps*window=" + std::to_string(window_inferences));
+      const std::string text = printed.str();
+      const auto line = [&text](const std::string& label) {
+        const std::size_t at = text.find("\n" + label);
+        return at == std::string::npos ? std::string{}
+                                       : text.substr(at + 1, text.find('\n', at + 1) - at - 1);
+      };
+      check(line("Samples:") == "Samples: 3 inferences" &&
+                line("Latency window:").ends_with(" s, 4 inferences") &&
+                line("Throughput window:").ends_with(" s, 4 inferences"),
+            "the printed summary counts inferences in both windows",
+            line("Samples:") + " | " + line("Latency window:") + " | " +
+                line("Throughput window:"));
+    }
 
     // One guided update of the shared latent from the conditional (slot 0) and unconditional
     // (slot 1) velocities, masked by latent_mask so padded frames enter the vocoder as zeros, then
@@ -407,8 +494,7 @@ int main(int argc, char** argv) {
 
     // Each malformed input set gets its own Runner, so a check cannot pass on an earlier error.
     // The refusal must name its cause, so an unrelated error such as a timeout cannot pass.
-    auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              const std::string& reason) {
+    auto check_rejected = [&](const std::string& name, const auto& bad, const std::string& reason) {
       auto fresh = vector.build(to_tensors(base));
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
@@ -428,14 +514,27 @@ int main(int argc, char** argv) {
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(
           slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::DSP);
       check_rejected("a batch-1 noisy latent", bad,
-                     "ingress[0] does not match canonical logical_shape");
+                     "input 'noisy_latent': ingress[0] does not match canonical logical_shape "
+                     "[2,1,192,144], got [1,1,192,144]");
+    }
+    // A Mat has no shape of its own: the refusal prints its rows, columns and channels. Both
+    // have one row, because this input's capacity check refuses a taller Mat first.
+    for (const auto& [type, got] : {std::pair{CV_32FC1, "[1,1]"}, std::pair{CV_32FC3, "[1,7,3]"}}) {
+      std::vector<cv::Mat> bad(kVectorInputs.size(), cv::Mat(1, 1, CV_32FC1, cv::Scalar(0)));
+      if (type == CV_32FC3)
+        bad[kLatentInput] = cv::Mat(1, 7, CV_32FC3, cv::Scalar(0));
+      check_rejected(std::string("a Mat noisy latent of ") + got, bad,
+                     std::string("input 'noisy_latent': ingress[0] does not match canonical "
+                                 "logical_shape [2,1,192,144], got ") +
+                         got);
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);
       std::vector<uint8_t> bytes(base[kLatentInput].size(), 0);
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(bytes, kVectorInputs[kLatentInput],
                                                             simaai::neat::TensorMemory::DSP);
-      check_rejected("a uint8 noisy latent", bad, "tensor format does not match dtype");
+      check_rejected("a uint8 noisy latent", bad,
+                     "input 'noisy_latent': tensor format FP32 does not match dtype UINT8");
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);

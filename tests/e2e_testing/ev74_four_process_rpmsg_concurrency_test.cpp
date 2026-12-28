@@ -166,7 +166,6 @@ int run_child(int socket) {
     preproc_options.output_dtype = "EVXX_INT8";
     preproc_options.scaling_type = "BILINEAR";
     preproc_options.padding_type = "CENTER";
-    preproc_options.next_cpu = "APU";
     preproc_options.upstream_name = "decoder";
     preproc_options.num_buffers = input_options.pool_min_buffers;
     preproc_options.set_slice_shape({32, 128, 3});

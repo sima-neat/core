@@ -7,7 +7,7 @@ slug: /develop-apps/advanced-concepts/usb-camera-input
 
 # 使用 USB 攝影機
 
-`nodes::UsbCameraInput` 會讀取 USB（UVC）網路攝影機。預設會擷取 MJPEG 並輸出攝影機的 JPEG 影格；將 `format` 設為 `UsbCameraFormat::YUYV` 則改為擷取未壓縮的 YUYV 影格，詳見[擷取 YUYV](#capture-yuyv)。請傳入攝影機的穩定 ID。`UsbCameraInputOptions` 沿用（[MIPI 攝影機](./mipi-camera-input.md)的）`CameraInputOptions` 欄位名稱與預設值，但 `camera_name` 為必填，且 `format` 為 `UsbCameraFormat`，預設為 `MJPEG`。
+`nodes::UsbCameraInput` 會讀取 USB（UVC）網路攝影機。預設會擷取 MJPEG 並輸出攝影機的 JPEG 影格；將 `format` 設為 `UsbCameraFormat::YUYV` 則改為擷取未壓縮的 YUYV 影格，詳見[擷取 YUYV](#capture-yuyv)。請傳入攝影機的穩定 ID。`UsbCameraInputOptions` 沿用（[MIPI 攝影機](./mipi-camera-input.md)的）`CameraInputOptions` 的影格與佇列欄位名稱及預設值，但 `camera_name` 為必填，且 `format` 為 `UsbCameraFormat`，預設為 `MJPEG`。它沒有相機控制欄位。
 
 ```text
 USB camera -> UsbCameraInput (JPEG) -+-> VideoSender passthrough (MJPEG)
@@ -311,6 +311,25 @@ graph.add(pyneat.nodes.output())
 </CodeTab>
 </CodeTabs>
 
+模型會像處理任何影像輸入一樣正規化 YUYV 影格：像素會先除以 255，再套用 `preprocess.normalize.mean` 與 `preprocess.normalize.stddev`；除非您或預設設定了它們，其值為 0 與 1。若模型以原始 `[0, 255]` 像素訓練，請在建立模型之前將正規化設為 `Off`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.preprocess.normalize.enable = neat::AutoFlag::Off;
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.preprocess.normalize.enable = pyneat.AutoFlag.Off
+```
+
+</CodeTab>
+</CodeTabs>
+
 對 YUYV 影格進行的模型前處理不支援：
 
 - 抗鋸齒縮放取樣（`ResizeInterpolation::BilinearAntialiased`）；
@@ -318,7 +337,7 @@ graph.add(pyneat.nodes.output())
 - `ResizeMode::Crop`；
 - 執行階段 ROI 清單。
 
-前處理需要上述任一項的模型會在建置圖時失敗。請改為擷取 MJPEG，或先以 `ColorConvert` 將影格轉換為 `ImageFormat::RGB`（將其 `color` 設為 `info.color`，`input_colorimetry` 設為 `info.colorimetry`），並將模型的輸入格式設為 `PreprocessColorFormat::RGB`。
+包含預設值在內的一般正規化不是固定的來源運算，可用於 YUYV 影格。前處理需要上述任一項的模型會在建置圖時失敗。請改為擷取 MJPEG，或先以 `ColorConvert` 將影格轉換為 `ImageFormat::RGB`（將其 `color` 設為 `info.color`，`input_colorimetry` 設為 `info.colorimetry`），並將模型的輸入格式設為 `PreprocessColorFormat::RGB`。
 
 ### 以 H.264 檢視 YUYV 影格 {#view-yuyv-frames-as-h264}
 

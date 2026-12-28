@@ -216,7 +216,6 @@ RUN_TEST(
       // camera interpretation supplied outside Model::Options on that route.
       Model::Options raw_options;
       raw_options.preprocess.kind = InputKind::Image;
-      raw_options.preprocess.enable = AutoFlag::On;
       raw_options.preprocess.color_convert.input_format = PreprocessColorFormat::YUYV;
       raw_options.preprocess.input_max_width = 1280;
       raw_options.preprocess.input_max_height = 720;

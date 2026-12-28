@@ -18,7 +18,6 @@
  *
  * @see Graph::build for how a Run is constructed
  * @see GraphOptions for build-time options (Run takes runtime options here)
- * @see "Runs: the live pipeline (and the timing decision)" (§0.13 of the design deep dive)
  */
 #pragma once
 
@@ -91,8 +90,8 @@ enum class RunPreset {
  * Retained tensors and their mappings hold producer-buffer loans; release them
  * to allow the pool to progress. `Owned` explicitly copies into independent
  * framework-owned system memory, without retaining the producer pool loan or
- * using device (CMA) memory. Explicit CPU conversion remains available through
- * Tensor::cpu().
+ * using device (CMA) memory. It is not supported for outputs that require DSP
+ * placement. Explicit CPU conversion remains available through `Tensor::cpu()`.
  * An explicit owned environment override also applies
  * to `Auto`, but never overrides an explicit per-run choice.
  * @ingroup pipeline
@@ -133,6 +132,7 @@ struct RunAutoExportOptions {
   bool include_node_metrics = true;       ///< Include node-level latency rows.
   bool include_plugin_metrics = true;     ///< Include plugin/kernel latency rows when available.
   bool include_empty_node_metrics = true; ///< Keep attributed node rows even before samples arrive.
+  /// Negative values emit one line. Values above 1024 fail the build when export is enabled.
   int indent = 2;
 };
 
@@ -155,8 +155,13 @@ struct RunOptions {
    * Framework-created output queues also use this default. A public `Output` node owns its
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
+   *
+   * With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for
+   * `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth overrides the default
+   * in either mode. Zero removes the queue limit, so latency and memory use can grow without
+   * bound. Values below -1 fail at build with `misconfig.option_out_of_range`.
    */
-  int queue_depth = 4;
+  int queue_depth = -1;
   /**
    * @brief Admission policy for `try_push()` on a full input queue.
    *
@@ -314,7 +319,12 @@ struct MeasureOptions {
   std::string model;
   std::string input;
   std::string placement;
-  int logical_batch_size = 1;
+  /// Inferences each pulled output carries: `throughput_inferences_per_s` is
+  /// `throughput_batches_per_s` multiplied by it. 0 (default) means automatic: the compiled batch
+  /// size of the model a `Model::Runner` was built from by `Model::build()`, and 1 for any other
+  /// run. A positive value is used as given and a negative one as 1; the report holds the value
+  /// used.
+  int logical_batch_size = 0;
 };
 
 /**
@@ -468,6 +478,7 @@ struct MeasureCounters {
   std::uint64_t outputs_ready = 0;
   std::uint64_t outputs_pulled = 0;
   std::uint64_t inputs_dropped = 0;
+  /// Includes graph outputs evicted or refused by a dropping terminal queue.
   std::uint64_t outputs_dropped = 0;
 };
 
@@ -497,7 +508,12 @@ struct MeasureInputStats {
  * @brief Framework-owned report returned by `MeasureScope::stop()`.
  */
 struct MeasureReport {
-  MeasureOptions options;
+  /// Measurement options with the `logical_batch_size` used (1 when default-constructed).
+  MeasureOptions options = [] {
+    MeasureOptions used;
+    used.logical_batch_size = 1;
+    return used;
+  }();
   std::size_t warmup_iterations = 0;
   std::size_t outputs = 0;
   double elapsed_s = 0.0;
@@ -508,6 +524,7 @@ struct MeasureReport {
   /// user-visible latency; in async burst / queued workloads it includes queue wait and should be
   /// presented as queue residency, not standalone model latency.
   MeasureLatencyStats end_to_end;
+  /// Graph: successive successful pulls across all outputs and streams. Linear: output arrivals.
   MeasureLatencyStats frame_gap;
   bool latency_samples_collected = false;
   std::string end_to_end_semantics = "queue_inclusive_graph_entry_to_public_pull";
@@ -518,6 +535,7 @@ struct MeasureReport {
   MeasureInputStats input;
   std::vector<MeasurePluginLatency> plugin_latency;
   std::vector<MeasurePluginLatency> plugin_latency_unattributed;
+  /// Queue residence spans insertion through committed dequeue in this window, including retries.
   std::vector<MeasureEdgeLatency> edge_latency;
   std::vector<MeasureEdgeLatency> edge_latency_unattributed;
   std::vector<GraphNodeMetrics> node_metrics;
@@ -537,7 +555,8 @@ struct MeasureReport {
 
   /// Render a compact customer-facing terminal report.
   std::string to_text() const;
-  /// Render the same measured-window report as JSON.
+  /// Render the same measured-window report as JSON. Negative indents emit one line.
+  /// Values above 1024 throw `NeatError` (`misconfig.option_out_of_range`).
   std::string to_json(int indent = 2) const;
 };
 
@@ -570,6 +589,12 @@ struct MeasureReportWithPluginPercentiles {
  * This does not own the inference loop and does not consume outputs. Start it before
  * normal application push/pull code, then call `stop()` to get throughput, app-visible
  * latency samples, counter deltas, plugin/edge aggregation, and optional power telemetry.
+ *
+ * Starting a new scope on the same Run supersedes the active observations. Stopping a
+ * superseded scope still reports counter deltas, elapsed time, and throughput from its
+ * own start to stop, but no latency samples or optional diagnostics. It does not disturb
+ * the newer scope. An optional Auto trace can replace this Run's collector. If a required
+ * Lttng trace cannot start, the existing scope remains active.
  */
 class MeasureScope {
 public:
@@ -622,7 +647,6 @@ private:
  *
  * @see Graph::build for how a Run is constructed
  * @see RunOptions for runtime configuration
- * @see "Runs and the parallelism story" (§0.13 of the design deep dive)
  * @ingroup pipeline
  */
 class Run {
@@ -642,7 +666,8 @@ public:
   bool can_push() const;
   /// Returns `true` if the output side may produce more samples (pipeline not at EOS).
   bool can_pull() const;
-  /// Returns `true` if the pipeline is in PLAYING state.
+  /// Returns `false` once the Run has been stopped or an element error ended it (see
+  /// `last_error()`). A linear Run with an Output also returns `false` after its stream ends.
   bool running() const;
   /// Names accepted by `push(name, ...)` for graph-backed Runs. Empty for unnamed/linear Runs.
   std::vector<std::string> input_names() const;
@@ -669,10 +694,20 @@ public:
   bool try_push(const TensorList& inputs);
   /// Non-blocking named-ingress variant.
   bool try_push(std::string_view input_name, const TensorList& inputs);
-  /// Push a Sample with its metadata. A bundle is submitted in order and can be partially
-  /// accepted. Submit one sample per call when retrying individual inputs.
+  /**
+   * @brief Push a batch of samples with their metadata.
+   *
+   * A Bundle passed directly supplies its fields as batch entries. An ordinary input receives
+   * them separately; a multi-input model can consume them together, in `input_specs()` order,
+   * for one inference. To send a Bundle as one event to a compatible ingress, use
+   * `Sample batch; batch.push_back(bundle);` and push `batch`. `Sample{bundle}` copies the
+   * Bundle; it does not wrap it.
+   *
+   * A batch can be partially accepted. Submit one entry per call to retry individual inputs,
+   * and account for the input overflow policy when using `try_push()`.
+   */
   bool push(const Sample& msgs);
-  /// Push full `Sample` inputs into a named graph ingress. Use for multi-input graphs.
+  /// Push a `Sample` batch into a named graph ingress. The same batch rules apply.
   bool push(std::string_view input_name, const Sample& msgs);
   /// Non-blocking variant.
   bool try_push(const Sample& msgs);
