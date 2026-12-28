@@ -7,6 +7,8 @@
 #include "test_main.h"
 
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 RUN_TEST(
@@ -29,6 +31,28 @@ RUN_TEST(
 
         require(sima_test::throws_with([&]() { (void)compiler.compile(g); }, "graph must be a DAG"),
                 "Compiler should reject cyclic graphs");
+      }
+
+      // Self-loop rejection and duplicate-edge handling in Graph::connect.
+      {
+        Graph g;
+        const auto a = g.add(sima_test::make_stage_passthrough("a"));
+        const auto b = g.add(sima_test::make_stage_passthrough("b"));
+
+        std::string self_loop_error;
+        try {
+          g.connect(a, a);
+        } catch (const std::invalid_argument& e) {
+          self_loop_error = e.what();
+        }
+        require(self_loop_error == "graph::Graph::connect: self-loop is not allowed",
+                "Graph::connect should reject a self-loop with std::invalid_argument");
+
+        g.connect(a, b);
+        g.connect(a, b);
+        require(g.edges().size() == 1U, "Graph::connect should ignore a duplicate edge");
+        g.connect(a, b, "out", "aux");
+        require(g.edges().size() == 2U, "Graph::connect should keep an edge on another port pair");
       }
 
       // Unknown input port wiring rejection.
