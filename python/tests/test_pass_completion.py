@@ -73,6 +73,29 @@ def test_measure_options_logical_batch_size_defaults_to_automatic():
   assert pyneat.MeasureReport().options.logical_batch_size == 1
 
 
+@pytest.mark.parametrize("requested, used", [(0, 1), (3, 3), (-2, 1)])
+def test_measure_graph_run_reports_logical_batch_size_used(requested, used):
+  frame = pyneat.Tensor.from_numpy(np.zeros((16, 16, 3), np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB)
+  graph = pyneat.Graph("measured")
+  graph.add(pyneat.nodes.input("in"))
+  graph.add(pyneat.nodes.output("out", pyneat.OutputOptions.every_frame(32)))
+  run = graph.build([frame])
+  options = pyneat.MeasureOptions()
+  options.logical_batch_size = requested
+  try:
+    scope = run.start_measurement(options)
+    for _ in range(2):
+      assert run.push("in", [frame])
+      assert run.pull("out", 5000) is not None
+    report = scope.stop()
+  finally:
+    run.close()
+  assert report.options.logical_batch_size == used
+  assert report.throughput_batches_per_s > 0
+  assert report.throughput_inferences_per_s == report.throughput_batches_per_s * used
+
+
 def test_measure_plugin_latency_attribution_fields():
   row = pyneat.MeasurePluginLatency()
   for field in ("stream_id", "plugin_instance_id", "source", "attribution_source",
