@@ -47,6 +47,34 @@ def test_prepared_runner_options():
   assert ae.prepared_runner.mode == "dequant"
 
 
+def _describe_with_prepared_runner(prepared_runner):
+  execution = pyneat.AdvancedExecutionOptions()
+  execution.prepared_runner = prepared_runner
+  options = pyneat.GraphOptions()
+  options.advanced_execution = execution
+  graph = pyneat.Graph(options=options)
+  graph.add(pyneat.nodes.input())
+  graph.add(pyneat.nodes.output())
+  return graph.describe_backend()
+
+
+@pytest.mark.parametrize("mode", ["", "passthrough", "off"], ids=lambda mode: mode or "empty")
+def test_prepared_runner_defaults_with_an_allowed_mode_build(mode):
+  prepared_runner = pyneat.PreparedRunnerOptions()
+  prepared_runner.mode = mode
+  assert isinstance(_describe_with_prepared_runner(prepared_runner), str)
+
+
+@pytest.mark.parametrize("field,value", [("dequant_flags", "fused"), ("mode", "dequant")])
+def test_prepared_runner_retired_field_fails_the_graph_build(field, value):
+  prepared_runner = pyneat.PreparedRunnerOptions()
+  setattr(prepared_runner, field, value)
+  # Graph construction is inside the check too, since the header comment does not say which call
+  # refuses.
+  with pytest.raises(pyneat.NeatError):
+    _describe_with_prepared_runner(prepared_runner)
+
+
 def test_graph_options_execution_surface_is_advanced_only():
   go = pyneat.GraphOptions()
   assert hasattr(go, "advanced_execution")
