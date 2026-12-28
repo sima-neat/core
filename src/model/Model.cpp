@@ -8436,7 +8436,9 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   std::string contract_error;
   auto contract = pipeline_internal::sima::build_boxdecode_static_contract_from_mpk(
       *mpk, *route_flags, nullptr, &contract_error,
-      (opt.decode_type == BoxDecodeType::Detr || opt.decode_type == BoxDecodeType::DetrFocal ||
+      (opt.decode_type == BoxDecodeType::YoloXSegPose || opt.decode_type == BoxDecodeType::Detr ||
+       opt.decode_type == BoxDecodeType::DetrFocal ||
+       box_decode_type_is_oriented(opt.decode_type) ||
        pipeline_internal::sima::box_decode_type_is_sam(opt.decode_type))
           ? opt.decode_type
           : BoxDecodeType::Unspecified);

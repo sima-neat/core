@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <sstream>
@@ -310,12 +311,333 @@ void sam_family_static_contracts() {
     require(rejected, "an EfficientSAM3 concept model must reject top_k outside 1..Q");
   }
 }
+// One packed MLA parent, unpacked into the 13 yolox-seg-pose heads, each followed by its typed
+// post-MLA stages. `head_of_slot` maps an MLA slot to the terminal input it feeds.
+struct SegPoseMpkOptions {
+  std::string keypoint_dtype = "BF16";
+  std::string basis_dtype = "INT8";
+  std::string decode_type = "yolox-seg-pose";
+  bool typed_dequant = true; // false: qparams come from the MLA slot vector
+  bool dense_keypoints = false;
+  bool permuted = false;
+  bool boxdecode_terminal = true; // false: the MPK ends in one PassThrough stage
+};
+
+constexpr std::size_t kSegPosePorts = 13U;
+
+std::size_t seg_pose_head_of_slot(const SegPoseMpkOptions& options, std::size_t slot) {
+  return options.permuted ? (slot + 9U) % kSegPosePorts : slot;
+}
+
+bool seg_pose_head_is_keypoints(std::size_t head) {
+  return head >= 9U && head < 12U;
+}
+
+std::string seg_pose_head_dtype(const SegPoseMpkOptions& options, std::size_t head) {
+  return seg_pose_head_is_keypoints(head) ? options.keypoint_dtype
+         : head == 12U                    ? options.basis_dtype
+                                          : "INT8";
+}
+
+double seg_pose_head_scale(std::size_t head) {
+  return 2.0 + static_cast<double>(head);
+}
+
+std::int64_t seg_pose_head_zero_point(std::size_t head) {
+  return -static_cast<std::int64_t>(head) - 1;
+}
+
+simaai::neat::pipeline_internal::sima::MpkContract
+make_seg_pose_mpk(const SegPoseMpkOptions& options) {
+  using namespace simaai::neat::pipeline_internal::sima;
+  constexpr std::array<int, 4> kChannels = {4, 37, 32, 39};
+  constexpr std::array<int, 3> kGrids = {80, 40, 20};
+  auto width_of = [](const std::string& dtype) {
+    return dtype == "INT8" ? 1U : dtype == "BF16" ? 2U : 4U;
+  };
+
+  MpkContract mpk;
+  auto connect = [&mpk](std::size_t src, int output, std::size_t dst, int input) {
+    mpk.edges.push_back(MpkContractEdge{
+        .src_plugin_index = src,
+        .src_output_index = output,
+        .dst_plugin_index = dst,
+        .dst_input_index = input,
+        .src_plugin = mpk.plugins[src].name,
+        .dst_plugin = mpk.plugins[dst].name,
+        .tensor_name = mpk.plugins[src].output_tensors[static_cast<std::size_t>(output)].name,
+    });
+  };
+
+  MpkPluginIoContract mla;
+  mla.name = "MLA_0";
+  mla.processor = "MLA";
+  mla.kernel = "mla";
+  mla.canonical_output_dtype = "INT8";
+  MpkPluginIoContract unpack;
+  unpack.name = "MLA_0_ofm_unpack";
+  unpack.kernel = "ofm_unpack";
+  std::size_t parent_bytes = 0U;
+  MpkQuantContract slot_quant;
+  for (std::size_t slot = 0; slot < kSegPosePorts; ++slot) {
+    const auto head = seg_pose_head_of_slot(options, slot);
+    const std::string dtype = seg_pose_head_dtype(options, head);
+    const int grid = head == 12U ? 160 : kGrids[head % 3U];
+    const int channels = head == 12U ? 32 : kChannels[head / 3U];
+    const bool dense = options.dense_keypoints && seg_pose_head_is_keypoints(head);
+    const int stored_channels = dense ? channels : ((channels + 15) / 16) * 16;
+    const std::size_t bytes =
+        static_cast<std::size_t>(grid * grid * stored_channels) * width_of(dtype);
+    unpack.output_tensors.push_back(MpkTensorContract{
+        .tensor_index = static_cast<int>(slot),
+        .physical_index = 0,
+        .name = "unpack_" + std::to_string(slot),
+        .dtype = dtype,
+        .mpk_shape = {grid, grid, channels},
+        .shape_semantics = dense ? MpkShapeSemantics::Geometry : MpkShapeSemantics::PackedExtent,
+        .size_bytes = bytes,
+        .logical_shape = {grid, grid, channels},
+    });
+    unpack.output_tensors.back().source_physical_index = 0;
+    unpack.output_tensors.back().byte_offset = static_cast<std::int64_t>(parent_bytes);
+    unpack.output_tensors.back().source_byte_offset = static_cast<std::int64_t>(parent_bytes);
+    parent_bytes += bytes;
+    // A float slot holds a value no quantized port could use, so reading it would fail.
+    slot_quant.scales.push_back(dtype == "INT8" ? seg_pose_head_scale(head) : 0.0);
+    slot_quant.zero_points.push_back(dtype == "INT8" ? seg_pose_head_zero_point(head) : 0);
+  }
+  if (!options.typed_dequant) {
+    slot_quant.axis = -1;
+    mla.quant = slot_quant;
+  }
+  mla.output_tensors.push_back(MpkTensorContract{
+      .tensor_index = 0,
+      .physical_index = 0,
+      .name = "output_tensor",
+      .dtype = "INT8",
+      .mpk_shape = {1, static_cast<std::int64_t>(parent_bytes)},
+      .shape_semantics = MpkShapeSemantics::PackedExtent,
+      .size_bytes = parent_bytes,
+  });
+  mpk.plugins.push_back(std::move(mla));
+  mpk.plugins.push_back(std::move(unpack));
+  connect(0U, 0, 1U, 0);
+
+  std::vector<std::size_t> leaves;
+  for (std::size_t slot = 0; slot < kSegPosePorts; ++slot) {
+    const auto head = seg_pose_head_of_slot(options, slot);
+    const std::string dtype = seg_pose_head_dtype(options, head);
+    std::size_t source = 1U;
+    int source_output = static_cast<int>(slot);
+    MpkTensorContract carrier = mpk.plugins[1].output_tensors[slot];
+    carrier.tensor_index = 0;
+    const auto shape = carrier.logical_shape;
+    const auto dense_bytes =
+        static_cast<std::size_t>(shape[0] * shape[1] * shape[2]) * width_of(dtype);
+    if (carrier.shape_semantics == MpkShapeSemantics::PackedExtent) {
+      MpkPluginIoContract detess;
+      detess.name = "detess_" + std::to_string(slot);
+      detess.processor = "EV74";
+      detess.kernel = "detessellate";
+      detess.frame_shape = {1, shape[0], shape[1], shape[2]};
+      detess.slice_shape = {1, 1, shape[1], shape[2]};
+      detess.frame_type = dtype;
+      detess.has_cblock = detess.cblock = true;
+      detess.has_align_c16 = detess.align_c16 = true;
+      detess.input_tensors.push_back(carrier);
+      carrier.name = detess.name + "_out";
+      carrier.shape_semantics = MpkShapeSemantics::Geometry;
+      carrier.size_bytes = dense_bytes;
+      detess.output_tensors.push_back(carrier);
+      mpk.plugins.push_back(std::move(detess));
+      connect(source, source_output, mpk.plugins.size() - 1U, 0);
+      source = mpk.plugins.size() - 1U;
+      source_output = 0;
+    }
+    MpkPluginIoContract tail;
+    tail.name = "tail_" + std::to_string(slot);
+    tail.processor = "EV74";
+    tail.input_tensors.push_back(carrier);
+    if (dtype != "INT8") {
+      tail.kernel = "cast_transform";
+    } else if (options.typed_dequant) {
+      tail.kernel = "dequantize";
+      tail.quant =
+          MpkQuantContract{{seg_pose_head_scale(head)}, {seg_pose_head_zero_point(head)}, -1};
+    } else {
+      tail.kernel = "pass_through";
+    }
+    carrier.name = tail.name + "_out";
+    if (tail.kernel != "pass_through") {
+      carrier.dtype = "FP32";
+      carrier.size_bytes = dense_bytes / width_of(dtype) * 4U;
+    }
+    tail.output_tensors.push_back(carrier);
+    mpk.plugins.push_back(std::move(tail));
+    leaves.push_back(mpk.plugins.size() - 1U);
+    connect(source, source_output, leaves.back(), 0);
+  }
+
+  MpkPluginIoContract terminal;
+  if (options.boxdecode_terminal) {
+    terminal.name = "boxdecode_terminal";
+    terminal.processor = "A65";
+    terminal.kernel = "boxdecode";
+    terminal.decode_type = options.decode_type;
+  } else {
+    terminal.name = "PassThrough";
+    terminal.processor = "EV74";
+    terminal.kernel = "pass_through";
+  }
+  terminal.input_tensors.resize(kSegPosePorts);
+  for (std::size_t slot = 0; slot < kSegPosePorts; ++slot) {
+    terminal.input_tensors[seg_pose_head_of_slot(options, slot)] =
+        mpk.plugins[leaves[slot]].output_tensors[0];
+  }
+  if (!options.boxdecode_terminal) {
+    terminal.output_tensors = terminal.input_tensors;
+  }
+  mpk.plugins.push_back(std::move(terminal));
+  for (std::size_t slot = 0; slot < kSegPosePorts; ++slot) {
+    connect(leaves[slot], 0, mpk.plugins.size() - 1U,
+            static_cast<int>(seg_pose_head_of_slot(options, slot)));
+  }
+  return mpk;
+}
+
+void seg_pose_mixed_carrier_contracts() {
+  using namespace simaai::neat;
+  using namespace simaai::neat::pipeline_internal::sima;
+  auto check = [](const SegPoseMpkOptions& options, BoxDecodeType requested,
+                  const std::string& label) {
+    const auto mpk = make_seg_pose_mpk(options);
+    const auto* terminal = options.boxdecode_terminal ? &mpk.plugins.back() : nullptr;
+    std::string error;
+    const auto flags =
+        resolve_model_managed_boxdecode_route_flags_from_mpk(mpk, terminal, &error, requested);
+    require(flags && flags->quant_needed && flags->quant_contract_required && flags->tess_needed,
+            label + ": mixed carriers must resolve a quantized packed route: " + error);
+    auto contract =
+        build_boxdecode_static_contract_from_mpk(mpk, *flags, terminal, &error, requested);
+    require(contract.has_value(), label + ": mixed carriers must build: " + error);
+    require(contract->input_dtype == "MIXED" && contract->quant_needed && contract->tess_needed &&
+                contract->tensors.size() == kSegPosePorts &&
+                contract->dq_scale.size() == kSegPosePorts &&
+                contract->dq_zp.size() == kSegPosePorts,
+            label + ": mixed contract summary is wrong");
+    for (std::size_t slot = 0; slot < kSegPosePorts; ++slot) {
+      const auto head = seg_pose_head_of_slot(options, slot);
+      const auto& tensor = contract->tensors[head];
+      const auto& source = mpk.plugins[1].output_tensors[slot];
+      const std::string port = label + ": terminal port " + std::to_string(head);
+      const std::string dtype = seg_pose_head_dtype(options, head);
+      const bool quantized = dtype == "INT8";
+      const bool dense = options.dense_keypoints && seg_pose_head_is_keypoints(head);
+      require(tensor.data_type == dtype, port + " lost its carrier dtype");
+      require(tensor.source_output_slot == static_cast<int>(slot) &&
+                  tensor.source_byte_offset == source.source_byte_offset &&
+                  tensor.source_size_bytes == source.size_bytes,
+              port + " lost its MLA source view");
+      require(tensor.source_storage_kind == (dense ? BoxDecodeSourceStorageKind::DenseHwcPhysical
+                                                   : BoxDecodeSourceStorageKind::PackedCBlock),
+              port + " lost its storage kind");
+      require(contract->dq_scale[head] == (quantized ? seg_pose_head_scale(head) : 1.0) &&
+                  contract->dq_zp[head] == (quantized ? seg_pose_head_zero_point(head) : 0),
+              port + " has the wrong qparams");
+    }
+
+    stagesemantics::apply_yolox_seg_pose_model_managed_contract_defaults(&*contract);
+    const auto compiled = stagesemantics::build_boxdecode_compiled_contract(*contract);
+    require(compiled.payload.input_dtype == "MIXED" && compiled.payload.num_classes == 36,
+            label + ": mixed contract must lower to a mixed payload");
+  };
+
+  for (const bool typed_dequant : {true, false}) {
+    for (const bool permuted : {false, true}) {
+      const std::string label = std::string(typed_dequant ? "typed Dequant" : "MLA slots") +
+                                (permuted ? "/permuted" : "/ordered");
+      SegPoseMpkOptions options;
+      options.typed_dequant = typed_dequant;
+      options.permuted = permuted;
+      check(options, BoxDecodeType::Unspecified, label);
+      options.basis_dtype = "FP32";
+      check(options, BoxDecodeType::Unspecified, label + "/FP32 basis");
+      options.basis_dtype = "INT8";
+      options.dense_keypoints = true;
+      check(options, BoxDecodeType::Unspecified, label + "/dense keypoints");
+      // The MPK names no family; only the Model's request selects per-port dtypes.
+      options.dense_keypoints = false;
+      options.decode_type.clear();
+      check(options, BoxDecodeType::YoloXSegPose, label + "/requested family");
+      // Exported MPKs can end in PassThrough. No BoxDecode stage then names a family or
+      // reorders the ports, so the MLA slots must already be in head order.
+      if (!permuted) {
+        options.boxdecode_terminal = false;
+        check(options, BoxDecodeType::YoloXSegPose, label + "/no BoxDecode stage");
+      }
+    }
+  }
+
+  auto reject = [](const MpkContract& mpk, const std::string& expected, const std::string& label) {
+    std::string error;
+    require(!resolve_model_managed_boxdecode_route_flags_from_mpk(mpk, &mpk.plugins.back(), &error),
+            label + " must be rejected by the route flags");
+    require_contains(error, expected, label + " route-flag error");
+    ModelManagedRouteFlags flags;
+    flags.quant_needed = flags.quant_contract_required = flags.tess_needed = true;
+    require(!build_boxdecode_static_contract_from_mpk(mpk, flags, &mpk.plugins.back(), &error),
+            label + " must be rejected by the static contract");
+    return error;
+  };
+  auto tail_of_slot = [](MpkContract& mpk, std::size_t slot) -> MpkPluginIoContract& {
+    const std::string name = "tail_" + std::to_string(slot);
+    return *std::find_if(mpk.plugins.begin(), mpk.plugins.end(),
+                         [&](const auto& plugin) { return plugin.name == name; });
+  };
+
+  auto float_dequant = make_seg_pose_mpk({});
+  tail_of_slot(float_dequant, 9U).kernel = "dequantize";
+  tail_of_slot(float_dequant, 9U).quant = MpkQuantContract{{0.5}, {0}, -1};
+  const std::string contradiction = "BF16/float carrier lineage contradicts typed Dequant qparams";
+  require_contains(reject(float_dequant, contradiction, "BF16 keypoints with Dequant qparams"),
+                   contradiction, "BF16 Dequant static-contract error");
+
+  auto missing_branch = make_seg_pose_mpk({});
+  tail_of_slot(missing_branch, 4U).kernel = "pass_through";
+  tail_of_slot(missing_branch, 4U).quant.reset();
+  require_contains(reject(missing_branch, "requires typed Dequant qparams for every",
+                          "INT8 port without Dequant qparams"),
+                   "explicit per-branch quant facts", "missing Dequant static-contract error");
+
+  SegPoseMpkOptions slots;
+  slots.typed_dequant = false;
+  auto missing_slot = make_seg_pose_mpk(slots);
+  missing_slot.plugins[0].quant->scales[4] = 0.0;
+  const std::string bad_value = "finite positive scales";
+  require_contains(reject(missing_slot, bad_value, "INT8 port with an empty MLA slot"), bad_value,
+                   "empty MLA slot static-contract error");
+  // A vector holding only the INT8 ports cannot be mapped to slots without guessing.
+  auto compact_slots = make_seg_pose_mpk(slots);
+  compact_slots.plugins[0].quant->scales.resize(10U);
+  compact_slots.plugins[0].quant->zero_points.resize(10U);
+  const std::string arity = "exact per-logical-source-slot MLA qparam arity";
+  require_contains(reject(compact_slots, arity, "MLA qparams without float slots"), arity,
+                   "compact MLA slots static-contract error");
+
+  SegPoseMpkOptions yolov8;
+  yolov8.decode_type = "yolov8";
+  const std::string mixed = "boxdecode selected carrier lineages mix incompatible source dtypes";
+  require_contains(reject(make_seg_pose_mpk(yolov8), mixed, "YoloV8 with mixed dtypes"), mixed,
+                   "YoloV8 mixed static-contract error");
+}
+
 } // namespace
 
 RUN_TEST(
     "unit_sima_boxdecode_static_contract_extractor_test", ([] {
       sam_mask_static_contract();
       sam_family_static_contracts();
+      seg_pose_mixed_carrier_contracts();
       using namespace simaai::neat::pipeline_internal::sima;
       using namespace simaai::neat::pipeline_internal::sima::plugin_contracts;
 
