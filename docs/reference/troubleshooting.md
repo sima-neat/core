@@ -378,6 +378,8 @@ Read `resolved_preprocess_plan().effective.normalize` and compare it with the mo
 Pull the pending outputs, then call `run(...)` again. Or submit the input with `push(...)` and `pull(...)` its output yourself.
 
 An input that produced no output, for example one that a filtering node dropped, keeps `run(...)` refused until you pull the output of a later pushed input. If the pushed Samples carry their own `input_seq` (on a graph, also `orig_input_seq`), if outputs carry no input sequence, or if a graph stage runs several instances, the `Run` counts pushed inputs instead. Each one is settled when you pull its output, or when the `Run` drops the input or its output from one of its own queues, for example a `KeepLatest` input queue or a `Latest()` output queue. Drops inside a pipeline element, such as the appsink of a `Latest()` output, and replacements on a `RealtimeLatestByStream` link are not seen: after one of them, or after an input that produced no output, rebuild the `Run`. For Samples forwarded from another `Run`, clear `input_seq` and `orig_input_seq` before the first push to avoid counting.
+
+`run(...)` pairs one input with one output. On a graph that gives more than one output on its default `Output` for each input, for example a `Branch` whose branches meet again in a `Combine` with `RoundRobin`, `run(...)` is not refused once the first of those outputs is pulled, and it returns the next one. On such a graph a later `run(...)` also returns an output left by an earlier `run(...)`. Use `push(...)` and `pull(...)` there.
 :::
 
 ## Firmware and package versions
