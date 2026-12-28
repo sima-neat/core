@@ -100,7 +100,7 @@ opt.top_k = 100
 :::
 
 :::tip 수정
-모델 입력 크기 이상(예: YOLOv8의 경우 ≥ 640x640)의 소스 이미지를 입력하거나, 업샘플링 커널이 포함된 빌드로 `neat-ev74-firmware`를 업데이트하십시오.
+모델 입력 크기 이상(예: YOLOv8의 경우 ≥ 640x640)의 소스 이미지를 입력하거나, 업샘플링을 지원하는 EV74 펌웨어가 포함된 최신 전체 Core 번들을 설치하십시오. 펌웨어만 업데이트하지 마십시오.
 *(이 메시지는 EV74 전처리 플러그인/펌웨어에서 생성됩니다.)*
 :::
 
@@ -376,6 +376,24 @@ case simaai::neat::PullStatus::Error:
 대기 중인 출력을 pull한 다음 `run(...)`을 다시 호출하십시오. 또는 입력을 `push(...)`로 제출하고 그 출력을 직접 `pull(...)`하십시오.
 
 출력을 생성하지 않은 입력(예: 필터링 노드가 버린 입력)은 그 이후에 푸시한 입력의 출력을 pull할 때까지 `run(...)`을 계속 거부하게 합니다. 푸시하는 Sample에 자체 `input_seq`(그래프에서는 `orig_input_seq`도)가 있거나, 출력에 입력 시퀀스가 없거나, 그래프 스테이지가 여러 인스턴스로 실행되면 `Run`은 대신 푸시한 입력을 셉니다. 각 입력은 해당 출력을 pull하거나, `Run`이 자체 큐에서 그 입력 또는 출력을 버릴 때(예: `KeepLatest` 입력 큐나 `Latest()` 출력 큐) 처리된 것으로 계산됩니다. 파이프라인 요소 내부에서 버려지는 경우(예: `Latest()` 출력의 appsink)와 `RealtimeLatestByStream` 링크에서의 교체는 감지되지 않습니다. 이런 경우나 출력을 생성하지 않은 입력이 있은 후에는 `Run`을 다시 빌드하십시오. 다른 `Run`에서 전달하는 Sample의 경우 카운팅을 피하려면 첫 푸시 전에 `input_seq`와 `orig_input_seq`를 지우십시오.
+:::
+
+## 펌웨어 및 패키지 버전
+
+### 25. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info 원인
+EV74 펌웨어와 Neat Library 패키지가 서로 다른 릴리스에서 온 것입니다. 예를 들어 둘 중 하나만 업데이트한 경우입니다. 애플리케이션이 실행되는 동안 펌웨어를 교체한 경우에도 이 오류가 발생할 수 있습니다. 자세한 내용은 `Reason` 줄에 표시됩니다. 릴리스 0.6의 패키지에서는 여전히 `runtime-field: firmware`와 함께 `The kernel execution failed.` 메시지가 표시될 수 있습니다.
+:::
+
+:::tip 수정
+애플리케이션을 중지하십시오. DevKit에서 일치하는 펌웨어와 패키지가 포함된 전체 Core 번들을 설치하십시오.
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+그런 다음 애플리케이션을 다시 시작하십시오. 펌웨어나 런타임 패키지를 하나씩 설치하지 마십시오. 오프라인 설치는 [Neat Library 설치 또는 업데이트](/getting-started/neat-library/install-or-update/)를 참조하십시오.
 :::
 
 ## 다른 스택에서 왔습니다.

@@ -99,7 +99,7 @@ opt.top_k = 100
 :::
 
 :::tip 修復
-請提供一張與模型輸入大小相等或更大的原始影像（例如，對於 YOLOv8，至少為 640×640），或者將 `neat-ev74-firmware` 更新為包含升頻採樣核心的建置版本。
+請提供一張與模型輸入大小相等或更大的原始影像（例如，對於 YOLOv8，至少為 640×640），或者安裝最新的完整 Core 套件組，其 EV74 韌體支援升頻採樣。請勿只更新韌體。
 （此訊息來自 EV74 預處理外掛程式/韌體。）
 :::
 
@@ -375,6 +375,24 @@ case simaai::neat::PullStatus::Error:
 請先取回待處理的輸出，再呼叫一次 `run(...)`。或者使用 `push(...)` 提交輸入，並自行以 `pull(...)` 取回其輸出。
 
 沒有產生輸出的輸入 (例如被過濾節點捨棄的輸入) 會讓 `run(...)` 持續拒絕，直到您取回之後推送的輸入的輸出為止。如果推送的 Sample 帶有自己的 `input_seq` (在圖形上也包括 `orig_input_seq`)、輸出不帶輸入序號，或圖形階段以多個執行個體執行，`Run` 會改為計算推送的輸入。每個輸入會在您取回其輸出時，或在 `Run` 從自己的佇列捨棄該輸入或其輸出時 (例如 `KeepLatest` 輸入佇列或 `Latest()` 輸出佇列) 視為已結算。管線元素內部的捨棄 (例如 `Latest()` 輸出的 appsink) 以及 `RealtimeLatestByStream` 連結上的取代不會被偵測到：發生這些情況之後，或在沒有產生輸出的輸入之後，請重新建構 `Run`。對於從另一個 `Run` 轉送的 Sample，請在第一次推送之前清除 `input_seq` 和 `orig_input_seq`，以避免計數。
+:::
+
+## 韌體與套件版本
+
+### 25. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info 原因
+EV74 韌體與 Neat Library 套件來自不同的版本，例如只更新了其中一項。在應用程式執行期間更換韌體，也可能出現此錯誤。`Reason` 行會提供詳細資訊。使用 0.6 版的套件時，訊息仍可能是 `The kernel execution failed.`，並附有 `runtime-field: firmware`。
+:::
+
+:::tip 修復
+停止應用程式。在 DevKit 上安裝完整的 Core 套件組，其中包含相符的韌體與套件：
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+然後重新啟動應用程式。請勿逐一安裝韌體或執行階段套件。若要離線安裝，請參閱[安裝或更新 Neat Library](/getting-started/neat-library/install-or-update/)。
 :::
 
 ## 來自另一個堆疊。

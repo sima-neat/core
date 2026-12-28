@@ -102,7 +102,7 @@ The source image is smaller than the model's input resolution, so preprocess wou
 :::
 
 :::tip Fix
-Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or update `neat-ev74-firmware` to a build with the upsample kernel.
+Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or install the complete current Core bundle, whose EV74 firmware can upsample. Do not update the firmware alone.
 *(Message originates in the EV74 preprocess plugin/firmware.)*
 :::
 
@@ -378,6 +378,24 @@ Read `resolved_preprocess_plan().effective.normalize` and compare it with the mo
 Pull the pending outputs, then call `run(...)` again. Or submit the input with `push(...)` and `pull(...)` its output yourself.
 
 An input that produced no output, for example one that a filtering node dropped, keeps `run(...)` refused until you pull the output of a later pushed input. If the pushed Samples carry their own `input_seq` (on a graph, also `orig_input_seq`), if outputs carry no input sequence, or if a graph stage runs several instances, the `Run` counts pushed inputs instead. Each one is settled when you pull its output, or when the `Run` drops the input or its output from one of its own queues, for example a `KeepLatest` input queue or a `Latest()` output queue. Drops inside a pipeline element, such as the appsink of a `Latest()` output, and replacements on a `RealtimeLatestByStream` link are not seen: after one of them, or after an input that produced no output, rebuild the `Run`. For Samples forwarded from another `Run`, clear `input_seq` and `orig_input_seq` before the first push to avoid counting.
+:::
+
+## Firmware and package versions
+
+### 25. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info Cause
+The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error can also appear when the firmware is replaced while the application runs. The `Reason` line gives the detail. With packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`.
+:::
+
+:::tip Fix
+Stop the application. On the DevKit, install the complete Core bundle, which contains matching firmware and packages:
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+Then start the application again. Do not install firmware or runtime packages one by one. For offline installation, see [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
 :::
 
 ## Coming from another stack
