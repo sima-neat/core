@@ -6,6 +6,7 @@
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/sima/stagesemantics/SsdDecodeContract.h"
 
@@ -36,7 +37,8 @@ std::optional<PreprocessRuntimeMeta> sam_policy_facts(const ProcessCvuStagePaylo
     policy.resolved_exec_backend = "EVXX";
   auto checked = Adapter::check_policy(policy);
   if (const auto* error = std::get_if<rt::Error>(&checked))
-    throw std::invalid_argument("SimaBoxDecode: upstream preprocessing: " + error->message);
+    throw internal::KernelPreparationError(
+        "SimaBoxDecode: upstream preprocessing: " + error->message, *error);
   auto frozen = Adapter::checked_initial_preprocess_facts(
       std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(std::move(checked)));
   if (const auto* error = std::get_if<rt::Error>(&frozen))
@@ -464,7 +466,8 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       policy.resolved_exec_backend = "EVXX";
     auto checked = Adapter::check_policy(policy);
     if (const auto* error = std::get_if<rt::Error>(&checked))
-      throw std::invalid_argument("SimaBoxDecode: upstream preprocessing: " + error->message);
+      throw internal::KernelPreparationError(
+          "SimaBoxDecode: upstream preprocessing: " + error->message, *error);
     std::optional<::simaai::gst::TensorBufferPreprocessFacts> ingress_provenance;
     if (upstream_crop && observed) {
       ingress_provenance.emplace();

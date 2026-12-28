@@ -6,6 +6,7 @@
 #include "model/internal/ModelPack.h"
 
 #include "nodes/sima/Preproc.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/packedio/PackedIoAdapter.h"
 #include "pipeline/internal/sima/CompiledProcessCvuContractQuery.h"
 #include "pipeline/internal/sima/PluginContractSubsets.h"
@@ -2948,8 +2949,8 @@ std::uint64_t checked_preproc_packed_output_size_bytes(const ProcessCvuStagePayl
     checked_payload.input_color = ImageColorOptions{};
   auto policy = kernel_lowering::PreprocFrameAdapter::check_policy(checked_payload);
   if (const auto* failure = std::get_if<::simaai::scheduler::client::Error>(&policy)) {
-    throw std::invalid_argument("processcvu Preproc storage: " + failure->field + ": " +
-                                failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "processcvu Preproc storage: " + failure->field + ": " + failure->message, *failure);
   }
   const auto& checked =
       *std::get<std::shared_ptr<const kernel_lowering::PreprocFrameAdapter::CheckedPolicy>>(policy);
@@ -8172,7 +8173,8 @@ CompiledProcessCvuContract build_image_transform_compiled_contract_from_options(
   payload.resolved_exec_backend = "EV74";
   auto checked = Adapter::check_policy(payload);
   if (const auto* failure = std::get_if<rt::Error>(&checked))
-    throw std::invalid_argument("Image transform " + failure->field + ": " + failure->message);
+    throw ::simaai::neat::internal::KernelPreparationError(
+        "Image transform " + failure->field + ": " + failure->message, *failure);
   const auto& policy = *std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(checked);
   if (!raw)
     return compiled;
