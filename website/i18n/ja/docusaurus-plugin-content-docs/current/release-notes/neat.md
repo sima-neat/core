@@ -40,9 +40,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
 
-### テンソル入力の検証 {#v070-tensor-input-validation}
+### 入力の検証 {#v070-tensor-input-validation}
 
 - 以前は Run が互換性のないテンソルを受け入れ、後で停止することがありました。入力仕様が確定すると、`Run::push`、`Run::try_push`、`Run::run` はメタデータが一致しないテンソルを `misconfig.input_shape` で直ちに拒否します。Run は動作を続け、拒否された入力はキューを占有しません。テンソルの仕様を変更する場合は再ビルドしてください。
+- `Run::push`、`Run::try_push`、`Run::run` は、`RunOptions.advanced.max_input_bytes` より大きいグラフ入力を `misconfig.input_capacity` で直ちに拒否するようになりました。以前は Run が入力を受け入れ、後で停止することがありました。Run は動作を続けるため、より小さい入力で再試行できます。テンソルのリストでは、最初のテンソルだけを確認します。複数のテンソルを受け取るモデル、または前処理ステージのないモデルに直接渡す入力は、この確認の対象外です。
 
 ### USB カメラ {#v070-usb-cameras}
 

@@ -40,9 +40,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
 
-### 張量輸入驗證 {#v070-tensor-input-validation}
+### 輸入驗證 {#v070-tensor-input-validation}
 
 - 先前 Run 可能先接受不相容的張量，稍後才停止。輸入規格確定後，`Run::push`、`Run::try_push` 和 `Run::run` 現在會立即以 `misconfig.input_shape` 拒絕中繼資料不符的張量。Run 會繼續執行，遭拒的輸入不會佔用佇列空間。若要變更張量規格，請重新建置 Run。
+- `Run::push`、`Run::try_push` 和 `Run::run` 現在會立即以 `misconfig.input_capacity` 拒絕大於 `RunOptions.advanced.max_input_bytes` 的圖形輸入。先前 Run 可能先接受輸入，稍後才停止。Run 會繼續執行，因此您可以改用較小的輸入重試。對於張量清單，只會檢查第一個張量。直接傳給接受多個張量或沒有前處理階段的模型的輸入，不在此檢查範圍內。
 
 ### USB 攝影機 {#v070-usb-cameras}
 
