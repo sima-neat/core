@@ -369,11 +369,13 @@ RUN_TEST(
         require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
                            simaai::neat::error_codes::kOptionOutOfRange,
                            "SimaEncode: rate_control must be vbr or cbr");
-        invalid = base;
-        invalid.gop_length = 1001;
-        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
-                           simaai::neat::error_codes::kOptionOutOfRange,
-                           "SimaEncode: gop_length must be within 0..1000");
+        for (int gop : {-1, 1001}) {
+          invalid = base;
+          invalid.gop_length = gop;
+          require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "SimaEncode: gop_length must be within 0..1000");
+        }
         invalid = base;
         invalid.idr_interval = -1;
         require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
