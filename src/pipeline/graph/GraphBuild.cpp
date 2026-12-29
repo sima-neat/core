@@ -279,13 +279,62 @@ struct ElementFlowProbeCtx {
   bool track_caps = false;
 };
 
+// GLib never frees an interned quark, so timed elements reuse numbered ones instead of
+// interning their own name.
+struct ElementTimingSlots {
+  struct Slot {
+    GQuark quark = 0;
+    bool in_use = false;
+  };
+  std::mutex mu;
+  std::vector<Slot> slots;
+};
+
+static ElementTimingSlots& element_timing_slots() {
+  // Never destroyed: an element can be finalized during process exit.
+  static auto* slots = new ElementTimingSlots();
+  return *slots;
+}
+
+// A buffer can cross pipelines and keeps its arrival times when a pool recycles it, so every
+// live timed element in the process needs its own quark.
+static GQuark acquire_element_timing_quark() {
+  auto& registry = element_timing_slots();
+  std::lock_guard<std::mutex> lock(registry.mu);
+  for (auto& slot : registry.slots) {
+    if (!slot.in_use) {
+      slot.in_use = true;
+      return slot.quark;
+    }
+  }
+  const std::string name = "sima.elem.ts.slot." + std::to_string(registry.slots.size());
+  registry.slots.push_back({g_quark_from_string(name.c_str()), true});
+  return registry.slots.back().quark;
+}
+
+// An arrival time left on a retained buffer is harmless: Core only sends buffers into an
+// element's sink pad, where the quark's next owner overwrites it.
+static void release_element_timing_quark(GQuark quark) {
+  auto& registry = element_timing_slots();
+  std::lock_guard<std::mutex> lock(registry.mu);
+  for (auto& slot : registry.slots) {
+    if (slot.quark == quark)
+      slot.in_use = false;
+  }
+}
+
 struct ElementProbeAttachState {
   simaai::neat::pipeline_internal::ElementTimingCounters* timing = nullptr;
   simaai::neat::pipeline_internal::ElementFlowCounters* flow = nullptr;
-  GQuark timing_quark = 0;
+  GQuark timing_quark = 0; // Released when the element is finalized.
   bool track_timing = false;
   bool track_flow = false;
   bool pad_added_connected = false;
+
+  ~ElementProbeAttachState() {
+    if (timing_quark != 0)
+      release_element_timing_quark(timing_quark);
+  }
 
   // Phase A: per-pad timing.  These point to DiagCtx-owned pad-counter rows;
   // we look them up lazily on first probe fire because some pads are
@@ -968,8 +1017,7 @@ static void attach_element_probes(GstElement* pipeline, const std::shared_ptr<Di
       auto counters = std::make_unique<pipeline_internal::ElementTimingCounters>();
       counters->element_name = elem_name;
       counters->fifo_match_enabled = (pad_counts.sink == 1 && pad_counts.src == 1);
-      const std::string quark_name = "sima.elem.ts." + elem_name;
-      state->timing_quark = g_quark_from_string(quark_name.c_str());
+      state->timing_quark = acquire_element_timing_quark();
       state->timing = counters.get();
       diag->element_timings.push_back(std::move(counters));
     }
