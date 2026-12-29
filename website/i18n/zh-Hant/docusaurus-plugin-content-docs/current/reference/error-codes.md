@@ -113,7 +113,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.tensor_dtype_missing` | 張量合約缺少其資料類型或格式。| 在上游張量合約中宣告一個受支援的資料類型。|
 | `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援。 | 使用診斷訊息指出的支援值或範圍。 |
 | `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
-| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求，或 EV74 韌體與 Neat Library 不相符。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。如果韌體不相符，請參閱[疑難排解](/reference/troubleshooting#firmware-mismatch)。 |
 
 ## 建構失敗
 
