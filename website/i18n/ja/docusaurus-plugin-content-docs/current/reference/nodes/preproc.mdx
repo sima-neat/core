@@ -148,6 +148,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 | モデル全体のパス | `Model model(path, opt); graph.add(model);` | 本番環境のパイプラインに推奨されます。モデルアーカイブとルートプランナーによって、正確な前処理グラフファミリーとテンソルの引き渡しが決定されます。|
 | 単独のステージ | `stages::Preproc(images, model)` | これは、簡単なテスト、前処理のデバッグ、またはMLAへの手動での入力に役立ちます。|
 | ROIリスト段階 | `stages::Preproc(images, model, rois)` | 複数のソース画像にわたるランタイムウィンドウから、各出力が生成される必要がある場合に使用します。|
+| マルチ入力モデルの1つの入力 | `opt.preprocess_by_input["image"] = image_opts; Model model(path, opt);` | 各指定入力には専用の Preproc が使われ、それ以外の入力はテンソルを受け取ります。[マルチ入力モデルの1つの入力を前処理する](/develop-apps/development-workflow/model#preprocess-one-input-of-a-multi-input-model)を参照してください。 |
 | 手動ノード | `nodes::Preproc(PreprocOptions{...})` | 高度なグラフ作成機能のみ。モデルアーカイブが利用可能な場合は、モデルによる管理された構築を推奨します。|
 
 ## APIのインターフェース
@@ -195,7 +196,7 @@ pyneat.stages.preproc(
 
 ## モデルの前処理オプション
 
-これらは、アプリケーションコードで優先的に使用すべき、ユーザー向けのオプションです。
+これらは、アプリケーションコードで優先的に使用すべき、ユーザー向けのオプションです。マルチ入力モデルでは、`opt.preprocess_by_input[name]` エントリに設定した同じフィールドがその入力にのみ適用されます。
 
 ### サイズ変更とアスペクト比 {#resize-and-aspect-ratio}
 

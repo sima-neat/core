@@ -148,6 +148,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 |完整的模型路徑：| `Model model(path, opt); graph.add(model);` |建議用於生產管線。模型封存檔和路徑規劃器會解析出確切的預處理圖（Preproc graph）系列以及張量傳遞方式。|
 | 單獨的階段 | `stages::Preproc(images, model)` | 適用於煙霧測試、除錯預處理，或手動輸入 MLA。 |
 | ROI 列表階段 | `stages::Preproc(images, model, rois)` | 當每個輸出都應該從一個或多個來源影像的執行階段視窗產生時使用。|
+| 多輸入模型的單一輸入 | `opt.preprocess_by_input["image"] = image_opts; Model model(path, opt);` | 每個列出的輸入都有自己的 Preproc；其他輸入接收張量。請參閱[對多輸入模型的單一輸入進行前處理](/develop-apps/development-workflow/model#preprocess-one-input-of-a-multi-input-model)。 |
 | 手動節點 | `nodes::Preproc(PreprocOptions{...})` | 僅適用於進階圖形編輯。如果可以使用模型封存檔，則建議使用模型管理的建構方式。|
 
 ## API 介面
@@ -195,7 +196,7 @@ pyneat.stages.preproc(
 
 ## 模型預處理選項
 
-這些是在應用程式程式碼中，應該優先使用的使用者介面選項。
+這些是在應用程式程式碼中，應該優先使用的使用者介面選項。在多輸入模型上，於 `opt.preprocess_by_input[name]` 項目中設定的相同欄位只套用於該輸入。
 
 ### 調整大小和長寬比 {#resize-and-aspect-ratio}
 

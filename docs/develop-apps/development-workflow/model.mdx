@@ -83,6 +83,7 @@ Start with default `ModelOptions`. Add options only when the model contract or i
 | --- | --- | --- |
 | Send decoded image input | `preprocess.kind`, `preprocess.preset`, and specific preprocess fields such as resize, color, layout, normalize, quantize, or tessellate | Use this when your app sends pixels and Neat should adapt them to the model contract. |
 | Supply tensors matching the model's public inputs | Leave preprocessing options unset | Preserves required Cast/Quant/Tess adapters, including for resized, normalized FP32 inputs. |
+| Send an image to some inputs of a multi-input model | `preprocess_by_input`, keyed by input name | The inputs you list take images; the others take tensors. See [Preprocess one input of a multi-input model](#preprocess-one-input-of-a-multi-input-model). |
 | Decode detection output | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | Detection models need explicit decode intent. |
 | Keep extracted model files for inspection | `cleanup_extracted_model_data = false` | Useful while debugging. Leave the default for normal runs. |
 | Run several model routes in one process | `name_suffix` and graph element-name prefix/suffix | Keeps generated names and diagnostics readable. |
@@ -226,6 +227,7 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Quantize before inference | `preprocess.quantize` |
 | Tessellate before inference | `preprocess.tessellate` |
 | Override with an ordered transform list | `preprocess.transforms` |
+| Preprocess named inputs of a multi-input model | `preprocess_by_input` |
 
 Set the smallest option set that describes the input you actually send. The specs are the contract; the resolved preprocess plan is the receipt.
 
@@ -332,6 +334,57 @@ outputs = model.run([left_tensor, right_tensor], timeout_ms=2000)
 </CodeTabs>
 
 If a batched model expects shape `[N, ...]`, put `N` in the tensor shape according to the input spec. Do not pass `N` separate Python list items unless the model has `N` input ports.
+
+### Preprocess one input of a multi-input model {#preprocess-one-input-of-a-multi-input-model}
+
+Some models take an image and other tensors, for example a camera frame and a vector of prompt tokens. Set `preprocess_by_input` for each input that takes an image, keyed by the input name. `model.graph().inputs()` lists the names in `input_specs()` order. Each entry is a `PreprocessOptions` with the resize, color, crop, and normalize fields you need. Neat still quantizes, tessellates, and lays out each input as the model requires.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::PreprocessOptions image;
+image.resize.enable = simaai::neat::AutoFlag::On;
+image.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+image.preset = simaai::neat::NormalizePreset::ImageNet;
+
+simaai::neat::Model::Options options;
+options.preprocess_by_input["image"] = image;
+simaai::neat::Model model(model_path, options);
+
+// Pass one tensor per input, in input_specs() order.
+simaai::neat::TensorList inputs{
+    simaai::neat::Tensor::from_cv_mat(frame, simaai::neat::ImageSpec::PixelFormat::BGR), tokens};
+simaai::neat::TensorList outputs = model.run(inputs, /*timeout_ms=*/2000);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = pyneat.PreprocessOptions()
+image.resize.enable = pyneat.AutoFlag.On
+image.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
+image.preset = pyneat.NormalizePreset.ImageNet
+
+options = pyneat.ModelOptions()
+options.preprocess_by_input["image"] = image
+model = pyneat.Model(model_path, options)
+
+# Pass one tensor per input, in input_specs() order.
+image_tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.BGR)
+outputs = model.run([image_tensor, tokens], timeout_ms=2000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- An input you list takes an image of up to 1920×1080. For larger images, set `input_max_width` and `input_max_height` in its entry. `input_specs()` reports it as a `UInt8` image.
+- An input you do not list takes the tensor `input_specs()` describes.
+- Set image preprocessing in `preprocess` or in `preprocess_by_input`, not both.
+- Do not set `quantize`, `tessellate`, `layout_convert`, or `transforms` in an entry. The model sets them for each input.
+- Push the inputs to the model's runner. Another `Graph` node cannot feed them, the model cannot be part of a `Graph` with branches, and `model.preprocess()` has no single fragment for this model.
+- `decode_type` box decoding accepts only one listed image input.
 
 ## Inspect the route plan
 
