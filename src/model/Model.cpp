@@ -43,6 +43,7 @@
 #include "pipeline/runtime/ExecutionPlanAssembly.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
+#include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
 #include "pipeline/internal/sima/BoxDecodeKernelRecipe.h"
 #include "pipeline/internal/sima/BoxDecodeStaticContractExtractor.h"
@@ -5544,7 +5545,14 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
 std::shared_ptr<const CompiledProcessCvuContract>
 project_model_managed_preproc(const internal::ModelPack& pack, const PreprocOptions& opt,
                               const internal::PreprocessPlannerResult& plan) {
-  auto compiled = pack.project_model_managed_preproc_contract(opt);
+  auto compiled = [&] {
+    try {
+      return pack.project_model_managed_preproc_contract(opt);
+    } catch (const internal::KernelPreparationError& error) {
+      internal::throw_if_device_preparation_error(error.error(), "Model preprocessing", {});
+      throw;
+    }
+  }();
   const auto& resize = plan.resolved_plan.effective.resize;
   compiled.payload.letterbox_nearest_extent = resize.enable == AutoFlag::On &&
                                               resize.mode == ResizeMode::Letterbox &&
@@ -8757,7 +8765,9 @@ compile_selected_boxdecode_contract(std::optional<CompiledBoxDecodeContract> com
   std::string contract_error;
   auto contract = pipeline_internal::sima::build_boxdecode_static_contract_from_mpk(
       *mpk, *route_flags, terminal, &contract_error,
-      (opt.decode_type == BoxDecodeType::Detr || opt.decode_type == BoxDecodeType::DetrFocal ||
+      (opt.decode_type == BoxDecodeType::YoloXSegPose || opt.decode_type == BoxDecodeType::Detr ||
+       opt.decode_type == BoxDecodeType::DetrFocal ||
+       box_decode_type_is_oriented(opt.decode_type) ||
        pipeline_internal::sima::box_decode_type_is_sam(opt.decode_type))
           ? opt.decode_type
           : BoxDecodeType::Unspecified);
