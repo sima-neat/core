@@ -6154,11 +6154,9 @@ NB_MODULE(_pyneat_core, m) {
           &simaai::neat::Model::benchmark);
 #pragma GCC diagnostic pop
   // Options are taken by value: nanobind copies them before it releases the GIL.
-  const auto model_build_route_run = [](simaai::neat::Model& model,
-                                        simaai::neat::Model::RouteOptions route_options,
-                                        RunOptions run_options) {
-    return model.build(route_options, run_options);
-  };
+  const auto model_build_route_run =
+      [](simaai::neat::Model& model, simaai::neat::Model::RouteOptions route_options,
+         RunOptions run_options) { return model.build(route_options, run_options); };
   nb::class_<simaai::neat::Model>(m, "Model")
       // std::filesystem::path, not std::string: the caster routes through PyOS_FSPath, so str and
       // os.PathLike both work. Same as the GenAI constructors above.
@@ -6168,19 +6166,23 @@ NB_MODULE(_pyneat_core, m) {
       // GIL, so another Python thread may change its own object during the call.
       .def(nb::init<std::filesystem::path, simaai::neat::Model::Options>(), "model_path"_a,
            "options"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("preprocess", &simaai::neat::Model::preprocess)
-      .def("inference", &simaai::neat::Model::inference)
-      .def("postprocess", &simaai::neat::Model::postprocess)
-      .def("graph", static_cast<simaai::neat::Graph (simaai::neat::Model::*)() const>(
-                        &simaai::neat::Model::graph))
+      // These build the model's execution plan on first use, which can take seconds.
+      .def("preprocess", &simaai::neat::Model::preprocess, nb::call_guard<nb::gil_scoped_release>())
+      .def("inference", &simaai::neat::Model::inference, nb::call_guard<nb::gil_scoped_release>())
+      .def("postprocess", &simaai::neat::Model::postprocess,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("graph",
+           static_cast<simaai::neat::Graph (simaai::neat::Model::*)() const>(
+               &simaai::neat::Model::graph),
+           nb::call_guard<nb::gil_scoped_release>())
       .def("graph",
            static_cast<simaai::neat::Graph (simaai::neat::Model::*)(
                simaai::neat::Model::RouteOptions) const>(&simaai::neat::Model::graph),
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("graph_with_options",
            static_cast<simaai::neat::Graph (simaai::neat::Model::*)(
                simaai::neat::Model::RouteOptions) const>(&simaai::neat::Model::graph),
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("input_specs", &simaai::neat::Model::input_specs)
       .def("output_specs", &simaai::neat::Model::output_specs)
       .def("metadata", &simaai::neat::Model::metadata)
@@ -6214,8 +6216,10 @@ NB_MODULE(_pyneat_core, m) {
       // Friendly alias (plan "Other final naming decisions"): preprocess_plan() ==
       // resolved_preprocess_plan(); "resolved" is accurate but unnecessary for users.
       .def("preprocess_plan", &simaai::neat::Model::resolved_preprocess_plan)
-      .def("fragment", &simaai::neat::Model::fragment, "stage"_a)
-      .def("backend_fragment", &simaai::neat::Model::backend_fragment, "stage"_a)
+      .def("fragment", &simaai::neat::Model::fragment, "stage"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("backend_fragment", &simaai::neat::Model::backend_fragment, "stage"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("input_appsrc_options", &simaai::neat::Model::input_appsrc_options, "tensor_mode"_a)
       .def("find_config_path_by_plugin", &simaai::neat::Model::find_config_path_by_plugin,
            "plugin_id"_a)
@@ -6226,10 +6230,11 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
                &simaai::neat::Model::build),
            nb::call_guard<nb::gil_scoped_release>())
-      .def("build",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(const RunOptions&)>(
-               &simaai::neat::Model::build),
-           "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def(
+          "build",
+          [](simaai::neat::Model& model,
+             RunOptions run_options) { return model.build(run_options); },
+          "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("build", model_build_route_run, "route_options"_a, "run_options"_a,
            nb::call_guard<nb::gil_scoped_release>())
       .def("build_with_route_options", model_build_route_run, "options"_a,

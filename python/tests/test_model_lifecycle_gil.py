@@ -203,6 +203,23 @@ def test_model_build_and_close_release_gil(form: str) -> None:
   assert all(ticks.values()), ticks
 
 
+@pytest.mark.parametrize(
+    "call",
+    ["preprocess()", "inference()", "postprocess()", "graph()", "fragment(Inference)"],
+)
+def test_model_stage_graphs_release_gil(call: str) -> None:
+  # A fresh model, so the call also builds the execution plan, the slow part.
+  model, _ = _resnet()
+  stage = {
+      "preprocess()": model.preprocess,
+      "inference()": model.inference,
+      "postprocess()": model.postprocess,
+      "graph()": model.graph,
+      "fragment(Inference)": lambda: model.fragment(pyneat.ModelStage.Inference),
+  }[call]
+  assert _ticks_during(stage)
+
+
 def test_one_model_builds_from_two_threads() -> None:
   model, frame = _resnet()
 
