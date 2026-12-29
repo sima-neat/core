@@ -181,9 +181,8 @@ int RemoteRuntime::parse_launched_pid(const std::string& output) {
   while (end < output.size() && std::isdigit(static_cast<unsigned char>(output[end]))) {
     ++end;
   }
-  // Output cut inside the line (for example after a timeout) could leave a shorter,
-  // valid-looking PID that belongs to another process, so the line must be complete. A
-  // terminal requested by the SSH configuration (RequestTTY) ends it with "\r\n".
+  // Require a complete line: cut output (for example after a timeout) could leave a shorter PID
+  // that belongs to another process. With RequestTTY in the SSH configuration it ends in "\r\n".
   const bool complete_line =
       output.compare(end, 1, "\n") == 0 || output.compare(end, 2, "\r\n") == 0;
   if (end == begin || !complete_line) {

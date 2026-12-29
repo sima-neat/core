@@ -86,10 +86,8 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
   }
 
   if (pid == 0) {
-    // exec closes both pipe ends. dup2 clears close-on-exec on the stdout and stderr copies,
-    // except when the write end already is one of them (the caller had closed it), so clear
-    // the flag explicitly. A command that cannot be redirected is not started, so it cannot
-    // succeed with its output lost.
+    // dup2 keeps close-on-exec if the write end already is stdout or stderr, so clear it here.
+    // Without redirection the command must not start: it could succeed with its output lost.
     if (::dup2(pipefd[1], STDOUT_FILENO) < 0 || ::dup2(pipefd[1], STDERR_FILENO) < 0 ||
         ::fcntl(STDOUT_FILENO, F_SETFD, 0) != 0 || ::fcntl(STDERR_FILENO, F_SETFD, 0) != 0) {
       _exit(127);
@@ -99,9 +97,8 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
     _exit(127);
   }
 
-  // From here on nothing may throw: RemoteRuntime::start treats an exception from the
-  // runner as "not launched" and may then remove the uploaded model. Failures are
-  // reported through CommandResult instead.
+  // Nothing may throw from here on; report failures in CommandResult. RemoteRuntime::start reads
+  // an exception as "not launched" and may then remove the uploaded model.
   ::close(pipefd[1]);
 
   CommandResult result;
@@ -153,9 +150,8 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
     }
   }
 
-  // Collect only what is queued now that the child has exited. Waiting for EOF would also
-  // wait for any process that inherited the write end, such as a background job of the
-  // command or a shared SSH connection, which can outlive the command indefinitely.
+  // Read only what is queued: EOF would also wait for any process that inherited the write end,
+  // such as a background job or a shared SSH connection, which can outlive the command.
   int queued = 0;
   if (capturing && ::ioctl(pipefd[0], FIONREAD, &queued) == 0) {
     auto remaining = static_cast<std::size_t>(std::max(queued, 0));
