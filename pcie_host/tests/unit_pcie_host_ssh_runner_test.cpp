@@ -77,10 +77,8 @@ struct SearchPath {
   }
 };
 
-// Keeps the runner's output pipe open from the background until the file $1 is removed, which
-// happens after the measured call returns, and for at most 5 s. It creates $1.started once it
-// holds the pipe and finds the file. The job ends by itself, so the test never signals a process
-// ID that may have been reused.
+// Background job that creates $1.started once it holds the runner's output pipe, then keeps it
+// open until $1 is removed, or for 5 s. It ends by itself, so no reused process ID is signalled.
 constexpr const char* kHoldOutput = "timeout 5 sh -c '[ -e \"$0\" ] && : >\"$0.started\"; "
                                     "while [ -e \"$0\" ]; do sleep 0.05; done' \"$1\" &";
 
@@ -155,10 +153,8 @@ void test_large_output_is_complete() {
               " bytes)");
 }
 
-// Runs a command that writes to stdout and stderr from a forked copy of this process with the
-// descriptors in `closed` closed, so the runner's pipe lands on descriptors 0-2 while the test's
-// own descriptors stay open. A nonzero `descriptor_limit` also lowers RLIMIT_NOFILE. Returns the
-// runner's result as "<exit code>:<output>".
+// Runs a command in a forked copy with the descriptors in `closed` closed, so the runner's pipe
+// lands on 0-2. Returns "<exit code>:<output>"; `descriptor_limit` > 0 lowers RLIMIT_NOFILE.
 std::string run_with_closed_descriptors(const std::vector<int>& closed,
                                         const rlim_t descriptor_limit) {
   Directory directory;
@@ -428,9 +424,8 @@ void test_child_cleanup_shell() {
           "launched-child cleanup affected the existing owner");
 }
 
-// Only a complete launched_pid line is an owner record. Output cut inside the line, for example
-// after a timeout, or the marker inside other text, must not yield a PID that may belong to
-// another process.
+// Only a complete launched_pid line is an owner record: a cut line, or the marker inside other
+// text, must not yield a PID that may belong to another process.
 void test_launched_pid_record_must_be_a_complete_line() {
   for (const std::string output :
        {"launched_pid=12345\nqueue_busy\n", "launched_pid=12345\r\nqueue_busy\r\n",
