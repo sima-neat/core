@@ -17,6 +17,10 @@
 
 namespace simaai::neat {
 
+namespace pipeline_internal {
+class BusErrorObserver;
+} // namespace pipeline_internal
+
 namespace graph_build_internal {
 
 struct SourceSimaMetaProbeCtx {
@@ -199,6 +203,8 @@ struct SourceStreamBuildContext {
   InputStream stream;
   RunOptions merged_opt{};
   InputStreamOptions stream_opt{};
+  // Attached before PLAYING when the pipeline has no Output, so no pull worker reads its bus.
+  std::shared_ptr<pipeline_internal::BusErrorObserver> bus_errors;
 };
 
 SourceStreamBuildContext session_build_source_stream_internal(
