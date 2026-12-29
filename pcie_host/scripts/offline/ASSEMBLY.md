@@ -200,8 +200,15 @@ installation paths. It is not a test of actual Neat binaries or Platform hardwar
 
 Core host publication now enumerates checksum-verified `metadata.json` resources,
 not extension globs. This includes producer-owned `platform-source.tar.gz` and
-prevents marking an incomplete native publication ready. Metadata still uses the
-existing `.pending` staging and aggregate verification process.
+prevents marking an incomplete native publication ready. Each build job uploads
+its resources, verifies their SHA-256 in S3 and their delivery through CloudFront,
+and stages metadata under `.pending` names. The metadata job audits all four host
+tuples before it writes any final document, writes each tuple's `metadata.json`
+last, and verifies all twelve final URLs.
+
+A new build of the same commit keeps identical objects and replaces different ones,
+whether the earlier publication was interrupted or complete. See
+[CloudFront invalidations](#cloudfront-invalidations).
 
 ## Qualification inputs and producer prerequisite
 
@@ -361,8 +368,9 @@ DEBs are rejected, preserving the separate system-provisioning contract.
 Each job validates both targets in fresh containers with `--network=none` before
 uploading resources with a 8-character SHA-256 suffix before `.tar.gz` and staging metadata under
 `staging/{source-input-hash}/`. An aggregate job checks all four PCIe variants and
-both standalone Core profiles, verifies uploaded checksums, and rechecks the
-source publications before replacing final metadata and invalidating its cache.
+both standalone Core profiles, verifies uploaded checksums and archive delivery,
+and rechecks the source publications before replacing final metadata. It then
+verifies the six final metadata URLs.
 All variants must refer to the same card publication snapshot. Metadata retains
 an empty install script. Failed validation never publishes ready metadata.
 
@@ -382,6 +390,34 @@ The bundle records the binary `core_revision` separately from `installer_revisio
 (the trusted workflow checkout), plus source run and metadata hashes in publication
 metadata. CI retains assembly logs, spec, manifest, and metadata for three days.
 Container installation/import checks do not replace physical multi-card testing.
+
+### CloudFront invalidations
+
+The PCIe host and offline publishers normally request no invalidation, for a new
+commit or an unchanged rerun. They invalidate exact paths, never wildcards, and
+only when:
+
+- an existing object was replaced with different bytes. Its path is invalidated
+  even if the runner already receives the new bytes, because other CloudFront
+  locations may still cache the old ones.
+- a URL still returns a 404 or old content after retries over 30 seconds.
+
+The job then waits for the invalidation and verifies those URLs again; it fails if
+they are still wrong. Access, server and network errors fail the job; they are never
+a reason to invalidate a path. If a job fails after it replaced objects, it still
+invalidates the replaced paths. The Actions job summary lists every path with its
+reason, and the invalidation ID.
+
+A rerun finds identical objects and cannot detect a missed invalidation. If a job is
+cancelled, times out or its runner is killed after a `Replacing ...` log line and
+before `Invalidation completed and verified.`, or the summary shows `Invalidation
+failed`, invalidate the logged keys by hand. In the path, write each `%` of the key
+as `%25`.
+
+**Re-run all jobs** on a published commit rebuilds the online packages. Every build
+writes a new `published_at_utc`, so the twelve online metadata documents are
+replaced even when the packages are identical. Until the job finishes, readers can
+see new packages next to the previous metadata.
 
 ### Pre-merge matrix validation
 
@@ -407,7 +443,8 @@ Dispatch **Vulcan CI** on the PR branch with `offline_source_run_id` and explici
 set `offline_publish=true`. This uses the same four native assembly jobs and clean
 network-disabled validation, then uploads each archive and pending metadata beside
 the source run's online packages. Only after all four jobs succeed does the final
-job expose `metadata-offline.json` and invalidate its CloudFront cache. Online
+job expose `metadata-offline.json` and verify its final URL. It invalidates only
+[replaced or stale paths](#cloudfront-invalidations). Online
 `metadata.json` and branch `latest.tag` are not changed by offline publication.
 
 ```sh

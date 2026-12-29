@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Core composition tests use a provider seam, not copied Scheduler policy."""
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import json
@@ -10,8 +12,10 @@ from pathlib import Path
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -22,51 +26,296 @@ spec = importlib.util.spec_from_file_location('native_publication', ROOT / 'scri
 publication = importlib.util.module_from_spec(spec); spec.loader.exec_module(publication)
 
 
-class PublicationInventory(unittest.TestCase):
-    def test_ci_uploads_source_archives_and_keeps_metadata_pending(self):
+# Stands in for the AWS CLI: objects are files below $BUCKET_ROOT and every call is logged.
+FAKE_AWS = r"""#!/usr/bin/env python3
+import base64, hashlib, json, os, sys
+from pathlib import Path
+args, root = sys.argv[1:], Path(os.environ['BUCKET_ROOT'])
+option = lambda name: args[args.index(name) + 1] if name in args else None
+
+def log(**entry):
+    with open(os.environ['AWS_LOG'], 'a') as stream:
+        stream.write(json.dumps({'args': args, **entry}) + '\n')
+
+def write(key, source, content_type):
+    target = root / key
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(Path(source).read_bytes())
+    log(written=key, type=content_type, conditional='--if-none-match' in args)
+
+def s3_error(code, operation):
+    log()
+    sys.exit(f'An error occurred ({code}) when calling the {operation} operation: fixture')
+
+command, key = args[:2], option('--key')
+if command == ['s3', 'cp'] and args[3].startswith('s3://'):
+    write(args[3].split('/', 3)[3], args[2], option('--content-type'))
+elif command == ['s3', 'cp']:
+    log()
+    Path(args[3]).write_bytes((root / args[2].split('/', 3)[3]).read_bytes())
+elif command == ['s3api', 'put-object']:
+    digest = hashlib.sha256(Path(option('--body')).read_bytes()).digest()
+    if base64.b64encode(digest).decode() != option('--checksum-sha256'):
+        s3_error('BadDigest', 'PutObject')
+    if option('--if-none-match') == '*' and (root / key).exists():
+        s3_error('PreconditionFailed', 'PutObject')
+    if key == os.environ.get('FAIL_PUT'):
+        s3_error('SlowDown', 'PutObject')
+    write(key, option('--body'), option('--content-type'))
+elif command == ['s3api', 'head-object']:
+    log()
+    data = (root / key).read_bytes()
+    print(json.dumps({'ETag': '"' + hashlib.md5(data).hexdigest() + '"', 'ContentLength': len(data),
+                      'ChecksumSHA256': base64.b64encode(hashlib.sha256(data).digest()).decode()}))
+elif command[0] == 'cloudfront' and os.environ.get('ALLOW_INVALIDATION'):
+    log()
+    if os.environ.get('FAIL_CLOUDFRONT'):
+        sys.exit('fixture')
+    print('INVALIDATION')
+else:
+    log()
+    sys.exit(99)
+"""
+
+# Replaces the native closure audit, which needs real packages; rejects $REJECT_TUPLE.
+FAKE_VERIFIER = """import os, shutil, sys
+from pathlib import Path
+option = lambda name: sys.argv[sys.argv.index(name) + 1]
+output = Path(option('--output'))
+output.mkdir(parents=True)
+with open(os.environ['AWS_LOG'], 'a') as stream:
+    stream.write('{"audit": "%s"}\\n' % option('--prefix'))
+if option('--prefix').endswith(os.environ.get('REJECT_TUPLE') or 'none'):
+    sys.exit('rejected')
+for name in ('metadata.json', 'metadata-extras.json', 'metadata-pyneatpcie.json'):
+    shutil.copy(Path(os.environ['BUCKET_ROOT']) / option('--prefix') / (name + '.pending'), output / name)
+"""
+
+TUPLES = [(distro, arch) for distro in ('ubuntu22', 'ubuntu24') for arch in ('amd64', 'arm64')]
+METADATA = ('metadata.json', 'metadata-extras.json', 'metadata-pyneatpcie.json')
+COMMIT = 'a' * 40
+
+
+class PublicationFixture:
+    """Runs the actual workflow steps against a local bucket and viewer."""
+
+    def __init__(self, root):
+        self.root, self.bucket, self.log = root, root / 'bucket', root / 'aws.jsonl'
+        self.bucket.mkdir()
+        self.dist = root / 'pcie_host/dist'
+        scripts = root / 'pcie_host/scripts'; scripts.mkdir(parents=True)
+        for path in (ROOT / 'scripts').iterdir(): (scripts / path.name).symlink_to(path)
+        (scripts / 'verify_published.py').unlink()
+        (scripts / 'verify_published.py').write_text(FAKE_VERIFIER)
+        (root / 'bin').mkdir()
+        (root / 'bin/aws').write_text(FAKE_AWS); (root / 'bin/aws').chmod(0o755)
+        self.requests = requests = []
+        bucket = self.bucket
+
+        class Viewer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.command, self.path))
+                path = bucket / unquote(self.path[1:])
+                data = path.read_bytes() if path.is_file() else b''
+                self.send_response(200 if path.is_file() else 404)
+                self.send_header('ETag', '"' + hashlib.md5(data).hexdigest() + '"')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                if self.command == 'GET': self.wfile.write(data)
+            do_HEAD = do_GET
+            def log_message(self, *args): pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Viewer)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown(); self.server.server_close()
+
+    def build(self, provider='platform-source.tar.gz', sidecar=True, stamp='1', changed=''):
+        """Create one tuple's dist directory; return the published file names."""
+        shutil.rmtree(self.dist, ignore_errors=True); self.dist.mkdir(parents=True)
+        resources = ['scheduler.deb', provider, 'core-extras.tar.gz', 'pyneatpcie-1.whl',
+                     'platform-source.json', 'native_artifacts.py', 'install_pciehost.sh']
+        for name in resources + ['not-a-resource.txt']:
+            (self.dist / name).write_text(name + (stamp if name == changed else ''))
+        hashes = {name: delivery.sha(self.dist / name) for name in resources}
+        sidecars = [name for name in resources if name.endswith(('.deb', '.tar.gz', '.whl'))
+                    and (sidecar or name != provider)]
+        for name in sidecars:
+            (self.dist / (name + '.sha256')).write_text(hashes[name] + '  pcie_host/dist/' + name + '\n')
+        for name in METADATA:
+            (self.dist / name).write_text(json.dumps({'published_at_utc': stamp, 'name': name,
+                'commit': COMMIT, 'branch': 'feature/source',
+                'artifact': {'distro': self.distro, 'arches': [self.arch]},
+                'resources': resources, 'resources-checksum': hashes}))
+        return resources + [name + '.sha256' for name in sidecars] + list(METADATA)
+
+    def select(self, distro, arch):
+        self.distro, self.arch = distro, arch
+        self.prefix = f'core/feature%2Fsource/{COMMIT[:12]}/pciehost/{distro}/{arch}/'
+
+    def run(self, step, distribution='cdn', **env):
+        """Run a workflow step on a fresh runner; return its result and the log entries."""
         workflow = (ROOT.parent / '.github/workflows/vulcan-ci.yml').read_text()
-        step = workflow.split('- name: Publish PCIe host Debian packages', 1)[1]
-        script = textwrap.dedent(step.split('run: |\n', 1)[1].split('\n        env:', 1)[0])
-        # Run the actual uploader with a local AWS seam; no network or credentials.
-        aws = '''aws() {
-  [[ "$1" == s3 && "$2" == cp && -f "$3" ]] || return 99
-  printf '%s\\t%s\\n' "${3##*/}" "$4" >> "$UPLOAD_LOG"
-}
-'''
-        for provider, sidecar in (('official-platform-source.deb', True),
-                                  ('platform-source.tar.gz', False), ('platform-source.tar.gz', True)):
-            with self.subTest(provider=provider, sidecar=sidecar), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp); dist = root / 'pcie_host/dist'; dist.mkdir(parents=True)
-                names = ['scheduler.deb', provider, 'core-extras.tar.gz', 'pyneatpcie-1.whl',
-                         'metadata.json', 'metadata-extras.json', 'metadata-pyneatpcie.json',
-                         'platform-source.json', 'native_artifacts.py', 'install_pciehost.sh']
-                names += [name + '.sha256' for name in names if name.endswith(('.deb', '.tar.gz', '.whl'))]
-                if not sidecar: names.remove(provider + '.sha256')
-                scripts = root / 'pcie_host/scripts'; scripts.mkdir()
-                shutil.copy2(ROOT / 'scripts/pcie_delivery.py', scripts / 'pcie_delivery.py')
-                for name in names + ['not-a-resource.txt']: (dist / name).touch()
-                resources = [name for name in names
-                             if not name.startswith('metadata') and not name.endswith('.sha256')]
-                hashes = {name: delivery.sha(dist / name) for name in resources}
-                (dist / 'metadata.json').write_text(json.dumps({
-                    'resources': resources, 'resources-checksum': hashes}))
-                for name in names:
-                    if name.endswith('.sha256'):
-                        resource = name.removesuffix('.sha256')
-                        (dist / name).write_text(hashes[resource] + '  pcie_host/dist/' + resource + '\n')
-                log = root / 'uploads.tsv'
-                result = subprocess.run(['bash', '-c', aws + script], cwd=root, text=True,
-                                        capture_output=True, env={
-                                            'PATH': '/usr/bin:/bin', 'REF_NAME': 'feature/source',
-                                            'GITHUB_SHA': 'a' * 40, 'DISTRO': 'ubuntu22',
-                                            'DEB_ARCH': 'amd64', 'ARTIFACT_BUCKET': 'fixture',
-                                            'UPLOAD_LOG': str(log)})
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                uploads = [line.split('\t') for line in log.read_text().splitlines()]
-                prefix = 's3://fixture/core/feature%2Fsource/' + 'a' * 12 + '/pciehost/ubuntu22/amd64/'
-                expected = [[name, prefix + name + ('.pending' if name.startswith('metadata') else '')]
-                            for name in names]
-                self.assertCountEqual(uploads, expected)
+        block = workflow.split('- name: ' + step, 1)[1]
+        script = textwrap.dedent(block.split('run: |\n', 1)[1].split('\n        env:', 1)[0])
+        shutil.rmtree(self.root / '_vulcan', ignore_errors=True)
+        self.log.write_text(''); self.requests.clear()
+        self.summary = self.root / 'summary.md'; self.summary.write_text('')
+        result = subprocess.run(['bash', '-c', script], cwd=self.root, text=True, capture_output=True, env={
+            'PATH': f'{self.root}/bin:/usr/bin:/bin', 'REF_NAME': 'feature/source', 'GITHUB_SHA': COMMIT,
+            'DISTRO': self.distro, 'DEB_ARCH': self.arch, 'ARTIFACT_BUCKET': 'fixture',
+            'CLOUDFRONT_DISTRIBUTION_ID': distribution, 'GITHUB_STEP_SUMMARY': str(self.summary),
+            'VULCAN_ARTIFACT_BASE_URL': f'http://127.0.0.1:{self.server.server_port}/',
+            'BUCKET_ROOT': str(self.bucket), 'AWS_LOG': str(self.log), **env})
+        return result, [json.loads(line) for line in self.log.read_text().splitlines()]
+
+
+def written(entries):
+    return [entry['written'] for entry in entries if 'written' in entry]
+
+
+def invalidated(entries):
+    """Return the paths of each create-invalidation request."""
+    return [[arg for arg in entry['args'] if arg.startswith('/')]
+            for entry in entries if entry.get('args', [''])[:2] == ['cloudfront', 'create-invalidation']]
+
+
+class PublicationInventory(unittest.TestCase):
+    STAGE = 'Publish PCIe host Debian packages'
+    PROMOTE = 'Write PCIe host package metadata'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
+        self.fixture = PublicationFixture(Path(temporary.name)); self.addCleanup(self.fixture.close)
+        self.fixture.select('ubuntu22', 'amd64')
+
+    def succeed(self, step, **kwargs):
+        result, entries = self.fixture.run(step, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return entries
+
+    def seed(self, *suffixes):
+        """Put every built tuple in the bucket, with its metadata under each suffix."""
+        for distro, arch in TUPLES:
+            self.fixture.select(distro, arch)
+            target = self.fixture.bucket / self.fixture.prefix; target.mkdir(parents=True)
+            for name in self.fixture.build():
+                for suffix in suffixes if name in METADATA else ('',):
+                    shutil.copy(self.fixture.dist / name, target / (name + suffix))
+
+    def test_ci_uploads_source_archives_and_keeps_metadata_pending(self):
+        types = {'.deb': 'application/vnd.debian.binary-package', '.gz': 'application/gzip',
+                 '.sha256': 'text/plain'}
+        for (distro, arch), provider, sidecar in zip(
+                TUPLES, ('official-platform-source.deb', 'platform-source.tar.gz', 'platform-source.tar.gz',
+                         'official-platform-source.deb'), (True, False, True, False)):
+            with self.subTest(distro=distro, arch=arch, provider=provider, sidecar=sidecar):
+                self.fixture.select(distro, arch)
+                names = self.fixture.build(provider, sidecar)
+                entries = self.succeed(self.STAGE, SSE_KMS_KEY_ID='kms-key')
+                prefix = self.fixture.prefix
+                self.assertCountEqual(written(entries), [
+                    prefix + name + ('.pending' if name in METADATA else '') for name in names])
+                for entry in entries:
+                    if 'written' in entry:
+                        self.assertEqual(entry['conditional'], not entry['written'].endswith('.pending'))
+                        self.assertEqual(entry['type'], types.get(Path(entry['written']).suffix,
+                                                                  'application/octet-stream'))
+                        self.assertIn('kms-key', entry['args'])
+                # The S3 key contains "%2F", so the viewer URL contains "%252F".
+                viewer = '/' + prefix.replace('%', '%25')
+                self.assertCountEqual(self.fixture.requests, [
+                    ('HEAD', viewer + name) for name in names if name not in METADATA])
+                self.assertEqual(invalidated(entries), [])
+                self.assertIn(', 0 invalidation paths', self.fixture.summary.read_text())
+
+    def test_distribution_requires_base_url(self):
+        self.fixture.build()
+        result, entries = self.fixture.run(self.STAGE, VULCAN_ARTIFACT_BASE_URL='')
+        self.assertIn('VULCAN_ARTIFACT_BASE_URL', result.stderr)
+        self.assertEqual((result.returncode, entries), (2, []))
+
+    def test_rebuild_replaces_and_invalidates_only_changed_objects(self):
+        pending = [name + '.pending' for name in METADATA]
+        changed = ['scheduler.deb', 'scheduler.deb.sha256']
+        for published in (False, True):
+            with self.subTest(published=published):
+                shutil.rmtree(self.fixture.bucket); self.fixture.bucket.mkdir()
+                self.seed('.pending', *([''] if published else []))
+                prefix = self.fixture.prefix; tuple_root = self.fixture.bucket / prefix
+                self.assertEqual((tuple_root / 'metadata.json').exists(), published)
+                (tuple_root / 'platform-source.json').unlink()
+                self.fixture.build(stamp='2', changed='scheduler.deb')
+                entries = self.succeed(self.STAGE, ALLOW_INVALIDATION='1')
+                self.assertCountEqual(written(entries), [
+                    prefix + name for name in changed + pending + ['platform-source.json']])
+                viewer = '/' + prefix.replace('%', '%25')
+                self.assertEqual(invalidated(entries), [[viewer + name for name in changed]])
+                summary = self.fixture.summary.read_text()
+                self.assertIn('2 invalidation paths', summary)
+                self.assertIn(f'- `{viewer}scheduler.deb`: rebuild of the same commit', summary)
+                self.assertIn('INVALIDATION', summary)
+                entries = self.succeed(self.PROMOTE, ALLOW_INVALIDATION='1')
+                self.assertCountEqual(invalidated(entries), [
+                    sorted(viewer + name for name in METADATA)] if published else [])
+                self.assertIn('"2"', (tuple_root / 'metadata.json').read_text())
+
+    def test_identical_replay_keeps_published_objects_and_invalidates_nothing(self):
+        self.seed('.pending', '')
+        for step, writes in ((self.STAGE, 3), (self.PROMOTE, 0)):
+            entries = self.succeed(step)
+            self.assertEqual(sum(key.endswith('.pending') for key in written(entries)), writes)
+            self.assertEqual((len(written(entries)), invalidated(entries)), (writes, []))
+            self.assertTrue(self.fixture.requests)
+
+    def test_failed_promotion_still_invalidates_what_it_replaced(self):
+        for failing in ('', '1'):
+            with self.subTest(failing=failing):
+                shutil.rmtree(self.fixture.bucket); self.fixture.bucket.mkdir()
+                self.seed('.pending', '')
+                prefix = self.fixture.prefix
+                self.fixture.build(stamp='2')
+                for name in METADATA:
+                    shutil.copy(self.fixture.dist / name, self.fixture.bucket / prefix / (name + '.pending'))
+                result, entries = self.fixture.run(self.PROMOTE, ALLOW_INVALIDATION='1', FAIL_CLOUDFRONT=failing,
+                                                   FAIL_PUT=prefix + 'metadata.json')
+                # The upload error fails the job, also when the invalidation fails too.
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('RuntimeError: Cannot upload ' + prefix + 'metadata.json',
+                              result.stderr.strip().split('Traceback')[-1])
+                self.assertEqual(written(entries), [
+                    prefix + name for name in ('metadata-extras.json', 'metadata-pyneatpcie.json')])
+                # The failed upload may have reached S3, so its path is included.
+                viewer = '/' + prefix.replace('%', '%25')
+                self.assertEqual(invalidated(entries), [sorted(viewer + name for name in METADATA)])
+                self.assertIn('Invalidation failed' if failing else 'Invalidation completed',
+                              self.fixture.summary.read_text())
+
+    def test_promotion_audits_every_tuple_before_the_first_final_write(self):
+        self.seed('.pending')
+        result, entries = self.fixture.run(self.PROMOTE, distribution='', REJECT_TUPLE='ubuntu24/arm64')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(sum('audit' in entry for entry in entries), 4)
+        self.assertEqual(written(entries), [])
+
+        entries = self.succeed(self.PROMOTE)
+        finals = written(entries)
+        self.assertEqual(len(finals), 12)
+        self.assertLess(max(i for i, entry in enumerate(entries) if 'audit' in entry),
+                        min(i for i, entry in enumerate(entries) if 'written' in entry))
+        self.assertEqual({key.rsplit('/', 1)[1] for key in finals[2::3]}, {'metadata.json'})
+        self.assertEqual({entry['type'] for entry in entries if 'written' in entry}, {'application/json'})
+        self.assertCountEqual(self.fixture.requests, [
+            ('GET', '/' + key.replace('%', '%25')) for key in finals])
+
+    def test_interrupted_promotion_completes_missing_documents(self):
+        self.seed('.pending', '')
+        missing = [self.fixture.prefix + name for name in ('metadata.json', 'metadata-extras.json')]
+        for key in missing: (self.fixture.bucket / key).unlink()
+        entries = self.succeed(self.PROMOTE)
+        self.assertEqual(written(entries), missing[::-1])
+        self.assertEqual(len(self.fixture.requests), 12)
 
     def test_complete_inventory_and_each_required_role(self):
         for arch in ('amd64', 'arm64'):

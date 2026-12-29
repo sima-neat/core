@@ -755,6 +755,13 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Install publication client with conditional-write support
+        if: ${{ !inputs.validation_only }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pcie-aws"
+          "$RUNNER_TEMP/pcie-aws/bin/pip" install awscli==1.42.49
+          echo "$RUNNER_TEMP/pcie-aws/bin" >> "$GITHUB_PATH"
+
       - name: Configure AWS credentials
         if: ${{ !inputs.validation_only }}
         uses: aws-actions/configure-aws-credentials@v6
@@ -768,48 +775,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          branch_key="$(python3 - <<'PY'
-          import os
-          from urllib.parse import quote
-          print(quote(os.environ["REF_NAME"], safe=""))
-          PY
-          )"
-          short_sha="${GITHUB_SHA:0:12}"
-          prefix="core/${branch_key}/${short_sha}/pciehost/${DISTRO}/${DEB_ARCH}"
-
-          s3_args=(--sse aws:kms)
-          if [[ -n "${SSE_KMS_KEY_ID:-}" ]]; then
-            s3_args+=(--sse-kms-key-id "${SSE_KMS_KEY_ID}")
-          fi
-
-          publication_paths="$(python3 pcie_host/scripts/pcie_delivery.py publication-list --directory pcie_host/dist)"
-          mapfile -t paths <<< "$publication_paths"
-          for path in "${paths[@]}"; do
-            name="$(basename "${path}")"
-            # Metadata becomes visible only after the aggregate closure audit.
-            case "$name" in metadata*.json) name="${name}.pending" ;; esac
-            case "${name}" in
-              *.deb) content_type="application/vnd.debian.binary-package" ;;
-              *.tar.gz) content_type="application/gzip" ;;
-              *.whl) content_type="application/octet-stream" ;;
-              *.sha256) content_type="text/plain" ;;
-              *) content_type="application/octet-stream" ;;
-            esac
-            aws s3 cp \
-              "${path}" \
-              "s3://${ARTIFACT_BUCKET}/${prefix}/${name}" \
-              --content-type "${content_type}" \
-              "${s3_args[@]}"
-          done
-
-          if [[ -n "${CLOUDFRONT_DISTRIBUTION_ID:-}" ]]; then
-            aws cloudfront create-invalidation \
-              --distribution-id "${CLOUDFRONT_DISTRIBUTION_ID}" \
-              --paths "/${prefix}/*"
-          fi
-
-          echo "Published s3://${ARTIFACT_BUCKET}/${prefix}/"
+          python3 -B pcie_host/scripts/publish.py stage
         env:
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
           CLOUDFRONT_DISTRIBUTION_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_cloudfront_distribution_id }}
@@ -817,6 +783,7 @@ jobs:
           DISTRO: ${{ matrix.distro }}
           REF_NAME: ${{ github.ref_name }}
           SSE_KMS_KEY_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
+          VULCAN_ARTIFACT_BASE_URL: ${{ needs.resolve-vulcan-config.outputs.artifact_base_url }}
 
   publish-pciehost-package:
     name: Publish PCIe Host Package Metadata
@@ -835,6 +802,12 @@ jobs:
           clean: true
           fetch-depth: 0
 
+      - name: Install publication client with conditional-write support
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pcie-aws"
+          "$RUNNER_TEMP/pcie-aws/bin/pip" install awscli==1.42.49
+          echo "$RUNNER_TEMP/pcie-aws/bin" >> "$GITHUB_PATH"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -846,40 +819,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          branch_key="$(python3 - <<'PY'
-          import os
-          from urllib.parse import quote
-          print(quote(os.environ["REF_NAME"], safe=""))
-          PY
-          )"
-          short_sha="${GITHUB_SHA:0:12}"
-          s3_args=(--sse aws:kms)
-          if [[ -n "${SSE_KMS_KEY_ID:-}" ]]; then
-            s3_args+=(--sse-kms-key-id "${SSE_KMS_KEY_ID}")
-          fi
-          for distro in ubuntu22 ubuntu24; do
-            for deb_arch in amd64 arm64; do
-              prefix="core/${branch_key}/${short_sha}/pciehost/${distro}/${deb_arch}"
-              work_dir="_vulcan/pciehost/${distro}/${deb_arch}"
-              python3 pcie_host/scripts/verify_published.py \
-                --bucket "$ARTIFACT_BUCKET" --prefix "$prefix" --distro "$distro" \
-                --arch "$deb_arch" --commit "$GITHUB_SHA" --output "$work_dir"
-              for name in metadata.json metadata-extras.json metadata-pyneatpcie.json; do
-                aws s3 cp "$work_dir/$name" "s3://${ARTIFACT_BUCKET}/${prefix}/${name}" \
-                  --content-type application/json "${s3_args[@]}"
-              done
-              if [[ -n "${CLOUDFRONT_DISTRIBUTION_ID:-}" ]]; then
-                aws cloudfront create-invalidation \
-                  --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths "/${prefix}/*"
-              fi
-            done
-          done
+          python3 -B pcie_host/scripts/publish.py promote
         env:
           ARTIFACT_BUCKET: ${{ needs.resolve-vulcan-config.outputs.artifact_bucket }}
           CLOUDFRONT_DISTRIBUTION_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_cloudfront_distribution_id }}
           REF_NAME: ${{ github.ref_name }}
           SSE_KMS_KEY_ID: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
+          VULCAN_ARTIFACT_BASE_URL: ${{ needs.resolve-vulcan-config.outputs.artifact_base_url }}
 
   plan-devkit-tests:
     name: Plan adaptive Core DevKit fleet

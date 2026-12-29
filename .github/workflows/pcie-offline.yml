@@ -272,8 +272,10 @@ jobs:
           ARTIFACT_BUCKET: ${{ needs.config.outputs.artifact_bucket }}
           KMS_KEY: ${{ needs.config.outputs.artifact_kms_key_id }}
           DISTRIBUTION: ${{ needs.config.outputs.artifact_cloudfront_distribution_id }}
+          BASE_URL: ${{ needs.config.outputs.artifact_base_url }}
         run: |
           python3 -B pcie_host/scripts/offline/ci.py publish \
             --bucket "$ARTIFACT_BUCKET" --kms "$KMS_KEY" \
             --ref "$SOURCE_REF" --sha "$SOURCE_SHA" \
-            --distribution "$DISTRIBUTION" --work "$RUNNER_TEMP/offline-publish"
+            --distribution "$DISTRIBUTION" --base-url "$BASE_URL" \
+            --work "$RUNNER_TEMP/offline-publish"
