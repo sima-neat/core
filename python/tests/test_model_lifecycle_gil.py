@@ -220,6 +220,42 @@ def test_model_stage_graphs_release_gil(call: str) -> None:
   assert _ticks_during(stage)
 
 
+def _yolo() -> pyneat.Model:
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.enable = pyneat.AutoFlag.On
+  options.decode_type = pyneat.BoxDecodeType.YoloV8  # So the route includes the BoxDecode stage.
+  return pyneat.Model(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR"), options)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "Graph.add(model)",
+        "Graph.connect(node, model)",
+        "groups.mla(model)",
+        "PreprocOptions(model)",
+        "nodes.sima_box_decode(model)",
+    ],
+)
+def test_calls_that_take_a_model_release_gil(call: str) -> None:
+  # A fresh model, so the call also builds the execution plan, the slow part.
+  model = _yolo()
+  graph = pyneat.Graph()
+  run = {
+      "Graph.add(model)": lambda: graph.add(model),
+      "Graph.connect(node, model)": lambda: graph.connect(
+          pyneat.nodes.input(model.input_appsrc_options(False)), model
+      ),
+      "groups.mla(model)": lambda: pyneat.groups.mla(model),
+      "PreprocOptions(model)": lambda: pyneat.PreprocOptions(model),
+      "nodes.sima_box_decode(model)": lambda: pyneat.nodes.sima_box_decode(
+          model, decode_type=pyneat.BoxDecodeType.YoloV8
+      ),
+  }[call]
+  assert _ticks_during(run)
+
+
 def test_one_model_builds_from_two_threads() -> None:
   model, frame = _resnet()
 

@@ -46,7 +46,7 @@ sidebar_position: 3
 
 ### Потоки Python {#v070-python-threads}
 
-- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, `ModelRunner.close()`, `Run.stop()` і `Run.close()` тепер звільняють GIL, тому інші потоки Python продовжують працювати під час цих викликів. Код, який покладався на те, що ці виклики блокують інші потоки Python, тепер потребує власного блокування.
+- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, виклики `Graph`, `groups`, `nodes` і параметрів, які приймають `Model`, `ModelRunner.close()`, `Run.stop()` і `Run.close()` тепер звільняють GIL, тому інші потоки Python продовжують працювати під час цих викликів. Код, який покладався на те, що ці виклики блокують інші потоки Python, тепер потребує власного блокування.
 
 ### Застарілі API {#v070-deprecations}
 

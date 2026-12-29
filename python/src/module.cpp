@@ -1964,6 +1964,28 @@ void validate_run_export_options(const RunExportOptions& options) {
   simaai::neat::pipeline_internal::validate_json_indent(options.indent, "RunExportOptions.indent");
 }
 
+// Graph::connect() with a Model builds the model's execution plan, which can take seconds, so the
+// GIL is released for the call, as in Graph.build().
+template <typename From, typename To>
+simaai::neat::Graph& connect_without_gil(simaai::neat::Graph& graph, const From& from,
+                                         const To& to) {
+  {
+    nb::gil_scoped_release release;
+    graph.connect(from, to);
+  }
+  return graph;
+}
+
+// Graph::add(const Model&) without holding the GIL while the model builds its execution plan,
+// which can take seconds. The Graph itself changes with the GIL held.
+simaai::neat::Graph model_fragment_without_gil(const simaai::neat::Model& model) {
+  nb::gil_scoped_release release;
+  simaai::neat::Model::RouteOptions options;
+  options.include_input = false;
+  options.include_output = false;
+  return model.graph(options);
+}
+
 } // namespace
 
 NB_MODULE(_pyneat_core, m) {
@@ -3901,7 +3923,9 @@ NB_MODULE(_pyneat_core, m) {
           "fragment"_a, nb::rv_policy::reference_internal)
       .def(
           "add",
-          [](Graph& self, const simaai::neat::Model& model) -> Graph& { return self.add(model); },
+          [](Graph& self, const simaai::neat::Model& model) -> Graph& {
+            return self.add(model_fragment_without_gil(model));
+          },
           "model"_a, nb::rv_policy::reference_internal)
       .def(
           "add_node",
@@ -3915,7 +3939,9 @@ NB_MODULE(_pyneat_core, m) {
           "fragment"_a, nb::rv_policy::reference_internal)
       .def(
           "add_model",
-          [](Graph& self, const simaai::neat::Model& model) -> Graph& { return self.add(model); },
+          [](Graph& self, const simaai::neat::Model& model) -> Graph& {
+            return self.add(model_fragment_without_gil(model));
+          },
           "model"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
@@ -3953,32 +3979,34 @@ NB_MODULE(_pyneat_core, m) {
           "from_node"_a, "to_graph"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
-          [](Graph& self, const simaai::neat::Model& from,
-             const simaai::neat::Model& to) -> Graph& { return self.connect(from, to); },
+          [](Graph& self, const simaai::neat::Model& from, const simaai::neat::Model& to)
+              -> Graph& { return connect_without_gil(self, from, to); },
           "from_model"_a, "to_model"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
           [](Graph& self, const simaai::neat::Model& from, const Graph& to) -> Graph& {
-            return self.connect(from, to);
+            return connect_without_gil(self, from, to);
           },
           "from_model"_a, "to_graph"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
           [](Graph& self, const Graph& from, const simaai::neat::Model& to) -> Graph& {
-            return self.connect(from, to);
+            return connect_without_gil(self, from, to);
           },
           "from_graph"_a, "to_model"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
           [](Graph& self, const simaai::neat::Model& from,
              const std::shared_ptr<simaai::neat::Node>& to) -> Graph& {
-            return self.connect(from, to);
+            return connect_without_gil(self, from, to);
           },
           "from_model"_a, "to_node"_a, nb::rv_policy::reference_internal)
       .def(
           "connect",
           [](Graph& self, const std::shared_ptr<simaai::neat::Node>& from,
-             const simaai::neat::Model& to) -> Graph& { return self.connect(from, to); },
+             const simaai::neat::Model& to) -> Graph& {
+            return connect_without_gil(self, from, to);
+          },
           "from_node"_a, "to_model"_a, nb::rv_policy::reference_internal)
       .def("custom", static_cast<Graph& (Graph::*)(std::string)>(&Graph::custom), "fragment"_a,
            nb::rv_policy::reference_internal)
@@ -5213,7 +5241,8 @@ NB_MODULE(_pyneat_core, m) {
   groups_mod.def("udp_h264_output_group", &simaai::neat::nodes::groups::UdpH264OutputGroup,
                  "options"_a);
   groups_mod.def("video_sender", &simaai::neat::nodes::groups::VideoSender, "options"_a);
-  groups_mod.def("mla", &simaai::neat::nodes::groups::MLA, "model"_a);
+  groups_mod.def("mla", &simaai::neat::nodes::groups::MLA, "model"_a,
+                 nb::call_guard<nb::gil_scoped_release>());
   groups_mod.def("image_input_output_spec", &simaai::neat::nodes::groups::ImageInputGroupOutputSpec,
                  "options"_a);
   groups_mod.def("video_input_output_spec", &simaai::neat::nodes::groups::VideoInputGroupOutputSpec,
@@ -6184,7 +6213,8 @@ NB_MODULE(_pyneat_core, m) {
                simaai::neat::Model::RouteOptions) const>(&simaai::neat::Model::graph),
            "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("input_specs", &simaai::neat::Model::input_specs)
-      .def("output_specs", &simaai::neat::Model::output_specs)
+      .def("output_specs", &simaai::neat::Model::output_specs,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("metadata", &simaai::neat::Model::metadata)
       .def("compiled_batch_size", &simaai::neat::Model::compiled_batch_size)
       .def("info", &simaai::neat::Model::info)
@@ -6225,7 +6255,8 @@ NB_MODULE(_pyneat_core, m) {
            "plugin_id"_a)
       .def("find_config_path_by_processor", &simaai::neat::Model::find_config_path_by_processor,
            "processor"_a)
-      .def("infer_output_name", &simaai::neat::Model::infer_output_name)
+      .def("infer_output_name", &simaai::neat::Model::infer_output_name,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("build",
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
                &simaai::neat::Model::build),
@@ -6318,10 +6349,14 @@ NB_MODULE(_pyneat_core, m) {
   // from-Model constructors for the CVU-atom options (registered here, after Model — pulls tile
   // geometry / quant params / model-managed buffer counts so the standalone nodes are actually
   // usable, e.g. detess_cast/dequant require model-managed params). Mirrors PreprocOptions(Model).
-  cast_tess_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a);
-  dequant_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a);
-  detess_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a);
-  detess_cast_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a);
+  cast_tess_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a,
+                         nb::call_guard<nb::gil_scoped_release>());
+  dequant_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a,
+                       nb::call_guard<nb::gil_scoped_release>());
+  detess_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a,
+                      nb::call_guard<nb::gil_scoped_release>());
+  detess_cast_opts_cls.def(nb::init<const simaai::neat::Model&>(), "model"_a,
+                           nb::call_guard<nb::gil_scoped_release>());
 
   nb::enum_<simaai::neat::ImageFormat>(m, "ImageFormat")
       .value("RGB", simaai::neat::ImageFormat::RGB)
@@ -6385,7 +6420,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::PreprocOptions>(m, "PreprocOptions")
       .def(nb::init<>())
-      .def(nb::init<const simaai::neat::Model&>(), "model"_a)
+      .def(nb::init<const simaai::neat::Model&>(), "model"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def_rw("input_shape", &simaai::neat::PreprocOptions::input_shape)
       .def_rw("output_shape", &simaai::neat::PreprocOptions::output_shape)
       .def_rw("slice_shape", &simaai::neat::PreprocOptions::slice_shape)
@@ -6461,7 +6497,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::QuantTessOptions>(m, "QuantTessOptions")
       .def(nb::init<>())
-      .def(nb::init<const simaai::neat::Model&>(), "model"_a)
+      .def(nb::init<const simaai::neat::Model&>(), "model"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def_rw("config_path", &simaai::neat::QuantTessOptions::config_path)
       .def_prop_rw(
           "config_json",
@@ -6481,7 +6518,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::DetessDequantOptions>(m, "DetessDequantOptions")
       .def(nb::init<>())
-      .def(nb::init<const simaai::neat::Model&>(), "model"_a)
+      .def(nb::init<const simaai::neat::Model&>(), "model"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def_rw("config_path", &simaai::neat::DetessDequantOptions::config_path)
       .def_prop_rw(
           "config_json",
@@ -6580,10 +6618,11 @@ NB_MODULE(_pyneat_core, m) {
       "resize_mode"_a = std::nullopt);
   nodes_mod.def(
       "sima_box_decode",
-      [](const simaai::neat::Model& model, const simaai::neat::BoxDecodeOptions& options) {
+      // Options are taken by value: nanobind copies them before it releases the GIL.
+      [](const simaai::neat::Model& model, simaai::neat::BoxDecodeOptions options) {
         return simaai::neat::nodes::SimaBoxDecode(model, options);
       },
-      "model"_a, "options"_a);
+      "model"_a, "options"_a, nb::call_guard<nb::gil_scoped_release>());
   nodes_mod.def(
       "sima_box_decode",
       [](const simaai::neat::Model& model, simaai::neat::BoxDecodeType decode_type,
@@ -6594,7 +6633,7 @@ NB_MODULE(_pyneat_core, m) {
             /*element_name=*/"", std::nullopt, std::nullopt, original_width, original_height);
       },
       "model"_a, "decode_type"_a, "original_width"_a, "original_height"_a, "detection_threshold"_a,
-      "nms_iou_threshold"_a, "top_k"_a);
+      "nms_iou_threshold"_a, "top_k"_a, nb::call_guard<nb::gil_scoped_release>());
   nodes_mod.def(
       "sima_box_decode",
       [](const simaai::neat::Model& model, simaai::neat::BoxDecodeType decode_type,
@@ -6626,7 +6665,7 @@ NB_MODULE(_pyneat_core, m) {
       "model"_a, "decode_type"_a = simaai::neat::BoxDecodeType::Unspecified, "original_width"_a = 0,
       "original_height"_a = 0, "model_width"_a = 0, "model_height"_a = 0,
       "detection_threshold"_a = 0.0, "nms_iou_threshold"_a = 0.0, "top_k"_a = 0,
-      "resize_mode"_a = std::nullopt);
+      "resize_mode"_a = std::nullopt, nb::call_guard<nb::gil_scoped_release>());
 
   // Do not bind the low-level graph::Graph / GraphRun substrate into Python.
   // Python applications use pyneat.Graph/pyneat.Run only; C++ runtime/compiler

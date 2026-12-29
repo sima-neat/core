@@ -46,7 +46,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### Python スレッド {#v070-python-threads}
 
-- `Model(...)`、`Model.build()`、`Model.preprocess()`、`Model.inference()`、`Model.postprocess()`、`Model.graph()`、`Model.fragment()`、`ModelRunner.close()`、`Run.stop()`、`Run.close()` は GIL を解放するようになり、呼び出し中も他の Python スレッドが動作し続けます。これらの呼び出しが他の Python スレッドをブロックすることに依存していたコードには、独自のロックが必要です。
+- `Model(...)`、`Model.build()`、`Model.preprocess()`、`Model.inference()`、`Model.postprocess()`、`Model.graph()`、`Model.fragment()`、`Model` を受け取る `Graph`・`groups`・`nodes` およびオプションの呼び出し、`ModelRunner.close()`、`Run.stop()`、`Run.close()` は GIL を解放するようになり、呼び出し中も他の Python スレッドが動作し続けます。これらの呼び出しが他の Python スレッドをブロックすることに依存していたコードには、独自のロックが必要です。
 
 ### 非推奨 {#v070-deprecations}
 

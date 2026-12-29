@@ -46,7 +46,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### Python 스레드 {#v070-python-threads}
 
-- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, `ModelRunner.close()`, `Run.stop()`, `Run.close()`가 이제 GIL을 해제하므로 호출 중에도 다른 Python 스레드가 계속 실행됩니다. 이러한 호출이 다른 Python 스레드를 차단하는 동작에 의존하던 코드에는 이제 자체 잠금이 필요합니다.
+- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, `Model`을 받는 `Graph`·`groups`·`nodes` 및 옵션 호출, `ModelRunner.close()`, `Run.stop()`, `Run.close()`가 이제 GIL을 해제하므로 호출 중에도 다른 Python 스레드가 계속 실행됩니다. 이러한 호출이 다른 Python 스레드를 차단하는 동작에 의존하던 코드에는 이제 자체 잠금이 필요합니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 
