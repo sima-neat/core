@@ -487,6 +487,7 @@ set(UNIT_TESTS
   unit_video_sender_test
   unit_video_sender_adaptive_ingress_test
   unit_video_sender_passthrough_drain_test
+  unit_video_sender_rtp_timestamp_regression_test
   unit_graph_sink_segment_error_test
   unit_env_util_profile_test
   unit_deferred_pool_buffer_releaser_test
@@ -521,6 +522,7 @@ set(UNIT_TESTS
   unit_gst_init_guard_test
   unit_gst_launch_bindings_test
   unit_gst_parse_launch_audit_test
+  unit_gst_stdio_filter_exit_output_regression_test
   unit_gst_stdio_filter_long_line_test
   unit_gst_video_meta_test
   unit_latest_mux_credit_test
@@ -3181,6 +3183,11 @@ install(
 install(
   DIRECTORY "${CMAKE_SOURCE_DIR}/tests/assets/ssd-contract/"
   DESTINATION share/sima-neat/test-assets/tests/assets/ssd-contract
+  COMPONENT extras
+)
+install(
+  FILES "${CMAKE_SOURCE_DIR}/tests/assets/video/h264_bframes_edit_list.mp4"
+  DESTINATION share/sima-neat/test-assets/tests/assets/video
   COMPONENT extras
 )
 
