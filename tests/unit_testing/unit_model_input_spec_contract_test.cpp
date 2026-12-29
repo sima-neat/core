@@ -801,6 +801,34 @@ void check_image_route_input_count() {
                    "one image Sample must pass the count check on a multi-ingress image Model");
   require_neat_error([&] { (void)multi_ingress.build(bundle); }, error_codes::kInputShape,
                      "Model::build: expected exactly 1 ingress sample inputs, got 2", "got 2");
+
+  // The other builds refuse the model earlier and must not name another build() that fails too.
+  const auto require_graph_advice = [](const auto& build, const std::string& where) {
+    std::string message;
+    try {
+      build();
+    } catch (const std::exception& e) {
+      message = e.what();
+    }
+    require(message == where + ": multi-ingress image convenience is unsupported; set "
+                               "preprocess.kind = Tensor and connect each preprocessed input to "
+                               "the Model in an explicit Graph",
+            "multi-ingress image refusal should point to an explicit Graph: " + message);
+  };
+  require_graph_advice([&] { (void)multi_ingress.build(); }, "Model::build()");
+  for (const auto& seed : {TensorList{image}, TensorList{image, image}}) {
+    require_graph_advice([&] { (void)multi_ingress.build(seed); }, "Model::build(TensorList)");
+  }
+#if defined(SIMA_WITH_OPENCV)
+  require_graph_advice([&] { (void)multi_ingress.build(std::vector<cv::Mat>{mat}); },
+                       "Model::build(cv::Mat)");
+#endif
+
+  // The advised route: with tensor input, the Graph fragment has one named input per ingress.
+  options.preprocess.kind = InputKind::Tensor;
+  require(Model(fixture.tar_path, options).graph().inputs() ==
+              std::vector<std::string>({"image_l", "image_uv"}),
+          "a tensor-input Model should expose each ingress as a named Graph input");
 }
 
 } // namespace

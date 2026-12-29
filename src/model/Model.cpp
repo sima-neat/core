@@ -2229,6 +2229,18 @@ void require_exact_ingress_count(
       "Pass exactly the expected number of inputs matching the model's ingress tensors, in order.");
 }
 
+// Model-managed image preprocessing supports one ingress; every image build of a multi-ingress
+// Model fails, so name the route that works.
+void require_single_image_ingress(
+    const std::vector<internal::IngressTensorContract>& ingress_contracts, const char* where) {
+  if (ingress_contracts.size() > 1U) {
+    throw std::runtime_error(
+        std::string(where) +
+        ": multi-ingress image convenience is unsupported; set preprocess.kind = Tensor and "
+        "connect each preprocessed input to the Model in an explicit Graph");
+  }
+}
+
 void require_single_ingress_api(
     const std::vector<internal::IngressTensorContract>& ingress_contracts, const char* where) {
   if (ingress_contracts.size() <= 1U) {
@@ -7696,9 +7708,8 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
-  if (!tensor_mode && ingress_contracts.size() > 1U) {
-    throw std::runtime_error(
-        "Model::build(): multi-ingress image convenience is unsupported; use build(TensorList)");
+  if (!tensor_mode) {
+    require_single_image_ingress(ingress_contracts, "Model::build()");
   }
   const auto graph_options = route_options_from_model_route_options(build_opt, &impl_->options);
   const auto input_allocation =
@@ -7764,10 +7775,8 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
-  if (!tensor_mode && ingress_contracts.size() > 1U) {
-    throw std::runtime_error(
-        "Model::build(TensorList): multi-ingress image convenience is unsupported; use "
-        "Model::build(Sample)");
+  if (!tensor_mode) {
+    require_single_image_ingress(ingress_contracts, "Model::build(TensorList)");
   }
   require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "tensor inputs");
   const bool use_input_route_processor =
@@ -7830,8 +7839,8 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   std::optional<InputInfo> image_input_info;
   if (!tensor_mode) {
-    // Image mode takes exactly one Sample, also on a multi-ingress route (build(TensorList) sends
-    // those callers here), so an empty contract list stands for that single input.
+    // Image mode takes exactly one Sample, also on a multi-ingress route, so an empty contract
+    // list stands for that single input.
     const std::vector<internal::IngressTensorContract> no_contracts;
     require_exact_ingress_count(inputs.size(),
                                 ingress_contracts.size() <= 1U ? ingress_contracts : no_contracts,
@@ -7876,12 +7885,15 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   }
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
+  const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
+  if (!tensor_mode) {
+    require_single_image_ingress(ingress_contracts, "Model::build(cv::Mat)");
+  }
   if (ingress_contracts.size() > 1U) {
     throw std::runtime_error(
         "Model::build(cv::Mat): multi-ingress convenience is unsupported; use build(TensorList)");
   }
   require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "image inputs");
-  const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   if (tensor_mode) {
     internal::ModelPack pack = impl_->pack;
     if (!build_opt.name_suffix.empty()) {
