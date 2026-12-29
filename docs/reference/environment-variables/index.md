@@ -64,7 +64,7 @@ Legacy per-variable debug toggles still work and override profile defaults when 
 - `SIMA_ALLOW_GST_INIT=1` — allow manual `gst_init` if already initialized.
 - `SIMA_GST_SUPPRESS_JSON_WARNINGS=0/1` — silence JSON warnings (default true).
 - `SIMA_GST_SUPPRESS_GOBJECT_ASSERTS=0/1` — silence GLib assert logs (default true).
-- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — silence device logs (default true).
+- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — silence device logs (default true). Output still in the stdio buffer at a normal exit is written unfiltered. If a child process or a duplicated descriptor still holds stdout or stderr open at exit, exit can take up to one second longer and an unterminated last line can be lost.
 
 ## GStreamer timeouts
 
