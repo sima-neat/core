@@ -46,7 +46,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 前處理 {#v070-preproc}
 
-- 中央裁切現在接受 `preprocess.resize.stretch_width` 與 `stretch_height`，可在依 MPK 大小裁切前將影格拉伸至固定大小，如同 torchvision 的 `Resize((height, width))` 後接 `CenterCrop`。影格只取樣一次，不會產生中間影像。`PreprocOptions` 與使用 `ResizeFit::Cover` 的 `ResizeOptions` 也接受相同欄位。請參閱[中央裁切](/reference/nodes/preproc#center-crop)。
+- 中央裁切現在接受 `preprocess.resize.stretch_width` 與 `stretch_height`，可在依 MPK 大小裁切前將影格拉伸至固定大小，如同 torchvision 的 `Resize((height, width), antialias=False)` 後接 `CenterCrop`。影格只取樣一次，不會產生中間影像。`PreprocOptions` 與使用 `ResizeFit::Cover` 的 `ResizeOptions` 也接受相同欄位。請參閱[中央裁切](/reference/nodes/preproc#center-crop)。
 
 ### 棄用項目 {#v070-deprecations}
 

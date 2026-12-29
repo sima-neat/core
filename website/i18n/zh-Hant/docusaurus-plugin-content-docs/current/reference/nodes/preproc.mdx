@@ -136,7 +136,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 明確指定短邊時，縮放後的長邊無條件捨去小數，中央偏移量則使用最接近偶數捨入。若縮放後影像無法容納模型輸入，準備階段會失敗，而不會新增填補。只有 Crop 可使用 `shorter_side`。
 
-若要在裁切前將影格拉伸至固定大小，請改為設定 `resize.stretch_width` 與 `resize.stretch_height`，而非 `shorter_side`。兩個軸會在不保留長寬比的情況下縮放至該大小，再依模型輸入大小進行中央裁切。這相當於 torchvision 的 `Resize((height, width))` 後接 `CenterCrop`。例如，SigLIP 2 會先拉伸至 256×256，再裁切出 224×224：
+若要在裁切前將影格拉伸至固定大小，請改為設定 `resize.stretch_width` 與 `resize.stretch_height`，而非 `shorter_side`。兩個軸會在不保留長寬比的情況下縮放至該大小，再依模型輸入大小進行中央裁切。這相當於 torchvision 的 `Resize((height, width), antialias=False)` 後接 `CenterCrop`。例如，SigLIP 2 會先拉伸至 256×256，再裁切出 224×224：
 
 ```python
 options = pyneat.ModelOptions()

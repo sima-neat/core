@@ -136,7 +136,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 短辺を明示した場合、リサイズ後の長辺は切り捨て、中央オフセットは最近接偶数丸めで決定します。モデル入力を収められない場合は、パディングを追加せず準備時に失敗します。`shorter_side` は Crop でのみ使用できます。
 
-切り出す前にフレームを固定サイズに引き伸ばすには、`shorter_side` の代わりに `resize.stretch_width` と `resize.stretch_height` を設定します。両軸をアスペクト比を維持せずにそのサイズへリサイズし、その後モデル入力のサイズで中央を切り出します。これは torchvision の `Resize((height, width))` に続けて `CenterCrop` を適用する処理です。例えば SigLIP 2 は 256×256 に引き伸ばしてから 224×224 を切り出します。
+切り出す前にフレームを固定サイズに引き伸ばすには、`shorter_side` の代わりに `resize.stretch_width` と `resize.stretch_height` を設定します。両軸をアスペクト比を維持せずにそのサイズへリサイズし、その後モデル入力のサイズで中央を切り出します。これは torchvision の `Resize((height, width), antialias=False)` に続けて `CenterCrop` を適用する処理です。例えば SigLIP 2 は 256×256 に引き伸ばしてから 224×224 を切り出します。
 
 ```python
 options = pyneat.ModelOptions()

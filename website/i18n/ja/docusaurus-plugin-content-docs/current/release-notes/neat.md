@@ -46,7 +46,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 前処理 {#v070-preproc}
 
-- 中央クロップで `preprocess.resize.stretch_width` と `stretch_height` を指定できるようになりました。torchvision の `Resize((height, width))` に続く `CenterCrop` と同様に、MPK サイズのクロップの前にフレームを固定サイズへ引き伸ばします。フレームは中間画像を作らずに 1 回でサンプリングされます。`PreprocOptions` と、`ResizeFit::Cover` を指定した `ResizeOptions` も同じフィールドを受け付けます。[中央クロップ](/reference/nodes/preproc#center-crop)を参照してください。
+- 中央クロップで `preprocess.resize.stretch_width` と `stretch_height` を指定できるようになりました。torchvision の `Resize((height, width), antialias=False)` に続く `CenterCrop` と同様に、MPK サイズのクロップの前にフレームを固定サイズへ引き伸ばします。フレームは中間画像を作らずに 1 回でサンプリングされます。`PreprocOptions` と、`ResizeFit::Cover` を指定した `ResizeOptions` も同じフィールドを受け付けます。[中央クロップ](/reference/nodes/preproc#center-crop)を参照してください。
 
 ### 非推奨 {#v070-deprecations}
 

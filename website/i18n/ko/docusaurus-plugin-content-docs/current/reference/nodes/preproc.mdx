@@ -136,7 +136,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 짧은 변을 명시하면 조정된 긴 변은 내림하고 중앙 오프셋은 가장 가까운 짝수로 반올림합니다. 조정된 이미지가 모델 입력을 포함하지 못하면 패딩을 추가하지 않고 준비 단계에서 실패합니다. `shorter_side`는 Crop에서만 허용됩니다.
 
-자르기 전에 프레임을 고정 크기로 늘이려면 `shorter_side` 대신 `resize.stretch_width`와 `resize.stretch_height`를 설정합니다. 두 축을 종횡비를 유지하지 않고 해당 크기로 조정한 뒤 중앙을 모델 입력 크기로 자릅니다. 이는 torchvision의 `Resize((height, width))` 다음에 `CenterCrop`을 적용하는 처리입니다. 예를 들어 SigLIP 2는 256×256으로 늘인 뒤 224×224를 자릅니다.
+자르기 전에 프레임을 고정 크기로 늘이려면 `shorter_side` 대신 `resize.stretch_width`와 `resize.stretch_height`를 설정합니다. 두 축을 종횡비를 유지하지 않고 해당 크기로 조정한 뒤 중앙을 모델 입력 크기로 자릅니다. 이는 torchvision의 `Resize((height, width), antialias=False)` 다음에 `CenterCrop`을 적용하는 처리입니다. 예를 들어 SigLIP 2는 256×256으로 늘인 뒤 224×224를 자릅니다.
 
 ```python
 options = pyneat.ModelOptions()

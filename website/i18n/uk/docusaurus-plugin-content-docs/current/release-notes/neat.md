@@ -46,7 +46,7 @@ sidebar_position: 3
 
 ### Попередня обробка {#v070-preproc}
 
-- Центральне обрізання приймає `preprocess.resize.stretch_width` і `stretch_height`, щоб розтягнути кадр до фіксованого розміру перед обрізанням до розміру з MPK, як torchvision `Resize((height, width))` з подальшим `CenterCrop`. Кадр семплюється один раз, без проміжного зображення. `PreprocOptions` і `ResizeOptions` з `ResizeFit::Cover` приймають ті самі поля. Див. [Центральне обрізання](/reference/nodes/preproc#center-crop).
+- Центральне обрізання приймає `preprocess.resize.stretch_width` і `stretch_height`, щоб розтягнути кадр до фіксованого розміру перед обрізанням до розміру з MPK, як torchvision `Resize((height, width), antialias=False)` з подальшим `CenterCrop`. Кадр семплюється один раз, без проміжного зображення. `PreprocOptions` і `ResizeOptions` з `ResizeFit::Cover` приймають ті самі поля. Див. [Центральне обрізання](/reference/nodes/preproc#center-crop).
 
 ### Застарілі API {#v070-deprecations}
 

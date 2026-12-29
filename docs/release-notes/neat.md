@@ -46,7 +46,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Preprocessing {#v070-preproc}
 
-- Center crop accepts `preprocess.resize.stretch_width` and `stretch_height` to stretch the frame to a fixed size before the MPK-sized crop, as torchvision `Resize((height, width))` followed by `CenterCrop` does. The frame is sampled once, without an intermediate image. `PreprocOptions` and `ResizeOptions` with `ResizeFit::Cover` take the same fields. See [Center crop](/reference/nodes/preproc#center-crop).
+- Center crop accepts `preprocess.resize.stretch_width` and `stretch_height` to stretch the frame to a fixed size before the MPK-sized crop, as torchvision `Resize((height, width), antialias=False)` followed by `CenterCrop` does. The frame is sampled once, without an intermediate image. `PreprocOptions` and `ResizeOptions` with `ResizeFit::Cover` take the same fields. See [Center crop](/reference/nodes/preproc#center-crop).
 
 ### Deprecations {#v070-deprecations}
 

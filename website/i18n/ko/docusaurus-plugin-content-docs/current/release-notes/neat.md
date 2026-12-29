@@ -46,7 +46,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 전처리 {#v070-preproc}
 
-- 중앙 자르기에서 `preprocess.resize.stretch_width`와 `stretch_height`를 사용할 수 있습니다. torchvision의 `Resize((height, width))` 다음에 `CenterCrop`을 적용하는 것처럼, MPK 크기로 자르기 전에 프레임을 고정 크기로 늘입니다. 프레임은 중간 이미지 없이 한 번만 샘플링됩니다. `PreprocOptions`와 `ResizeFit::Cover`를 사용하는 `ResizeOptions`도 같은 필드를 받습니다. [중앙 자르기](/reference/nodes/preproc#center-crop)를 참조하세요.
+- 중앙 자르기에서 `preprocess.resize.stretch_width`와 `stretch_height`를 사용할 수 있습니다. torchvision의 `Resize((height, width), antialias=False)` 다음에 `CenterCrop`을 적용하는 것처럼, MPK 크기로 자르기 전에 프레임을 고정 크기로 늘입니다. 프레임은 중간 이미지 없이 한 번만 샘플링됩니다. `PreprocOptions`와 `ResizeFit::Cover`를 사용하는 `ResizeOptions`도 같은 필드를 받습니다. [중앙 자르기](/reference/nodes/preproc#center-crop)를 참조하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

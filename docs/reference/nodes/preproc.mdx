@@ -136,7 +136,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 
 The longer resized dimension is rounded down for an explicit shorter side; center offsets use nearest-even rounding. If the resized image cannot contain the model input, preparation fails instead of adding padding. Only Crop accepts `shorter_side`.
 
-To stretch the frame to a fixed size before cropping, set `resize.stretch_width` and `resize.stretch_height` instead of `shorter_side`. Both axes are resized to that size without keeping the aspect ratio, then the center is cropped to the model input. This is torchvision `Resize((height, width))` followed by `CenterCrop`. For example, SigLIP 2 stretches to 256×256 and crops 224×224:
+To stretch the frame to a fixed size before cropping, set `resize.stretch_width` and `resize.stretch_height` instead of `shorter_side`. Both axes are resized to that size without keeping the aspect ratio, then the center is cropped to the model input. This is torchvision `Resize((height, width), antialias=False)` followed by `CenterCrop`. For example, SigLIP 2 stretches to 256×256 and crops 224×224:
 
 ```python
 options = pyneat.ModelOptions()
