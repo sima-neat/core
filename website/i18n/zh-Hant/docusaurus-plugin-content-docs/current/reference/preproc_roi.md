@@ -139,6 +139,8 @@ out = pyneat.stages.preproc(
 
 對於 Python，對於 `cv2.imread` 影像，傳遞 `image_format=pyneat.PixelFormat.BGR`，對於 RGB 陣列，傳遞 `RGB`，對於 HW 灰階陣列，傳遞 `GRAY8`。CHW 張量會被 `pyneat.stages.preproc` 拒絕；在呼叫階段之前，將它們轉換為 HWC 格式。
 
+自 0.7 版起，EV74 韌體會在執行前檢查每個新的 ROI 列表。如果每次呼叫的列表都不同，每次呼叫就會增加一次與韌體的簡短通訊。重複上一次的列表則不會增加。
+
 ## 輸出語義
 
 `stages::Preproc(images, model, rois)` 會傳回：

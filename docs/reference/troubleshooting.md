@@ -102,7 +102,7 @@ The source image is smaller than the model's input resolution, so preprocess wou
 :::
 
 :::tip Fix
-Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or update `neat-ev74-firmware` to a build with the upsample kernel.
+Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or install the complete current Core bundle, whose EV74 firmware can upsample. Do not update the firmware alone.
 *(Message originates in the EV74 preprocess plugin/firmware.)*
 :::
 
@@ -366,6 +366,24 @@ The normalization does not match the model's training. With `preprocess.normaliz
 
 :::tip Fix
 Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
+:::
+
+## Firmware and package versions
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info Cause
+The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error can also appear when the firmware is replaced while the application runs. The `Reason` line gives the detail. With packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`.
+:::
+
+:::tip Fix
+Stop the application. On the DevKit, install the complete Core bundle, which contains matching firmware and packages:
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+Then start the application again. Do not install firmware or runtime packages one by one. For offline installation, see [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
 :::
 
 ## Coming from another stack
