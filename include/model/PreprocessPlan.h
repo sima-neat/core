@@ -11,7 +11,6 @@
  * plus the model's MPK contract.
  *
  * @see Model — the type that produces these
- * @see "Input planner" (§82 of the design deep dive)
  */
 #pragma once
 
@@ -322,7 +321,6 @@ struct PreprocessMetaContract {
  * config, and the negotiated input/MLA contracts.
  *
  * @see PreprocessOptions for the input intent
- * @see "Input planner" (§82 of the design deep dive)
  * @ingroup model
  */
 struct ResolvedPreprocessPlan {

@@ -15,7 +15,7 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 選定的多部分內容標頭將始終與其解碼後的幀關聯，透過預設的 `HttpMjpegDecodedInput` 路徑、佇列/分支以及核心樣本到 GStreamer 的具體邊界。
 
-這是本次發布的全部保證。任何超出此範圍的內容都列在 [不支援的路徑](#unsupported-paths) 下，並且 Neat 會導致圖的建構失敗，而不是靜默地丟棄屬性。
+超出保證範圍的路徑，請參閱[不支援的路徑](#unsupported-paths)。Neat 會讓圖建構失敗，而不是在沒有通知的情況下捨棄屬性。
 
 ## 啟用擷取
 
@@ -109,8 +109,8 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 `Sample` 和來源選項結構新增了附加欄位。使用欄位名稱或聚合初始化來使用這些結構的原始碼仍然可以編譯。
 
 這些公開結構的二進位佈局已變更，因此**已建置的使用元件必須重新建置**。
-目前 Neat ABI/SOVERSION 為 **6**；套件版本為 **%%release.core%%**。
-請安裝相符的標頭、執行階段程式庫與 Python 繫結。
+請安裝相符的標頭、執行階段程式庫與 Python 繫結。套件版本為 **%%release.core%%**。
+各版本的 C++ ABI 請參閱 [Neat Library 版本資訊](/release-notes/neat/)。
 
 ## 稍後新增另一個來源
 

@@ -1020,12 +1020,7 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
                                   sink_backpressure_context);
   }
 
-  const bool trace = graph_message_trace_enabled(runtime_) && edge_index != invalid_edge_index();
-  TraceGraphMessageArgs trace_args;
-  if (trace) {
-    trace_args = make_trace_graph_message_args(runtime_, edge_index, sample);
-    trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-  }
+  const auto trace = trace_graph_message_push(runtime_, edge_index, sample);
 
   bool enqueued = false;
   bool dropped_incoming = false;
@@ -1055,7 +1050,7 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   }
   if (!enqueued) {
     if (trace) {
-      trace_graph_message_event(TraceGraphMessageEventType::Drop, trace_args);
+      trace_graph_message_event(TraceGraphMessageEventType::Drop, *trace);
     }
     pipeline_internal::release_realtime_frame_credits(realtime_credits, "graph-sink-drop");
     if (options.request_stop_on_backpressure && !stop_requested(callbacks)) {
@@ -1071,7 +1066,7 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   if (trace) {
     trace_graph_message_event(dropped_incoming ? TraceGraphMessageEventType::Drop
                                                : TraceGraphMessageEventType::QueueIn,
-                              trace_args);
+                              *trace);
   }
   return true;
 }
@@ -1121,18 +1116,12 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
       request_stop(callbacks, "EdgeRouter: missing stage dispatch callback");
       return false;
     }
-    const bool trace =
-        graph_message_trace_enabled(runtime_) && target.edge_index != invalid_edge_index();
-    TraceGraphMessageArgs trace_args;
-    if (trace) {
-      trace_args = make_trace_graph_message_args(runtime_, target.edge_index, sample);
-      trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-    }
+    const auto trace = trace_graph_message_push(runtime_, target.edge_index, sample);
     const bool ok = callbacks.dispatch_to_stage_group(target.index, target.port, std::move(sample),
                                                       target.edge_index);
     if (trace) {
       trace_graph_message_event(
-          ok ? TraceGraphMessageEventType::QueueIn : TraceGraphMessageEventType::Drop, trace_args);
+          ok ? TraceGraphMessageEventType::QueueIn : TraceGraphMessageEventType::Drop, *trace);
     }
     if (!ok) {
       pipeline_internal::release_realtime_frame_credits(realtime_credits, "stage-dispatch-drop");
@@ -1207,13 +1196,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
 
     const auto push_start = std::chrono::steady_clock::now();
     telemetry.router_input_push_calls.fetch_add(1, std::memory_order_relaxed);
-    const bool trace =
-        graph_message_trace_enabled(runtime_) && target.edge_index != invalid_edge_index();
-    TraceGraphMessageArgs trace_args;
-    if (trace) {
-      trace_args = make_trace_graph_message_args(runtime_, target.edge_index, sample);
-      trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, trace_args);
-    }
+    const auto trace = trace_graph_message_push(runtime_, target.edge_index, sample);
     RuntimePipelineQueueMsg queued{std::move(sample), target.edge_index, sanitized_before_enqueue};
     const bool pushed =
         dispatch_options.drop_pipeline_input_when_full
@@ -1222,7 +1205,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
                                               [&] { return stop_requested(callbacks); });
     if (!pushed) {
       if (trace) {
-        trace_graph_message_event(TraceGraphMessageEventType::Drop, trace_args);
+        trace_graph_message_event(TraceGraphMessageEventType::Drop, *trace);
       }
       pipeline_internal::release_realtime_frame_credits(realtime_credits, "pipeline-input-drop");
       atomic_add_max(telemetry.router_input_push_ns, telemetry.router_input_push_max_ns,
@@ -1244,7 +1227,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     atomic_add_max(telemetry.router_input_push_ns, telemetry.router_input_push_max_ns,
                    elapsed_ns_since(push_start));
     if (trace) {
-      trace_graph_message_event(TraceGraphMessageEventType::QueueIn, trace_args);
+      trace_graph_message_event(TraceGraphMessageEventType::QueueIn, *trace);
     }
     return true;
   }

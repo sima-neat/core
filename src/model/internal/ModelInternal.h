@@ -169,13 +169,13 @@ std::optional<ClassMapWindow>
 semantic_segmentation_window(const Model::SemanticSegmentationOptions& seg,
                              const PreprocessPlannerResult& plan);
 
-/// Project the latency window (`latency_samples` inputs), the throughput window
-/// (`throughput_samples` inputs), and Sentinel telemetry into the public benchmark report.
-/// `num_samples` is the requested count that `energy_joules` is normalized to.
+/// Project the latency window (`latency_batches` pulled outputs), the throughput window
+/// (`throughput_batches` pulled outputs), and Sentinel telemetry into the public benchmark report.
+/// `num_samples` is the requested inference count that `energy_joules` is normalized to.
 BenchmarkReport build_benchmark_report_from_measurements(const MeasureReport& latency_report,
                                                          const MeasureReport& throughput_report,
-                                                         int num_samples, int latency_samples,
-                                                         int throughput_samples,
+                                                         int num_samples, int latency_batches,
+                                                         int throughput_batches,
                                                          Telemetry telemetry);
 
 TensorSpec resolve_benchmark_input_spec(TensorSpec spec, const ResolvedPreprocessPlan& plan,
@@ -198,6 +198,7 @@ PreprocessRuntimeMeta sam_benchmark_preprocess_meta(BoxDecodeType decode_type, i
 // Internal serializer shared with cache-compatibility regression tests. Advanced execution
 // overlays are resolved before serialization; diagnostic verbosity is intentionally excluded.
 std::string model_stage_options_cache_identity(const Model::Options& options);
+std::string model_options_json_for_graph_io(const Model::Options& options);
 
 Model::Options benchmark_build_model_options(const Model::Options& model_options);
 

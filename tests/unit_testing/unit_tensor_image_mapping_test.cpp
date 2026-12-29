@@ -411,6 +411,8 @@ void test_dmabuf_mapping_lifetime(bool projected, bool logical_read) {
   Sample sample = sample_from_tensors(TensorList{tensor});
   internal::mark_sample_producer_stream_lifetime(sample, producer);
   require(internal::attach_zero_copy_loan_to_sample(sample, gate), "DMA loan attachment failed");
+  // The application only ever holds tensors of the exported (pulled) Sample.
+  tensor = sample.tensors.front();
   producer.reset();
   require(gate->inflight() == 1, "DMA map fixture did not acquire one output loan");
   Mapping mapping = logical_read ? internal::map_dense_tensor_read(tensor) : tensor.map_read();
@@ -464,6 +466,9 @@ void test_shared_dmabuf_read_views(bool release_first_view_first) {
   Sample sample = sample_from_tensors(TensorList{first, second});
   internal::mark_sample_producer_stream_lifetime(sample, producer);
   require(internal::attach_zero_copy_loan_to_sample(sample, gate), "shared DMA loan failed");
+  // The application only ever holds tensors of the exported (pulled) Sample.
+  first = sample.tensors[0];
+  second = sample.tensors[1];
   producer.reset();
   require(gate->inflight() == 1, "shared output storage must acquire only one producer loan");
 

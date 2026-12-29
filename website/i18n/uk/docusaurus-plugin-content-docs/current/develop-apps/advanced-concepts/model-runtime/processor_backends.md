@@ -63,7 +63,6 @@ MLA платформи Modalix. Тут розміщуються скомпіль
 
 ## Додаткові матеріали
 
-- «Процесорні бекенди» — §21 і §22 поглибленого огляду проєктування.
 - «Каталог ядер і графів CVU» — див. [Каталог ядер і графів CVU](/develop-apps/advanced-concepts/cvu_kernels).
 - «Модель пам’яті» — див. [Модель пам’яті](/develop-apps/advanced-concepts/memory_model).
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — вивести план маршруту.
