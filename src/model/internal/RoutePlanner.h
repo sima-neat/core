@@ -345,6 +345,9 @@ struct RouteMaterializationPlan {
 
 using SessionRoutePlan = RouteMaterializationPlan;
 
+// True when these options ask for image work (resize, color, normalize...), which routes the
+// model input through Preproc.
+bool preprocess_requests_image_route(const PreprocessOptions& options);
 ModelSemantics build_model_semantics(const ModelPack& pack);
 RouteMaterializationPlan build_route_plan(const Model::Options& options,
                                           const ModelSemantics& semantics,

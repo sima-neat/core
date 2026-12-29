@@ -129,6 +129,7 @@
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
 NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ScaleByOutput);
 NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
+NB_MAKE_OPAQUE(simaai::neat::Model::Options::PreprocessByInput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -5604,9 +5605,14 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_height", &simaai::neat::Model::SemanticSegmentationOptions::output_height)
       .def_rw("align_corners", &simaai::neat::Model::SemanticSegmentationOptions::align_corners);
 
+  nb::bind_map<simaai::neat::Model::Options::PreprocessByInput, nb::rv_policy::reference_internal>(
+      m, "_PreprocessByInput");
   nb::class_<simaai::neat::Model::Options>(m, "ModelOptions")
       .def(nb::init<>())
       .def_rw("preprocess", &simaai::neat::Model::Options::preprocess)
+      .def_rw("preprocess_by_input", &simaai::neat::Model::Options::preprocess_by_input,
+              "Image preprocessing for individual inputs of a multi-input model, keyed by "
+              "input name. Listed inputs take an image; the others take a tensor.")
       .def_rw("decode_type", &simaai::neat::Model::Options::decode_type)
       .def_rw("decode_type_option", &simaai::neat::Model::Options::decode_type_option)
       .def_rw("score_threshold", &simaai::neat::Model::Options::score_threshold)

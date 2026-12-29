@@ -1043,21 +1043,6 @@ const Tensor& resolve_preproc_selected_tensor(const Sample& sample, const Prepro
                            info.primary_output_name + "'");
 }
 
-Tensor own_preproc_output(const Tensor& tensor) {
-  // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
-  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0}, nullptr);
-  auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
-  std::string error;
-  if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
-    throw std::runtime_error("Preproc: " + error);
-  }
-  if (owned.semantic.preprocess &&
-      !write_simaai_preprocess_meta(buffer, *owned.semantic.preprocess)) {
-    throw std::runtime_error("Preproc: failed to publish preprocess metadata");
-  }
-  return owned;
-}
-
 TensorDims mla_output_dims_from_shape(const std::vector<int64_t>& shape) {
   TensorDims dims;
   if (shape.size() >= 3U) {
@@ -2376,6 +2361,24 @@ TensorList split_preproc_roi_output_impl(const simaai::neat::Tensor& batched,
 } // namespace
 
 namespace internal {
+
+Tensor own_preproc_output(const Tensor& tensor, std::size_t storage_bytes) {
+  // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
+  const std::vector<Segment> segments{{"tensor", storage_bytes}};
+  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0},
+                                                     storage_bytes ? &segments : nullptr);
+  auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
+  std::string error;
+  if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
+    throw std::runtime_error("Preproc: " + error);
+  }
+  if (owned.semantic.preprocess &&
+      !write_simaai_preprocess_meta(buffer, *owned.semantic.preprocess)) {
+    throw std::runtime_error("Preproc: failed to publish preprocess metadata");
+  }
+  return owned;
+}
+
 Tensor select_preproc_output_for_stage(const Sample& sample, const PreprocOutputInfo& info) {
   return resolve_preproc_selected_tensor(sample, info);
 }
@@ -2475,7 +2478,8 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
   }
   tensor = require_supported_tessellated_dtype(std::move(tensor), "Preproc");
 
-  return output == PreprocOutput::Retained ? own_preproc_output(tensor) : std::move(tensor);
+  return output == PreprocOutput::Retained ? internal::own_preproc_output(tensor)
+                                           : std::move(tensor);
 }
 
 TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat::Model& model,
@@ -2588,7 +2592,7 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   TensorList split =
       split_preproc_roi_output_impl(batched, *output_meta, roi_capacity, preproc_info);
   for (auto& tensor : split) {
-    tensor = own_preproc_output(tensor);
+    tensor = internal::own_preproc_output(tensor);
   }
   if (stage_debug_enabled()) {
     std::fprintf(stderr, "[stage][preproc-roi] split valid=%zu capacity=%d output=%s\n",

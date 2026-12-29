@@ -577,6 +577,8 @@ set(UNIT_TESTS
   unit_model_semantic_segmentation_test
   unit_model_metadata_test
   unit_model_route_planner_test
+  unit_model_per_input_preprocess_test
+  unit_model_per_input_push_test
   unit_model_preproc_normalize_off_quantize_regression_test
   unit_resnet50_mla_handoff_segment_test
   unit_cast_fanout_contract_test
@@ -834,7 +836,7 @@ if (TARGET unit_fused_realtime_fast_path_options_test)
   target_link_libraries(unit_fused_realtime_fast_path_options_test PRIVATE SimaScheduler::ClientTestSupport)
 endif()
 
-foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test)
+foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test unit_model_per_input_push_test)
   target_link_libraries(${canonical_test} PRIVATE
     SimaScheduler::frontend  SimaScheduler::ClientTestSupport)
 endforeach()
@@ -1045,6 +1047,8 @@ set(E2E_TESTS
   open_input_caps_error_regression_test
   output_appsink_policy_test
   gst_data_adapter_runtime_regression_test
+  model_per_input_inference_e2e_test
+  model_per_input_preprocess_e2e_test
   preproc_standalone_test
   graph_naming_pipeline_integration_test
   graph_rtsp_lifecycle_regression_test
@@ -3033,6 +3037,8 @@ endfunction()
 foreach(test
     ev74_four_process_rpmsg_concurrency_test
     hybrid_graph_stage_model_test
+    model_per_input_preprocess_e2e_test
+    model_per_input_inference_e2e_test
     preproc_standalone_test
     preproc_build_input_repro_test
     resnet18_async_consumer_visibility_test

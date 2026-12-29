@@ -44,6 +44,7 @@ struct ModelManagedRouteFlags;
 namespace simaai::neat::internal {
 
 class ModelPack;
+struct PreprocessPlannerResult;
 
 struct PreprocessContractFlags {
   bool quant_needed = false;
@@ -72,6 +73,18 @@ enum class StageNodeKind {
 
 struct ModelAccess {
   static const std::optional<ClassMapWindow>& class_map_window(const Model& model);
+  // The image plan of an input that Model::Options::preprocess_by_input lists; nullptr when
+  // that input takes a tensor.
+  static const PreprocessPlannerResult* image_ingress_plan(const Model& model,
+                                                           std::size_t ingress_index);
+  // The Preproc of that listed input.
+  static const PreprocOptions& image_ingress_preproc(const Model& model, std::size_t ingress_index);
+  // The input index when preprocess_by_input lists exactly one input of a multi-input model.
+  static std::optional<std::size_t> only_image_ingress(const Model& model);
+  // The preprocessing of the frame that outputs refer to: that one input's, or the model's.
+  static ResolvedPreprocessPlan frame_preprocess_plan(const Model& model);
+  // True when preprocess_by_input lists at least one input of a multi-input model.
+  static bool has_image_ingress(const Model& model);
   // Exercise the same synthetic input construction used by seedless builds.
   static Tensor make_dummy_input(const InputOptions& options,
                                  const IngressTensorContract* contract = nullptr);
@@ -123,8 +136,9 @@ struct ModelAccess {
   static std::vector<std::shared_ptr<Node>> build_public_preprocess_nodes(const Model& model);
   static std::vector<std::shared_ptr<Node>> build_public_inference_nodes(const Model& model);
   static std::vector<std::shared_ptr<Node>> build_public_postprocess_nodes(const Model& model);
-  static std::vector<std::shared_ptr<Node>> build_public_route_nodes(const Model& model,
-                                                                     Model::RouteOptions opt);
+  static std::vector<std::shared_ptr<Node>>
+  build_public_route_nodes(const Model& model, Model::RouteOptions opt,
+                           bool externalize_preprocess = false);
   static std::vector<std::shared_ptr<Node>> build_public_stage_fragment_nodes(const Model& model,
                                                                               Model::Stage stage);
   static simaai::neat::Graph build_stage_graph_fragment(const Model& model, Model::Stage stage);
@@ -180,6 +194,10 @@ BenchmarkReport build_benchmark_report_from_measurements(const MeasureReport& la
 
 TensorSpec resolve_benchmark_input_spec(TensorSpec spec, const ResolvedPreprocessPlan& plan,
                                         const BenchmarkOptions& options);
+
+// input_specs() with every image size filled in, one per synthetic benchmark input.
+std::vector<TensorSpec> synthetic_benchmark_input_specs(const Model& model,
+                                                        const BenchmarkOptions& options);
 
 // A provided source image supplies its own geometry; reject an original size that disagrees.
 void require_provided_source_geometry(const Tensor& tensor, const ResolvedPreprocessPlan& plan,

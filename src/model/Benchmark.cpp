@@ -1,4 +1,5 @@
 #include "model/Model.h"
+#include "model/internal/InputPlanner.h"
 #include "model/internal/MlaLayerStats.h"
 #include "model/internal/MlaStageStats.h"
 #include "model/internal/ModelPack.h"
@@ -312,9 +313,13 @@ resolve_benchmark_preprocess_meta_impl(const Tensor& tensor, const ResolvedPrepr
   return *meta;
 }
 
-void attach_benchmark_preprocess_meta_for_boxdecode(const Model& model,
-                                                    const ResolvedPreprocessPlan& plan,
-                                                    TensorList& inputs,
+// The preprocessing of one model input: an input that preprocess_by_input lists has its own plan.
+ResolvedPreprocessPlan benchmark_input_plan(const Model& model, std::size_t input_index) {
+  const auto* image = internal::ModelAccess::image_ingress_plan(model, input_index);
+  return image ? image->resolved_plan : model.resolved_preprocess_plan();
+}
+
+void attach_benchmark_preprocess_meta_for_boxdecode(const Model& model, TensorList& inputs,
                                                     const BenchmarkOptions& options) {
   if (internal::ModelAccess::resolved_post_kind(model) != internal::PostRouteStageKind::BoxDecode)
     return;
@@ -340,8 +345,15 @@ void attach_benchmark_preprocess_meta_for_boxdecode(const Model& model,
     }
   }
 
-  const internal::PreprocessContractFlags flags =
-      internal::ModelAccess::preprocess_contract_flags(model);
+  const auto image_input = internal::ModelAccess::only_image_ingress(model);
+  const auto* image =
+      image_input ? internal::ModelAccess::image_ingress_plan(model, *image_input) : nullptr;
+  const ResolvedPreprocessPlan plan = internal::ModelAccess::frame_preprocess_plan(model);
+  internal::PreprocessContractFlags flags = internal::ModelAccess::preprocess_contract_flags(model);
+  if (image) {
+    const auto& context = image->session_route_plan.preproc_context;
+    flags = {context.pre_quant_needed, context.pre_tess_needed};
+  }
   BenchmarkOptions geometry_options = options;
   if (!geometry_options.resize_mode.has_value()) {
     const bool resize_runs = plan.enabled && plan.effective.resize.enable != AutoFlag::Off;
@@ -356,25 +368,21 @@ void attach_benchmark_preprocess_meta_for_boxdecode(const Model& model,
           pipeline_internal::sima::default_boxdecode_resize_mode(contract.payload.decode_type);
     }
   }
-  for (Tensor& tensor : inputs) {
-    tensor.semantic.preprocess =
-        internal::resolve_benchmark_preprocess_meta(tensor, plan, flags, geometry_options);
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    if (image_input && i != *image_input)
+      continue;
+    inputs[i].semantic.preprocess =
+        internal::resolve_benchmark_preprocess_meta(inputs[i], plan, flags, geometry_options);
   }
 }
 
 TensorList make_synthetic_benchmark_inputs(const Model& model, const BenchmarkOptions& options) {
-  const std::vector<TensorSpec> specs = model.input_specs();
-  if (specs.empty()) {
-    throw std::runtime_error("Model::benchmark: input_specs() returned no inputs");
-  }
+  const std::vector<TensorSpec> specs = internal::synthetic_benchmark_input_specs(model, options);
   TensorList inputs;
   inputs.reserve(specs.size());
-  const ResolvedPreprocessPlan plan = model.resolved_preprocess_plan();
-  for (std::size_t i = 0; i < specs.size(); ++i) {
-    inputs.push_back(make_synthetic_benchmark_tensor(
-        internal::resolve_benchmark_input_spec(specs[i], plan, options), i));
-  }
-  attach_benchmark_preprocess_meta_for_boxdecode(model, plan, inputs, options);
+  for (std::size_t i = 0; i < specs.size(); ++i)
+    inputs.push_back(make_synthetic_benchmark_tensor(specs[i], i));
+  attach_benchmark_preprocess_meta_for_boxdecode(model, inputs, options);
   return inputs;
 }
 
@@ -382,14 +390,14 @@ TensorList make_synthetic_benchmark_inputs(const Model& model, const BenchmarkOp
 // measurement excludes a per-sample host import.
 TensorList prepare_provided_benchmark_inputs(const Model& model, const BenchmarkOptions& options) {
   internal::ModelAccess::check_inputs(model, options.inputs, "Model::benchmark");
-  const ResolvedPreprocessPlan plan = model.resolved_preprocess_plan();
   TensorList inputs;
   inputs.reserve(options.inputs.size());
   for (const Tensor& tensor : options.inputs) {
-    internal::require_provided_source_geometry(tensor, plan, options);
+    internal::require_provided_source_geometry(tensor, benchmark_input_plan(model, inputs.size()),
+                                               options);
     inputs.push_back(tensor.dsp());
   }
-  attach_benchmark_preprocess_meta_for_boxdecode(model, plan, inputs, options);
+  attach_benchmark_preprocess_meta_for_boxdecode(model, inputs, options);
   return inputs;
 }
 
@@ -454,6 +462,17 @@ TensorSpec resolve_benchmark_input_spec(TensorSpec spec, const ResolvedPreproces
   spec.shape[0] = source.height;
   spec.shape[1] = source.width;
   return spec;
+}
+
+std::vector<TensorSpec> synthetic_benchmark_input_specs(const Model& model,
+                                                        const BenchmarkOptions& options) {
+  std::vector<TensorSpec> specs = model.input_specs();
+  if (specs.empty())
+    throw std::runtime_error("Model::benchmark: input_specs() returned no inputs");
+  for (std::size_t i = 0; i < specs.size(); ++i)
+    specs[i] =
+        resolve_benchmark_input_spec(std::move(specs[i]), benchmark_input_plan(model, i), options);
+  return specs;
 }
 
 PreprocessRuntimeMeta resolve_benchmark_preprocess_meta(const Tensor& tensor,

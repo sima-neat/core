@@ -238,6 +238,14 @@ def test_clip_fixture_prepares_both_encoders_and_the_token_table(monkeypatch):
     }
 
 
+def test_per_input_inference_test_gets_the_edgetam_memory_encoder(monkeypatch):
+    monkeypatch.setattr(partitioner, 'prepare_fixture',
+                        lambda model_id, variant, output, components=(): [f'/fixtures/{c}' for c in components])
+    env = {}
+    partitioner.prepare_selected_fixtures(['model_per_input_inference_e2e_test'], env, '/tmp')
+    assert env['SIMA_EDGETAM_MEMORY_ENCODER_TAR'] == '/fixtures/memory_encoder'
+
+
 def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(partitioner, 'prepare_fixture',

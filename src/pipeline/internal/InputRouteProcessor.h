@@ -29,6 +29,9 @@ struct InputRouteProcessor {
   }
   virtual Sample process_tensors(const TensorList& inputs, const char* where) const = 0;
   virtual Sample process_samples(const Sample& inputs, const char* where) const = 0;
+
+  // Releases the Runs that prepare inputs; the next input starts them again.
+  virtual void close() const {}
 };
 
 using InputRouteProcessorPtr = std::shared_ptr<const InputRouteProcessor>;

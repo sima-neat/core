@@ -3422,6 +3422,25 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   }
   (void)view.groups;
   validate_unique_source_buffer_names(view.vertices, view.edges);
+  for (const auto& fragment : view.fragments) {
+    if (!fragment.boundary_hints || !fragment.boundary_hints->image_ingress)
+      continue;
+    if (!view.linear)
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape,
+          "compile_public_graph: a Model with preprocess_by_input cannot be part of a Graph with "
+          "branches or several inputs or outputs.",
+          {}, "Build the Model on its own and push its outputs to the other Graph.");
+    for (const auto& edge : view.edges) {
+      if (edge.to >= fragment.graph_start && edge.to < fragment.graph_end &&
+          (edge.from < fragment.graph_start || edge.from >= fragment.graph_end))
+        pipeline_internal::error_util::throw_session_error(
+            error_codes::kPipelineShape,
+            "compile_public_graph: a Model with preprocess_by_input takes its inputs from "
+            "Run::push; another node cannot feed them.",
+            {}, "Push each input to the Run built from this Model.");
+    }
+  }
 
   ExecutionGraphPlan empty_plan;
   empty_plan.linear_compat = true;

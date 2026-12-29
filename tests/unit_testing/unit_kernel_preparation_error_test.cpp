@@ -17,6 +17,7 @@
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/contract/KernelPreparationError.h"
 #include "support/bevfusion_kernel_reference.h"
+#include "support/mixed_input_model_fixture.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -304,9 +305,22 @@ void model_builds() {
   require_kept_cause(nodes, context, "Segment Anything");
 }
 
+// preprocess_by_input makes one Preproc per listed input.
+void per_input_model_builds() {
+  const auto fixture = sima_test::detector_with_tensor_input("kernel_preparation_error_per_input");
+  Model::Options options;
+  options.preprocess_by_input["images"].resize.enable = AutoFlag::On;
+  refusal = kFirmware;
+  const auto text = neat_error([&] { Model(fixture.tar_path, options); },
+                               error_codes::kKernelUnsupported, "per-input Model firmware");
+  refusal.reset();
+  require_contains(text, "install the complete Core bundle", "per-input Model");
+}
+
 } // namespace
 
 RUN_TEST("unit_kernel_preparation_error_test", ([] {
            graph_builds();
            model_builds();
+           per_input_model_builds();
          }));

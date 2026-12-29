@@ -430,6 +430,8 @@ void runtime::RunCore::close() {
     }
   }
   st->pipeline.stream.close();
+  if (st->pipeline.input_route_processor)
+    st->pipeline.input_route_processor->close();
   st->stream_close_state.store(runtime::InputStreamCloseState::Closed, std::memory_order_release);
   if (stop_trace_enabled()) {
     std::fprintf(stderr, "[STOP] Run::close end\n");

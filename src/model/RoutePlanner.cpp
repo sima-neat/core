@@ -3400,6 +3400,10 @@ std::string generic_terminal_pre_stage_name(const RouteCapability& capability) {
 
 } // namespace
 
+bool preprocess_requests_image_route(const PreprocessOptions& options) {
+  return generic_preproc_requested(options);
+}
+
 ModelSemantics build_model_semantics(const ModelPack& pack) {
   ModelSemantics out;
   (void)parse_model_semantics_from_pack(pack, &out);

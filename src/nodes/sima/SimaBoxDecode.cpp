@@ -939,7 +939,7 @@ SimaBoxDecode::SimaBoxDecode(const simaai::neat::Model& model, BoxDecodeType dec
       simaai::neat::internal::RequestedPostRouteKind::BoxDecode, "SimaBoxDecode");
   opt->requested_post_route = simaai::neat::internal::RequestedPostRouteKind::BoxDecode;
   opt->element_name = element_name;
-  const auto resolved = model.resolved_preprocess_plan();
+  const auto resolved = simaai::neat::internal::ModelAccess::frame_preprocess_plan(model);
   // SAM types derive their canvas from the published preprocess facts, not the MLA input.
   if (!pipeline_internal::sima::box_decode_type_is_sam(compiled_contract.payload.decode_type)) {
     opt->native_model_width = resolved.mla_contract.width;
