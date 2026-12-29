@@ -86,6 +86,16 @@ int main() {
 
     std::vector<std::shared_ptr<simaai::neat::Node>> run_ok{other, sink};
     ctx.mode = ValidationContext::Mode::Run;
+    std::vector<std::shared_ptr<simaai::neat::Node>> no_sink{other, other};
+    rep = reg.validate(no_sink, ctx);
+    require(rep.issues().size() == 1 && rep.issues()[0].code == "SINK_NOT_LAST" &&
+                rep.issues()[0].node_index == 1,
+            "Run mode should report SINK_NOT_LAST at the last node");
+    std::vector<std::shared_ptr<simaai::neat::Node>> two_sinks{sink, sink};
+    rep = reg.validate(two_sinks, ctx);
+    require(rep.issues().size() == 1 && rep.issues()[0].code == "MULTIPLE_SINKS" &&
+                rep.issues()[0].node_index == 0,
+            "Run mode should report MULTIPLE_SINKS at the earlier sink");
     rep = reg.validate(run_ok, ctx);
     require(!rep.has_errors(), "Run mode should accept sink last");
 
