@@ -8,6 +8,7 @@
 #include "test_utils.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <unordered_map>
 
 namespace {
@@ -73,6 +74,29 @@ sima_test::ModelArchiveFixture make_metadata_fixture(const std::string& tag, boo
   }
 
   return sima_test::make_strict_model_archive_fixture(tag, files, true);
+}
+
+enum class LookupBy { Plugin, Processor };
+
+struct ConfigLookup {
+  LookupBy by;
+  std::string word;
+  std::string file; // expected file name in etc/, empty when nothing may be returned
+};
+
+void require_config_lookups(const simaai::neat::Model& model, const std::string& pack,
+                            const std::vector<ConfigLookup>& lookups) {
+  std::string wrong;
+  for (const auto& lookup : lookups) {
+    const bool by_plugin = lookup.by == LookupBy::Plugin;
+    const std::string path = by_plugin ? model.find_config_path_by_plugin(lookup.word)
+                                       : model.find_config_path_by_processor(lookup.word);
+    const std::string file = std::filesystem::path(path).filename().string();
+    if (file != lookup.file)
+      wrong += std::string("\n  ") + (by_plugin ? "plugin '" : "processor '") + lookup.word +
+               "': expected '" + lookup.file + "', got '" + file + "'";
+  }
+  require(wrong.empty(), pack + " config lookups are wrong:" + wrong);
 }
 
 } // namespace
@@ -227,5 +251,128 @@ RUN_TEST(
           caught_as_runtime = true;
         }
         require(caught_as_runtime, "Model NeatError must remain catchable as std::runtime_error");
+      }
+
+      {
+        // Stages whose config file is not named after them, next to listing entries that must be
+        // skipped: malformed records, and configPath values that name no per-stage config.
+        const std::string mpk_name =
+            std::filesystem::path(sima_test::strict_contract_json_entry_from_modelzoo().first)
+                .filename()
+                .string();
+        const auto stage = [](const char* name, const nlohmann::json& plugin_id, const char* kernel,
+                              const char* processor, const std::string& config) {
+          return nlohmann::json{{"name", name},
+                                {"pluginId", plugin_id},
+                                {"kernel", kernel},
+                                {"processor", processor},
+                                {"configPath", config}};
+        };
+        const nlohmann::json sequence = {
+            "not a stage",
+            stage("bad_0", 7, "quanttess", "CVU", "0_missing.json"),
+            stage("quanttess_0", "processcvu", "quanttess", "CVU", "0_quanttess.json"),
+            stage("mla_0", "processmla", "mla", "MLA", "0_process_mla.json"),
+            stage("detessdequant_0", "processcvu", "detessdequant", "CVU", "0_postproc.json"),
+            stage("tessellate_0", "simaaitessellate", "tessellate", "APU", "0_tessellate.json"),
+            stage("manifest_0", "manifeststage", "manifestkernel", "X1", mpk_name),
+            stage("meta_0", "metastage", "metakernel", "X2", "metadata.json"),
+            stage("yaml_0", "yamlstage", "yamlkernel", "X3", "labels.yaml"),
+            stage("path_0", "pathstage", "pathkernel", "X4", "../etc/0_postproc.json"),
+            stage("ev_0", "evstage", "evkernel", "EV74", "0_dsp_post.json"),
+            stage("long_0", "longstage", "longkernel", "X5", std::string(300, 'a') + ".json"),
+            stage("long_1", "longstage", "longkernel", "X5", "0_long_ok.json"),
+            stage("nul_0", "nulstage", "nulkernel", "X6",
+                  std::string("0_postproc.json\0.json", 21)),
+            stage("nul_1", "nulstage", "nulkernel", "X6", "0_nul_ok.json"),
+        };
+        const nlohmann::json pipeline = {{"sequence", sequence}};
+        const nlohmann::json listing = {{"pipelines", nlohmann::json::array({pipeline})}};
+        const auto fixture = sima_test::make_strict_model_archive_fixture(
+            "model_config_lookup_listed", {{"etc/pipeline_sequence.json", listing.dump()},
+                                           {"etc/metadata.json", "{}"},
+                                           {"etc/labels.yaml", "labels: []\n"},
+                                           {"etc/0_quanttess.json", "{}"},
+                                           {"etc/0_process_mla.json", "{}"},
+                                           {"etc/0_postproc.json", "{}"},
+                                           {"etc/0_dsp_post.json", R"({"outputs": [1, 2, 3]})"},
+                                           {"etc/0_long_ok.json", "{}"},
+                                           {"etc/0_nul_ok.json", "{}"},
+                                           {"etc/0_boxdecoder.json", "{}"},
+                                           {"etc/0_detessellate.json", "{}"}});
+        const Model model(fixture.tar_path);
+        require_config_lookups(
+            model, "listed pack",
+            {
+                {LookupBy::Plugin, "detessdequant", "0_postproc.json"},
+                {LookupBy::Plugin, "detessdequant_0", "0_postproc.json"},
+                {LookupBy::Plugin, "processmla", "0_process_mla.json"},
+                {LookupBy::Plugin, "ProcessMLA", "0_process_mla.json"},
+                {LookupBy::Plugin, "processcvu", "0_quanttess.json"},
+                {LookupBy::Plugin, "quanttess", "0_quanttess.json"},
+                {LookupBy::Processor, "CVU", "0_quanttess.json"},
+                {LookupBy::Processor, "cvu", "0_quanttess.json"},
+                {LookupBy::Processor, "MLA", "0_process_mla.json"},
+                {LookupBy::Processor, "EV74", "0_dsp_post.json"},
+                // Listed, but the config file is missing: never another stage's file.
+                {LookupBy::Plugin, "tessellate", ""},
+                {LookupBy::Processor, "APU", ""},
+                // Listed, but configPath names no per-stage config in etc/.
+                {LookupBy::Plugin, "manifeststage", ""},
+                {LookupBy::Plugin, "metastage", ""},
+                {LookupBy::Plugin, "yamlstage", ""},
+                {LookupBy::Plugin, "pathstage", ""},
+                // Not stage configs, whatever their file name matches.
+                {LookupBy::Plugin, "mpk", ""},
+                {LookupBy::Plugin, "pipeline_sequence", ""},
+                {LookupBy::Plugin, "metadata", ""},
+                // An unusable first match does not hide a later usable one.
+                {LookupBy::Plugin, "longstage", "0_long_ok.json"},
+                {LookupBy::Plugin, "nulstage", "0_nul_ok.json"},
+                // Not listed: matched against config file names, smallest name first.
+                {LookupBy::Plugin, "0_", "0_boxdecoder.json"},
+                {LookupBy::Plugin, "boxdecoder", "0_boxdecoder.json"},
+                {LookupBy::Plugin, "", ""},
+                {LookupBy::Processor, "", ""},
+            });
+        require(model.find_config_path_by_plugin("nulstage").find('\0') == std::string::npos,
+                "a config path must not carry an embedded NUL");
+        for (const auto& warning : model.info().warnings)
+          require(warning.find("MLA config") == std::string::npos,
+                  "the stage listing must not reach the MLA consistency check: " + warning);
+      }
+
+      {
+        // Without a readable listing the lookups match config file names.
+        const std::pair<const char*, const char*> listings[] = {
+            {"no_listing", nullptr},
+            {"malformed_listing", "{ not valid json "},
+            {"wrong_type_listing", R"({"pipelines": "x"})"}};
+        for (const auto& [name, listing] : listings) {
+          std::vector<std::pair<std::string, std::string>> files = {
+              {"etc/0_process_mla.json", "{}"}, {"etc/0_postproc.json", "{}"}};
+          if (listing)
+            files.emplace_back("etc/pipeline_sequence.json", listing);
+          const auto fixture = sima_test::make_strict_model_archive_fixture(
+              std::string("model_config_lookup_") + name, files);
+          require_config_lookups(Model(fixture.tar_path), name,
+                                 {{LookupBy::Plugin, "postproc", "0_postproc.json"},
+                                  {LookupBy::Processor, "MLA", "0_process_mla.json"},
+                                  {LookupBy::Processor, "CVU", ""}});
+        }
+      }
+
+      {
+        // The manifest does not decode and only its name contains "mla": it is not an MLA config.
+        const auto fixture = sima_test::make_model_archive_fixture(
+            "model_manifest_named_mla", {{"etc/undecoded_mla_mpk.json", "{}"}}, true);
+        std::string error;
+        try {
+          Model model(fixture.tar_path);
+        } catch (const std::exception& e) {
+          error = e.what();
+        }
+        require_contains(error, "MPK contract is required for pre/post route selection",
+                         "a manifest named after the MLA must fail like any undecoded manifest");
       }
     }));

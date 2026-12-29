@@ -243,6 +243,9 @@ public:
   }
   std::string find_config_path_by_plugin(const std::string& plugin_id) const;
   std::string find_config_path_by_processor(const std::string& processor) const;
+  // The per-stage config (never the manifest, listing or metadata) whose file name contains `word`.
+  // Core's own checks use it directly: the optional stage listing must not steer them.
+  std::string find_config_path_by_file_name(const std::string& word) const;
 
   // Descriptive MPK projection; independent of physical execution admission.
   ExecutionPlan semantic_execution_plan() const;

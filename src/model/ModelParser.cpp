@@ -243,9 +243,18 @@ void parse_mpk_mla_io(const pipeline_internal::sima::MpkContract& contract, Pars
     out->outputs.physical.push_back(std::move(dst));
   }
 
-  out->outputs.logical.reserve(last_mla->output_tensors.size());
-  for (std::size_t i = 0; i < last_mla->output_tensors.size(); ++i) {
-    const auto& src = last_mla->output_tensors[i];
+  // One MLA output buffer can hold several tensors, so the logical list is not the buffer list.
+  // Parsing must not throw: a pack that fails to build is still described.
+  std::vector<pipeline_internal::sima::MpkTensorContract> logical_outputs;
+  try {
+    logical_outputs = pipeline_internal::sima::get_mla_logical_outputs_contract(contract);
+  } catch (const std::exception& error) {
+    out->warnings.push_back(std::string("model-parser: logical outputs unavailable (") +
+                            error.what() + ")");
+  }
+  out->outputs.logical.reserve(logical_outputs.size());
+  for (std::size_t i = 0; i < logical_outputs.size(); ++i) {
+    const auto& src = logical_outputs[i];
     ParsedLogicalOutput dst;
     dst.name = src.name.empty() ? ("mla_output_" + std::to_string(i)) : src.name;
     dst.dtype = src.logical_dtype.empty() ? src.dtype : src.logical_dtype;
@@ -254,7 +263,8 @@ void parse_mpk_mla_io(const pipeline_internal::sima::MpkContract& contract, Pars
     dst.source_plugin = src.logical_source_plugin;
     dst.source_kernel = src.logical_source_kernel;
     dst.source_sequence = src.logical_source_sequence;
-    dst.physical_index = src.tensor_index;
+    dst.physical_index =
+        src.source_physical_index >= 0 ? src.source_physical_index : src.physical_index;
     if (dst.physical_index < 0 ||
         static_cast<std::size_t>(dst.physical_index) >= out->outputs.physical.size()) {
       dst.physical_index =
@@ -264,8 +274,7 @@ void parse_mpk_mla_io(const pipeline_internal::sima::MpkContract& contract, Pars
     }
     out->outputs.logical.push_back(std::move(dst));
   }
-  out->outputs.packed_output =
-      out->outputs.physical.size() == 1U && out->outputs.logical.size() > 1U;
+  out->outputs.packed_output = out->outputs.logical.size() > out->outputs.physical.size();
 }
 
 void parse_mpk_plugins(const pipeline_internal::sima::MpkContract& contract, ParsedModelInfo* out) {
@@ -464,7 +473,7 @@ void parse_mla_config_consistency(const ModelPack& pack, ParsedModelInfo* out) {
   if (!out) {
     return;
   }
-  const std::string cfg_path = pack.find_config_path_by_processor("EV74");
+  const std::string cfg_path = pack.find_config_path_by_file_name("EV74");
   if (cfg_path.empty()) {
     return;
   }
@@ -529,11 +538,6 @@ std::vector<std::string> validate_parsed_model_contract(const ParsedModelInfo& p
     if (!names.insert(out.name).second) {
       warnings.push_back("model-parser: duplicate physical output name '" + out.name + "'");
     }
-  }
-
-  if (parsed.outputs.packed_output) {
-    warnings.push_back("model-parser: packed-output topology detected (1 physical output, " +
-                       std::to_string(parsed.outputs.logical.size()) + " logical outputs)");
   }
 
   return warnings;

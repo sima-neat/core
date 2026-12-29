@@ -61,8 +61,10 @@ def _read(outs, model: pyneat.Model, contract) -> list[np.ndarray]:
   output_specs(), then the values."""
   outs = list(outs)
   specs = model.output_specs()
-  assert len(outs) == len(specs) == len(contract), (
-      f"{len(outs)} outputs and {len(specs)} output specs, expected {len(contract)}")
+  logical = model.info().output_topology.logical_outputs
+  assert len(outs) == len(specs) == logical == len(contract), (
+      f"{len(outs)} outputs, {len(specs)} output specs and {logical} logical outputs, "
+      f"expected {len(contract)}")
   for i, (tensor, spec, (name, shape)) in enumerate(zip(outs, specs, contract)):
     got = (tensor.route.name.rsplit("/", 1)[-1], list(tensor.shape))
     assert got == (name, shape) and tensor.dtype in list(spec.dtypes), (

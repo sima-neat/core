@@ -276,11 +276,13 @@ public:
                                       ///< `boxdecode`).
     };
 
-    /// Output topology: how many tensors the model emits, and whether they're physically packed.
+    /// Output topology: what the model's last MLA stage produces, and whether it is packed.
+    /// It does not depend on `Model::Options` (decoder, earlier inference terminal, output
+    /// selection); `output_specs()` describes what the selected route returns.
     struct OutputTopology {
       std::size_t physical_outputs = 0U; ///< Number of distinct memory buffers emitted.
       std::size_t logical_outputs =
-          0U; ///< Number of user-facing output tensors (may exceed physical when packed).
+          0U; ///< Number of tensors in those buffers (may exceed physical when packed).
       bool packed_outputs = false; ///< True if logical outputs share underlying memory buffers.
     };
 
@@ -634,10 +636,15 @@ public:
   simaai::neat::InputOptions input_appsrc_options(bool tensor_mode) const;
   /// Per-input variant of `input_appsrc_options` for multi-input models.
   std::vector<simaai::neat::InputOptions> input_appsrc_options_list(bool tensor_mode) const;
-  /// Find the path to a per-stage config file in the extracted model archive by plugin ID.
+  /// Find the path to a per-stage config file in the extracted model archive by plugin ID, kernel
+  /// or stage name, as the archive's `pipeline_sequence.json` lists them (case-insensitive).
+  /// The first matching stage that has a config file wins; the result is empty when the listing
+  /// names the stage but no match has one. A name the listing does not contain, or any name when
+  /// the archive has no listing, is matched against the config file names instead.
   std::string find_config_path_by_plugin(const std::string& plugin_id) const;
   /// Find the path to a per-stage config file in the extracted model archive by processor name
-  /// (CVU/MLA/APU).
+  /// (CVU/MLA/APU; the listing calls the EV74 `CVU`), with the same rules as
+  /// `find_config_path_by_plugin`.
   std::string find_config_path_by_processor(const std::string& processor) const;
   /// Returns the canonical output element name for the inference stage (used in pipeline string
   /// emission).

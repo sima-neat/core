@@ -25,6 +25,16 @@ std::string require_yolov9_tar() {
   return fixture.tar_path;
 }
 
+void require_topology(const simaai::neat::Model& model, const std::string& label,
+                      std::size_t logical, std::size_t physical, bool packed) {
+  const auto topology = model.info().output_topology;
+  require(topology.logical_outputs == logical && topology.physical_outputs == physical &&
+              topology.packed_outputs == packed,
+          label + " output_topology is " + std::to_string(topology.logical_outputs) +
+              " logical / " + std::to_string(topology.physical_outputs) + " physical" +
+              (topology.packed_outputs ? " (packed)" : ""));
+}
+
 // A decoder package the board's dmabuf-plan admission accepts: the MPK plus
 // synthetic topology evidence for each MLA executable it names.
 sima_test::ModelArchiveFixture admissible_fixture(const std::string& tag, const std::string& file,
@@ -219,8 +229,60 @@ RUN_TEST(
                     specs.front().dtypes == std::vector<TensorDType>{TensorDType::Int32} &&
                     specs.front().shape == std::vector<int64_t>({1, 1}) && specs.front().rank == 2,
                 "cold joiner output_specs must report the declared INT32 [1,1] egress");
-        require(model.info().output_topology.logical_outputs == 1U,
-                "cold joiner info must report one logical output");
+        require_topology(model, "joiner", 1U, 1U, false);
+      }
+
+      {
+        // Two MLA output buffers with one tensor each: several outputs, none packed.
+        const auto path = sima_test::test_model_archive_fixture_root_path() /
+                          "strict-seeds/efficientsam3_mpk.json";
+        std::ifstream input(path);
+        require(input.is_open(), "EfficientSAM3 compiler manifest fixture must be installed");
+        const std::string text((std::istreambuf_iterator<char>(input)),
+                               std::istreambuf_iterator<char>());
+        const auto fixture = sima_test::make_model_archive_fixture(
+            "efficientsam3_output_topology", {{"etc/efficientsam3_mpk.json", text}}, true);
+        Model model(fixture.tar_path);
+        require(model.output_specs().size() == 2U, "EfficientSAM3 should expose two output specs");
+        require_topology(model, "EfficientSAM3", 2U, 2U, false);
+      }
+
+      {
+        // Synthetic manifest: two MLA buffers unpacked into three tensors, so two share a buffer.
+        const std::string text = R"json({
+  "model_name": "two_buffers",
+  "input_nodes": [{"name": "images", "size": 32, "shape": [1, 2, 4, 1], "scalar": "float32"}],
+  "output_nodes": [{"name": "out_a0", "size": 24, "shape": [1, 6], "scalar": "float32"},
+                   {"name": "out_a1", "size": 24, "shape": [1, 6], "scalar": "float32"},
+                   {"name": "out_b0", "size": 48, "shape": [1, 12], "scalar": "float32"}],
+  "plugins": [
+    {"name": "MLA_0", "sequence": 1, "processor": "MLA", "type": "sgpProcess",
+     "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "number_of_quads_to_user": 4},
+     "input_nodes": [{"name": "images", "size": 32}],
+     "output_nodes": [{"name": "MLA_0_a", "size": 48}, {"name": "MLA_0_b", "size": 48}],
+     "resources": {"executable": "synthetic_mla.elf"}},
+    {"name": "unpack", "sequence": 2, "processor": "EV74", "type": "sgpProcess",
+     "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "unpack_transform",
+                       "params": {"input_shapes": [[1, 12], [1, 12]],
+                                  "output_shapes": [[1, 6], [1, 6], [1, 12]],
+                                  "tensor_types": ["float32"]}},
+     "input_nodes": [{"name": "MLA_0_a", "size": 48}, {"name": "MLA_0_b", "size": 48}],
+     "output_nodes": [{"name": "a0", "size": 24}, {"name": "a1", "size": 24},
+                      {"name": "b0", "size": 48}]},
+    {"name": "publish", "sequence": 3, "processor": "EV74", "type": "sgpProcess",
+     "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "pass_through",
+                       "params": {}},
+     "input_nodes": [{"name": "a0", "size": 24}, {"name": "a1", "size": 24},
+                     {"name": "b0", "size": 48}],
+     "output_nodes": [{"name": "out_a0", "size": 24}, {"name": "out_a1", "size": 24},
+                      {"name": "out_b0", "size": 48}]}
+  ]
+})json";
+        const auto fixture = sima_test::make_model_archive_fixture(
+            "two_buffers_output_topology", {{"etc/two_buffers_mpk.json", text}}, true);
+        Model model(fixture.tar_path);
+        require(model.output_specs().size() == 3U, "two buffers should expose three output specs");
+        require_topology(model, "two buffers", 3U, 2U, true);
       }
 
       {
@@ -229,10 +291,11 @@ RUN_TEST(
         const Model::ModelInfo info = model.info();
         const std::vector<TensorSpec> specs = model.output_specs();
 
-        require(info.output_topology.physical_outputs >= 1,
-                "yolov9 should expose at least one physical output");
-        require(info.output_topology.logical_outputs >= 1,
-                "yolov9 should expose at least one logical output");
+        // One MLA buffer holds all ten heads; that is normal, not a warning.
+        require_topology(model, "yolov9", 10U, 1U, true);
+        for (const auto& warning : info.warnings)
+          require(warning.find("packed-output") == std::string::npos,
+                  "a packed output must not be reported as a warning: " + warning);
         const std::vector<std::vector<int64_t>> expected_shapes = {
             {1, 80, 80, 64}, {1, 40, 40, 64}, {1, 20, 20, 64}, {1, 80, 80, 80}, {1, 40, 40, 80},
             {1, 20, 20, 80}, {1, 80, 80, 32}, {1, 40, 40, 32}, {1, 20, 20, 32}, {1, 160, 160, 32},
@@ -280,12 +343,15 @@ RUN_TEST(
                 "Model::output_specs boxdecode terminal rank should be unknown");
         require(!specs.front().dtypes.empty() && specs.front().dtypes[0] == TensorDType::UInt8,
                 "Model::output_specs boxdecode terminal dtype should be UInt8");
+        // The topology describes the model's own outputs, whatever decoder is selected.
+        require_topology(model, "yolov9 with a decoder", 10U, 1U, true);
       }
 
       {
         Model model(sima_test::resolve_yolov8_variant_fixture("yolov8n_A_W_BF16_mpk").tar_path);
         const std::vector<TensorSpec> specs = model.output_specs();
         require(!specs.empty(), "BF16 model output_specs should not be empty");
+        require_topology(model, "BF16 model", 6U, 1U, true);
         for (size_t i = 0; i < specs.size(); ++i) {
           require(specs[i].rank != 0,
                   "BF16 model output_specs rank should not be zero at index " + std::to_string(i));

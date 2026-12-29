@@ -33,7 +33,7 @@ This is the whole point of the chapter. A fresh `Graph` gets three nodes added i
 
 ### Inspect the model {#step-inspect-model}
 
-Finally we read back what the model fragment actually contributes. This confirms the model loaded correctly and lets you see the output topology the graph will produce downstream.
+Finally we read back what the model fragment actually contributes. This confirms the model loaded correctly and lets you see its output topology. The two numbers describe the model's own outputs (the tensors and the buffers that hold them), not the number of graph output endpoints.
 
 **C++:** `model.info()` returns an info struct; we print `model_name` plus `output_topology.physical_outputs` and `logical_outputs` so the wiring of the model's outputs is explicit.
 
@@ -65,7 +65,7 @@ python3 share/sima-neat/tutorials/014_embed_model_inside_graph/embed_model_insid
 Expected output (the C++ build also prints the composed graph description first):
 
 ```text
-model=yolo_v8s physical_outputs=1 logical_outputs=1
+model=yolov8s_w8a8 physical_outputs=6 logical_outputs=6
 [OK] 014_embed_model_inside_graph
 ```
 
