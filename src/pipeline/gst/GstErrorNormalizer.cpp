@@ -788,6 +788,18 @@ std::string dimensions(const std::optional<int64_t>& width, const std::optional<
   return std::to_string(*width) + "x" + std::to_string(*height);
 }
 
+// The EV74 firmware and this process disagree about the kernel packets. Runner's
+// "firmware" field is not one of these: it reports a kernel that failed.
+bool ev74_firmware_mismatch(const RawGstError& raw, std::string_view category) {
+  if (find_structured_detail(raw, {"kernel-rule"}) == "ev74.packet_schema.operation_unavailable")
+    return true;
+  const auto field = find_structured_detail(raw, {"runtime-field"}).value_or("");
+  if (field == "schema")
+    return category == "execution_failed" || category == "unsupported_implementation";
+  return category == "execution_failed" &&
+         (field == "capability" || field == "transport_epoch" || field == "layout");
+}
+
 // The Runtime adapter already classified the failure. Keep its canonical
 // category/rule in raw details; this is public presentation, not revalidation.
 NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
@@ -796,6 +808,7 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
       category == "execution_failed" &&
       find_structured_detail(raw, {"runtime-phase"}) == "implementation_admission" &&
       find_structured_detail(raw, {"kernel-rule"}) == "memory.allocation_failed";
+  const bool firmware_mismatch = ev74_firmware_mismatch(raw, category);
   const char* code = error_codes::kRuntimeElementFailed;
   const char* title = "The kernel stage could not complete.";
   const char* action = "Inspect the stage's Runtime diagnostic and underlying device cause.";
@@ -804,6 +817,11 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     title = "The kernel stage could not allocate its required memory.";
     action = "Check the reported allocation size and pool count; reduce retained buffers or "
              "concurrent workloads, and verify available memory in the required allocation domain.";
+  } else if (firmware_mismatch) {
+    code = error_codes::kKernelUnsupported;
+    title = "The EV74 firmware does not match the Neat Library that this application uses.";
+    action = "Stop the application, install the complete Core bundle, which contains matching "
+             "firmware and packages, and start the application again.";
   } else if (category == "invalid_request") {
     code = error_codes::kKernelRequest;
     title = "The kernel request violates its operation contract.";
@@ -841,6 +859,14 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     code = error_codes::kAcceleratorExecutionFailed;
     title = "The kernel execution failed.";
     action = "Inspect the device cause and follow the documented retirement or recovery procedure.";
+    const auto field = find_structured_detail(raw, {"runtime-field"});
+    if (field == "device" || field == "allocation") {
+      // Runner's fields for an EV74 driver or heap that it could not use: no kernel ran.
+      title = "The application cannot use the EV74.";
+      action = "Check that the application can access /dev/cvu and /dev/dma_heap/linux,cma, and "
+               "that contiguous (CMA) memory is free. If the Reason asks for recovery, use the "
+               "platform-approved recovery procedure.";
+    }
   } else if (category == "timeout") {
     code = error_codes::kOutputTimeout;
     title = "The kernel did not complete within the observation timeout.";
@@ -848,18 +874,16 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
         "A timeout is not retirement: retain buffers until completion or verified device recovery.";
   }
   auto out = base(std::move(raw), code,
-                  allocation_failed ? "neatkernelrunner.memory_allocation_failed"
-                                    : "neatkernelrunner." + category,
+                  allocation_failed   ? "neatkernelrunner.memory_allocation_failed"
+                  : firmware_mismatch ? "neatkernelrunner.firmware_mismatch"
+                                      : "neatkernelrunner." + category,
                   title);
   for (const auto* key : {"runtime-category", "runtime-phase", "runtime-field", "kernel-rule",
                           "kernel-code", "operation-index"})
     add_fact(out, key, find_structured_detail(out.raw, {key}).value_or(""));
-  // Access contention is not necessarily exhausted execution capacity. Preserve
-  // the provider cause without guessing from its category; serialization is
-  // failure-only, bounded and credential-redacted.
-  if (allocation_failed || category == "invalid_request" || category == "invalid_binding" ||
-      category == "resource_busy")
-    add_fact(out, "Reason", sanitize_gst_diagnostic_text(out.raw.message));
+  // The category alone does not name the cause, for example no access to the EV74
+  // driver or its heap. The text is bounded and credential-redacted.
+  add_fact(out, "Reason", sanitize_gst_diagnostic_text(out.raw.message));
   out.actions = {action};
   return out;
 }
