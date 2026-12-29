@@ -1393,8 +1393,8 @@ std::string CapKey::to_string() const {
         << ",height=" << height << ",fps=" << fps_n << "/" << fps_d << "}";
     break;
   case SampleMediaKind::Tensor:
-    oss << "tensor{dtype=" << static_cast<int>(dtype) << ",layout=" << static_cast<int>(layout)
-        << ",shape=[";
+    oss << "tensor{dtype=" << pipeline_internal::dtype_name(dtype)
+        << ",layout=" << static_cast<int>(layout) << ",shape=[";
     for (size_t i = 0; i < shape.size(); ++i) {
       if (i)
         oss << ",";

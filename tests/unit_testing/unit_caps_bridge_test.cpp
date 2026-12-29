@@ -31,6 +31,7 @@ RUN_TEST(
 
         const std::string debug = tensor_constraint_debug_string(tc);
         require_contains(debug, "rank=3", "RGB debug string rank mismatch");
+        require_contains(debug, "dtypes=[UInt8", "RGB debug string dtype mismatch");
 
         gst_caps_unref(caps);
       }

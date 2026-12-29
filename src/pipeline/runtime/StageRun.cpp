@@ -185,7 +185,7 @@ struct StagePreprocessMetaRequirement {
 
 InputOptions appsrc_for_tensor_wire(const simaai::neat::Tensor& input, const WireCaps& wire);
 bool stage_debug_enabled();
-const char* dtype_name(TensorDType dtype);
+using simaai::neat::pipeline_internal::dtype_name;
 std::string shape_string(const std::vector<int64_t>& shape);
 int64_t tensor_total_bytes(const simaai::neat::Tensor& tensor);
 TensorDims contract_tensor_dims_projection_from_shape(std::vector<int64_t> shape,
@@ -463,28 +463,6 @@ const char* sample_kind_name(SampleKind kind) {
     return "Bundle";
   case SampleKind::Unknown:
     return "Unknown";
-  }
-  return "Unknown";
-}
-
-const char* dtype_name(TensorDType dtype) {
-  switch (dtype) {
-  case TensorDType::UInt8:
-    return "UInt8";
-  case TensorDType::Int8:
-    return "Int8";
-  case TensorDType::UInt16:
-    return "UInt16";
-  case TensorDType::Int16:
-    return "Int16";
-  case TensorDType::Int32:
-    return "Int32";
-  case TensorDType::BFloat16:
-    return "BFloat16";
-  case TensorDType::Float32:
-    return "Float32";
-  case TensorDType::Float64:
-    return "Float64";
   }
   return "Unknown";
 }

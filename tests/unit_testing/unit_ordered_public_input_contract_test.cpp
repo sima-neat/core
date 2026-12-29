@@ -96,7 +96,8 @@ void metadata_contract() {
   check([](Sample& s) { s.tensors.push_back(s.tensors.back()); }, "expected 3 tensors");
   check([](Sample& s) { s.tensors[1].route.name = "previous"; }, "slot 1");
   check([](Sample& s) { s.tensors[2].route.name = "other"; }, "slot 2");
-  check([](Sample& s) { s.tensors[2].dtype = TensorDType::Float32; }, "dtype mismatch");
+  check([](Sample& s) { s.tensors[2].dtype = TensorDType::Float32; },
+        "dtype mismatch (expected Int32, got Float32)");
   check([](Sample& s) { s.tensors[1].shape = {16, 8}; }, "shape/layout");
   check([](Sample& s) { s.tensors[1].strides_bytes = {17, 1}; }, "noncontiguous");
   check([](Sample& s) { s.tensors[2].byte_offset = 500; }, "storage too small");

@@ -1399,8 +1399,8 @@ std::optional<ValidationMatView> validation_mat_view(const Tensor& tensor, std::
   const auto width = static_cast<int>(tensor.shape[1]);
   const int channels = rank == 3 ? static_cast<int>(tensor.shape[2]) : 1;
   if (tensor.dtype != TensorDType::UInt8 && tensor.dtype != TensorDType::Float32) {
-    return reject("expected uint8 or float32, got dtype " +
-                  std::to_string(static_cast<int>(tensor.dtype)));
+    return reject(std::string("expected uint8 or float32, got dtype ") +
+                  simaai::neat::pipeline_internal::dtype_name(tensor.dtype));
   }
   if (channels > CV_CN_MAX ||
       (tensor.dtype == TensorDType::UInt8 && channels != 1 && channels != 3)) {

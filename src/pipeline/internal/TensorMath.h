@@ -136,6 +136,29 @@ constexpr std::size_t dtype_bytes(TensorDType dtype) noexcept {
   return 0;
 }
 
+/** @return the TensorDType enumerator name ("UInt8", "Float32", ...); "Unknown" if invalid. */
+constexpr const char* dtype_name(TensorDType dtype) noexcept {
+  switch (dtype) {
+  case TensorDType::UInt8:
+    return "UInt8";
+  case TensorDType::Int8:
+    return "Int8";
+  case TensorDType::UInt16:
+    return "UInt16";
+  case TensorDType::Int16:
+    return "Int16";
+  case TensorDType::Int32:
+    return "Int32";
+  case TensorDType::BFloat16:
+    return "BFloat16";
+  case TensorDType::Float32:
+    return "Float32";
+  case TensorDType::Float64:
+    return "Float64";
+  }
+  return "Unknown";
+}
+
 /**
  * Compute row-major contiguous strides in bytes for a dense tensor.
  * Example: shape=[H,W,C], elem_bytes=1 => [W*C, C, 1]
