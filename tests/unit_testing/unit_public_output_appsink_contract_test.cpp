@@ -441,12 +441,16 @@ RUN_TEST(
                     FusedEncodedOutputEnqueueResult::Enqueued,
                 "reserved Latest queue rejected its first sample");
         RuntimeSinkQueueMsg reserved;
-        require(reserved_latest_queue.pop_with_restore_reservation(reserved, 0),
+        std::chrono::steady_clock::time_point stamp;
+        require(reserved_latest_queue.pop_with_restore_reservation(reserved, stamp, 0),
                 "Latest reservation fixture could not reserve its sample");
         require(enqueue_graph_sink_output(reserved_latest_queue, latest, sink_message(41, 41), 0) ==
                     FusedEncodedOutputEnqueueResult::DroppedIncoming,
                 "Latest enqueue treated a public-pull reservation as fatal overflow");
-        require(reserved_latest_queue.restore_reserved_front(std::move(reserved)),
+        require(reserved_latest_queue.latest_drop_count() == 1 &&
+                    reserved_latest_queue.push_count() == 1,
+                "Latest reservation refusal is a loss, not a publication");
+        require(reserved_latest_queue.restore_reserved_front(std::move(reserved), stamp),
                 "Latest reservation fixture could not restore its sample");
       }
 
@@ -514,6 +518,8 @@ RUN_TEST(
                   "lossless terminal did not backpressure at its configured capacity");
         }
         require(sink->size() == 2, "terminal queue ignored its explicit capacity");
+        require(parent->counter_stats().outputs_dropped == (drop ? 4U : 0U),
+                "only terminal replacements should count as losses");
         auto first = parent->graph_pull_msg(sink_id, 1000);
         auto second = parent->graph_pull_msg(sink_id, 1000);
         require(first && second, "terminal lost its retained frames");

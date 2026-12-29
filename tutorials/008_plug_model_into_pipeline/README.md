@@ -15,7 +15,7 @@ Drop a model into a `Graph` with `model.graph()` and `model.graph(options)` — 
 
 ## Walkthrough
 
-Chapter 003 built a graph node-by-node. That is the most explicit path, but once you have a `Model`, you rarely want to hand-wire its internals. `model.graph(...)` hands you the model's pipeline as a group you drop into a `Graph` with one `add(...)`. The interesting question is *how much* of the boundary that group brings with it — and that is what `ModelRouteOptions` controls.
+Chapter 004 built a graph node-by-node. That is the most explicit path, but once you have a `Model`, you rarely want to hand-wire its internals. `model.graph(...)` hands you the model's pipeline as a group you drop into a `Graph` with one `add(...)`. The interesting question is *how much* of the boundary that group brings with it — and that is what `ModelRouteOptions` controls.
 
 Both examples compose two routes for the same model: a runnable graph with its own public input and output, and an attached graph that expects a named upstream source, such as a camera. Both print the runnable route's GStreamer description. Only C++ prints the attached route's description too.
 

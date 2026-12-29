@@ -27,6 +27,9 @@ def test_output_placement_options():
 def test_tensor_from_numpy_cpu_zero_copy_roundtrip():
   arr = np.arange(12, dtype=np.float32).reshape(3, 4)
   tensor = pn.Tensor.from_numpy(arr, copy=False, memory=pn.TensorMemory.CPU)
+  host = tensor.cpu()
+  assert host.device.type == pn.DeviceType.CPU
+  assert host.storage is tensor.storage
 
   out = tensor.to_numpy(copy=False)
   assert out.shape == (3, 4)
@@ -36,6 +39,23 @@ def test_tensor_from_numpy_cpu_zero_copy_roundtrip():
   arr[0, 0] = 123.0
   out2 = tensor.to_numpy(copy=False)
   assert float(out2[0, 0]) == 123.0
+  assert float(host.to_numpy(copy=False)[0, 0]) == 123.0
+
+
+@pytest.mark.parametrize("memory,device", [
+    (pn.TensorMemory.DSP, pn.DeviceType.DSP),
+    (pn.TensorMemory.MLA, pn.DeviceType.MLA),
+], ids=["dsp", "mla"])
+def test_tensor_cpu_copies_a_device_tensor_into_host_memory(memory, device):
+  source = np.arange(24, dtype=np.uint8).reshape(4, 6)
+  tensor = pn.Tensor.from_numpy(source, copy=True, memory=memory)
+  assert tensor.device.type == device
+  host = tensor.cpu()
+  assert host.device.type == pn.DeviceType.CPU
+  assert host.storage is not tensor.storage
+  np.testing.assert_array_equal(host.to_numpy(copy=True), source)
+  assert tensor.device.type == device
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), source)
 
 
 @pytest.mark.parametrize("copy", [False, True])

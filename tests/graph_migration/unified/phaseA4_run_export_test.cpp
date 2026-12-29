@@ -217,6 +217,10 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
                   .at("logical_batch_size")
                   .get<int>() == 1,
           "measured throughput block should expose default logical batch size");
+  require(
+      nlohmann::json::parse(measured.to_json()).at("options").at("logical_batch_size").get<int>() ==
+          1,
+      "a default MeasureReport should hold the effective logical batch size 1 in its options");
   require(measured_json.at("run").contains("graph_e2e_latency_ms"),
           "measured export should include explicit graph E2E latency metric block");
   require(measured_json.at("run").at("graph_e2e_latency_ms").at("unit").get<std::string>() ==

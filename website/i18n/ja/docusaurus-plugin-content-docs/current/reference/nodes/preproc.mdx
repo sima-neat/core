@@ -304,7 +304,11 @@ roi_tensors = pyneat.stages.preproc(
 | ランタイムの接続設定：| グラフ名：`graph_name`、ノード名：`node_name`、要素名：`element_name`、CPU：`cpu`、アップストリーム名：`upstream_name`、グラフ入力名：`graph_input_name` |
 | 高度なバッファー制御 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
 
-PyNeat での `PreprocOptions.next_cpu` の設定は 0.7 で非推奨になりました。このフィールドは設定せず、出力メモリの決定を Core に任せてください。
+C++ と PyNeat の `PreprocOptions.next_cpu` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。Core が `Preproc` に接続されたノードに基づいて出力メモリを決定します。効果が残っている値は `"APU"` と `"CPU"`（大文字・小文字を問いません）だけで、その場合、単独の `Preproc` は `SystemMemory` を報告します。それ以外の値は未設定と同じ動作で、`Preproc` は入力のメモリを報告し、入力にメモリの情報がない場合は `SimaAI` を報告します。
+
+1 つの入力につながる複数の `Preproc` ブランチは同じメモリを報告する必要があります。そうでない場合、`input spec mismatch for port '...' (memory)` でグラフのビルドが失敗します。それらのブランチの入力が異なるメモリにある場合は、代替手段ができるまで、すべてのブランチで `"APU"` または `"CPU"` を設定したままにしてください。
+
+C++ では、このフィールドを設定した最初の `Preproc` の作成時に、プロセスごとに一度だけ警告が出力されます。PyNeat では、空でない値を代入するたびに `DeprecationWarning` も発生します。これが表示されるかどうかは Python の警告フィルターによります。
 
 ## メタデータとBoxDecode
 
@@ -314,14 +318,16 @@ YOLO のポーズ推定とセグメンテーションでは、`SimaBoxDecode` �
 
 重要なメタデータフィールドには、以下のようなものがあります。
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: ソースフレーム
+- `resized_width` / `resized_height`: パディングを含むモデルキャンバス
+- `scaled_width` / `scaled_height`: キャンバス上に配置された画像領域
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: その画像領域の周囲の Letterbox の余白
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` 変換フィールド
+- `affine_*`: モデル座標から元画像座標への変換。Crop と ROI の入力では、サイズやパディングではなくこれを使用します
 - `roi_list_enabled`、`rois`、`roi_affines`、およびROIの数/容量フィールド
+
+フレームから計算されたテンソル（モデルの出力など）も同じ `semantic.preprocess` を持つことがあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください。
 
 ## トラブルシューティング
 

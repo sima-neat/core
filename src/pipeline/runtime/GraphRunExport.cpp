@@ -1,5 +1,6 @@
 #include "pipeline/RunExport.h"
 
+#include "EdgeMetrics.h"
 #include "RunInternal.h"
 
 #include "builder/OutputSpec.h"
@@ -204,6 +205,7 @@ json plugin_metric_to_json(const MeasurePluginLatency& p, const std::string& map
 
 json edge_metric_to_json(const MeasureEdgeLatency& e) {
   json out;
+  const auto availability = pipeline_internal::edge_latency_availability(e);
   const std::string lowered_id = runtime::canonical_lowered_edge_id(e.edge_id);
   const bool lowered_mapped = !lowered_id.empty() && lowered_id.size() > 1U &&
                               lowered_id[0] == 'e' &&
@@ -237,10 +239,9 @@ json edge_metric_to_json(const MeasureEdgeLatency& e) {
       {"max_ms", e.max_ms},
       {"p50_ms", e.p50_ms},
       {"p95_ms", e.p95_ms},
-      {"percentiles_available", e.source == "lttng"},
-      {"min_max_available", e.source == "lttng"},
-      {"max_semantics",
-       e.source == "diagnostics" ? "run_lifetime_high_water" : "measured_window_sample_max"},
+      {"percentiles_available", availability.percentiles},
+      {"min_max_available", availability.extrema},
+      {"max_semantics", availability.max_semantics},
   };
   out["source"] = e.source.empty() ? json(nullptr) : json(e.source);
   out["timing_semantics"] = e.timing_semantics.empty() ? json(nullptr) : json(e.timing_semantics);

@@ -22,9 +22,8 @@ NUL byte because the GStreamer string representation cannot preserve them.
 > default `HttpMjpegDecodedInput` path, Queue/Branch, and Core Sample-to-GStreamer
 > materialized boundaries.
 
-That is the whole promise for this release. Anything outside it is listed under
-[Unsupported paths](#unsupported-paths), and Neat fails graph construction rather than
-silently dropping attributes.
+See [Unsupported paths](#unsupported-paths) for paths outside this guarantee. Neat fails
+graph construction rather than silently dropping attributes.
 
 ## Enabling capture
 
@@ -137,8 +136,9 @@ encoded sources later without redesign.
 field name or aggregate initialization keeps compiling.
 
 The binary layout of those public structs changed, so **already-built consumers must be
-rebuilt**. The current Neat ABI/SOVERSION is **6**; the package version is
-**%%release.core%%**. Install matching headers, runtime libraries and Python bindings.
+rebuilt**. Install matching headers, runtime libraries and Python bindings. The package
+version is **%%release.core%%**. See the [Neat Library Release Notes](/release-notes/neat/)
+for the C++ ABI by release.
 
 ## Adding another source later
 

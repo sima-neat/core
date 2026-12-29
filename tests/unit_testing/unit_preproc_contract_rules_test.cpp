@@ -6,6 +6,7 @@
 #endif
 #include "model_archive_fixture_utils.h"
 #include "nodes/common/Output.h"
+#include "nodes/groups/ModelGroups.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/Quant.h"
@@ -20,6 +21,9 @@
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
+#include "graph/Compiler.h"
+#include "graph/nodes/PipelineNode.h"
+#include "graph_test_utils.h"
 #include "gst/GstInit.h"
 #include "gst/SimaPluginStaticManifestAbi.h"
 #include "test_main.h"
@@ -47,6 +51,14 @@
 
 namespace {
 
+std::size_t count_occurrences(const std::string& text, const std::string& needle) {
+  std::size_t count = 0;
+  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
 void require_not_contains(const std::string& haystack, const std::string& needle,
                           const std::string& msg) {
   if (haystack.find(needle) != std::string::npos) {
@@ -68,7 +80,7 @@ void set_model_managed_preproc_max_input_shape(simaai::neat::PreprocOptions* opt
 #endif
 }
 
-// Redirects stderr to a temporary file until finish(); the destructor restores it on failure.
+// Redirects stderr to a temporary file until finish() or the end of the scope.
 class StderrCapture {
 public:
   StderrCapture() {
@@ -88,6 +100,18 @@ public:
     }
     if (stream_)
       std::fclose(stream_);
+  }
+  // What has arrived so far; the capture goes on. pread keeps the offset that stderr shares with
+  // the file, so later writes still append.
+  std::string text() const {
+    std::fflush(stderr);
+    std::string log;
+    char chunk[4096];
+    ssize_t count = 0;
+    while ((count = pread(fileno(stream_), chunk, sizeof(chunk), off_t(log.size()))) > 0)
+      log.append(chunk, std::size_t(count));
+    require(count == 0, "could not read the stderr capture");
+    return log;
   }
   std::string finish() {
     std::fflush(stderr);
@@ -401,13 +425,54 @@ std::vector<int> shape3(int h, int w, int c) {
   return out;
 }
 
+// The only use of the deprecated helpers: their names must still select the legacy values.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+std::string legacy_next_cpu_name(const char* value) {
+  return simaai::neat::next_cpu_domain_name(simaai::neat::next_cpu_domain_from_string(value));
+}
+#pragma GCC diagnostic pop
+
+// Two Preproc branches, one with its input in SystemMemory and one in SimaAI, into one input.
+void compile_shared_input(const char* next_cpu) {
+  using namespace simaai::neat;
+  graph::Graph g;
+  const auto merge = g.add(sima_test::make_stage_passthrough("merge", 0));
+  for (const char* memory : {"SystemMemory", "SimaAI"}) {
+    const auto src = g.add(sima_test::make_stage_source(std::string("src_") + memory,
+                                                        OutputSpec{.media_type = "video/x-raw",
+                                                                   .format = "RGB",
+                                                                   .width = 16,
+                                                                   .height = 16,
+                                                                   .depth = 3,
+                                                                   .memory = memory,
+                                                                   .dtype = "UInt8"}));
+    PreprocOptions opt;
+    if (next_cpu)
+      opt.next_cpu = next_cpu;
+    opt.tessellate = false;
+    opt.output_dtype = "UINT8";
+    const auto branch =
+        g.add(std::make_shared<graph::nodes::PipelineNode>(std::make_shared<Preproc>(opt)));
+    g.connect(src, branch, "out", "in");
+    g.connect(branch, merge, "out", "in");
+  }
+  (void)graph::Compiler{}.compile(g);
+}
+
 } // namespace
 
 RUN_TEST(
     "unit_preproc_contract_rules_test", ([] {
       using namespace simaai::neat;
 
+      // next_cpu is deprecated: unset writes no key and reports the input's memory. A legacy
+      // value keeps its old key and memory, and warns once per process.
       {
+        StderrCapture capture;
+        const std::string warning = "PreprocOptions::next_cpu is deprecated";
+        require(PreprocOptions{}.next_cpu.empty(), "PreprocOptions.next_cpu must default to unset");
+
         OutputSpec input;
         input.media_type = "video/x-raw";
         input.format = "RGB";
@@ -415,25 +480,111 @@ RUN_TEST(
         input.width = 16;
         input.height = 16;
         input.depth = 3;
-        input.memory = "SimaAI";
 
-        const auto check_next_cpu = [&](const char* target, const char* wire, const char* memory) {
+        const auto check_next_cpu = [&](const char* target, const char* wire,
+                                        const std::string& input_memory, const char* memory) {
           PreprocOptions opt;
-          opt.next_cpu = target;
+          if (target)
+            opt.next_cpu = target;
           opt.tessellate = false;
           opt.output_dtype = "UINT8";
           const Preproc node(opt);
+          input.memory = input_memory;
           const auto output = node.output_spec(input);
           const auto* config = node.config_json();
-          const std::string label = std::string("Preproc next_cpu=") + target;
-          require(config && config->at("next_cpu") == wire, label + " changed wire spelling");
+          const std::string label = std::string("Preproc next_cpu=") +
+                                    (target ? target : "<unset>") + " input=" + input_memory;
+          require(config && (wire ? config->value("next_cpu", "") == wire
+                                  : !config->contains("next_cpu")),
+                  label + " changed the next_cpu key");
           require(output.memory == memory, label + " changed output memory");
         };
-        check_next_cpu("APU", "APU", "SystemMemory");
-        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("APU")), "APU",
-                       "SystemMemory");
-        check_next_cpu("CVU", "CVU", "SimaAI");
-        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", "SimaAI");
+        const std::string input_memories[] = {"SystemMemory", "", "SimaAI"};
+        for (const auto& memory : input_memories) {
+          check_next_cpu(nullptr, nullptr, memory, memory.empty() ? "SimaAI" : memory.c_str());
+        }
+        const auto fixture = make_preproc_fixture("next_cpu_model_route");
+        Model::Options image;
+        image.preprocess.kind = InputKind::Image;
+        image.preprocess.enable = AutoFlag::On;
+        const PreprocOptions model_options(Model(fixture.tar_path, image));
+        require(model_options.next_cpu.empty(), "a model route must leave next_cpu unset");
+        const Preproc model_node(model_options);
+        // Unset, branches whose inputs are in different memory report different memory, so
+        // they cannot share an input; "APU" on every branch is what the docs advise.
+        require(sima_test::throws_with([] { compile_shared_input(nullptr); },
+                                       "input spec mismatch for port 'in' (memory)"),
+                "unset next_cpu must keep reporting each branch's input memory");
+        require(count_occurrences(capture.text(), warning) == 0, "unset next_cpu must not warn");
+
+        check_next_cpu("CVU", "CVU", "SimaAI", "SimaAI");
+        require(count_occurrences(capture.text(), warning) == 1,
+                "any set next_cpu, not only APU, must warn");
+        for (const auto& memory : input_memories) {
+          const char* inherited = memory.empty() ? "SimaAI" : memory.c_str();
+          check_next_cpu("APU", "APU", memory, "SystemMemory");
+          check_next_cpu(legacy_next_cpu_name("APU").c_str(), "APU", memory, "SystemMemory");
+          check_next_cpu("apu", "APU", memory, "SystemMemory");
+          check_next_cpu("CVU", "CVU", memory, inherited);
+          check_next_cpu(legacy_next_cpu_name("CVU").c_str(), "CVU", memory, inherited);
+          check_next_cpu("MLA", "MLA", memory, inherited);
+        }
+        compile_shared_input("APU");
+        require(count_occurrences(capture.text(), warning) == 1,
+                "a set next_cpu must warn exactly once per process");
+      }
+
+      // The model route sets its own buffers and queues; the InferOptions fields that asked
+      // for them are ignored and named in a warning on each call that changes them.
+      {
+        const auto fixture = make_preproc_fixture("ignored_infer_options");
+        const std::string warning = "ignores deprecated InferOptions fields: ";
+        {
+          StderrCapture capture;
+          (void)nodes::groups::preprocessing(fixture.tar_path, nodes::groups::InferOptions{});
+          (void)nodes::groups::infer(fixture.tar_path, nodes::groups::InferOptions{});
+          require(count_occurrences(capture.text(), warning) == 0,
+                  "default InferOptions must not warn");
+        }
+        const char* const fields[] = {"preproc_next_cpu",  "num_buffers_cvu",   "num_buffers_mla",
+                                      "queue_max_buffers", "queue_max_time_ns", "queue_leaky",
+                                      "sync_mode"};
+        {
+          nodes::groups::InferOptions one;
+          one.queue_max_buffers = 3;
+          StderrCapture capture;
+          (void)nodes::groups::infer(fixture.tar_path, one);
+          const std::string log = capture.text();
+          require(count_occurrences(log, warning) == 1, "one changed field must warn:\n" + log);
+          for (const char* field : fields) {
+            const std::size_t expected = std::strcmp(field, "queue_max_buffers") == 0 ? 1U : 0U;
+            require(count_occurrences(log, field) == expected,
+                    std::string("the warning must name only the changed field, not ") + field +
+                        ":\n" + log);
+          }
+        }
+        nodes::groups::InferOptions ignored;
+        ignored.preproc_next_cpu = "APU";
+        ignored.num_buffers_cvu = 2;
+        ignored.num_buffers_mla = 2;
+        ignored.queue_max_buffers = 3;
+        ignored.queue_max_time_ns = 1000;
+        ignored.queue_leaky = "downstream";
+        ignored.sync_mode = true;
+        StderrCapture capture;
+        (void)nodes::groups::preprocessing(fixture.tar_path, ignored);
+        (void)nodes::groups::infer(fixture.tar_path, ignored);
+        const std::string log = capture.text();
+        require(count_occurrences(log, warning) == 2,
+                "each InferOptions call with ignored fields must warn once:\n" + log);
+        for (const char* field : fields) {
+          require(count_occurrences(log, field) == 2,
+                  std::string("the InferOptions warning must name ") + field + ":\n" + log);
+        }
+        require_contains(log, "[WARN] nodes::groups::preprocessing: " + warning,
+                         "the warning must name its API");
+        require_contains(log, "[WARN] nodes::groups::infer: " + warning,
+                         "the warning must name its API");
       }
 
       // On a selected image route, normalize Auto resolves On with mean 0 and stddev 1. Neither

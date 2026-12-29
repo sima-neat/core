@@ -1,4 +1,4 @@
-// Inspect a Sample returned by a Graph: kind, tensor, fields, rank.
+// Run one frame through a Graph and check the returned TensorList: tensor count, presence, rank.
 //
 // Usage:
 //   tutorial_011_interpret_model_output
@@ -38,6 +38,7 @@ int main() {
     // END STEP
 
     // STEP inspect-sample
+    // A TensorList carries no bundle fields, so fields= is always 0 here.
     std::cout << "outputs=" << out.size() << " has_tensor=" << (!out.empty() ? "yes" : "no")
               << " fields=" << 0 << "\n";
     if (out.empty())

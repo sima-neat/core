@@ -254,7 +254,8 @@ void closed_queue_restore_wakes_every_waiter() {
   graph::runtime::BlockingQueue<int> queue;
   require(queue.push(7, 0), "The queue rejected its item");
   int reserved = 0;
-  require(queue.pop_with_restore_reservation(reserved, 0), "Could not reserve the item");
+  Clock::time_point stamp;
+  require(queue.pop_with_restore_reservation(reserved, stamp, 0), "Could not reserve the item");
   queue.close();
   std::atomic<int> started{0};
   const auto wait_for_item = [&] {
@@ -270,7 +271,7 @@ void closed_queue_restore_wakes_every_waiter() {
   bool restored = false;
   const ScopeExit wake{[&] {
     if (!restored) {
-      (void)queue.release_restore_reservation();
+      (void)queue.release_restore_reservation(stamp);
     }
     queue.close();
   }};
@@ -278,7 +279,7 @@ void closed_queue_restore_wakes_every_waiter() {
   second = std::async(std::launch::async, wait_for_item);
   wait_for_queue([&] { return started.load() == 2; }, "The waiters never started");
   std::this_thread::sleep_for(20ms);
-  restored = queue.restore_reserved_front(std::move(reserved));
+  restored = queue.restore_reserved_front(std::move(reserved), stamp);
   require(restored, "A reserved item could not be put back after the queue closed");
   require(first.wait_for(10s) == std::future_status::ready &&
               second.wait_for(10s) == std::future_status::ready,
@@ -321,21 +322,23 @@ void close_keeps_reserved_frame() {
   {
     const DirectSinkRun run;
     run.enqueue(42);
-    auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+    std::chrono::steady_clock::time_point stamp;
+    auto reserved = run.core->graph_pull_msg(kDirectSink, 0, &stamp);
     require(reserved.has_value(), "Could not reserve the queued frame");
     run.sink->close();
     Sample sample;
     PullError error;
     require(run.pull(0, sample, error) == PullStatus::Timeout,
             "A poll reported Closed while a frame was reserved");
-    require(run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved)),
+    require(run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved), stamp),
             "A reserved frame could not be put back after the output closed");
     run.require_last_frame(42);
   }
 
   const DirectSinkRun run;
   run.enqueue(43);
-  auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+  std::chrono::steady_clock::time_point stamp;
+  auto reserved = run.core->graph_pull_msg(kDirectSink, 0, &stamp);
   require(reserved.has_value(), "Could not reserve the queued frame");
   run.sink->close();
   std::atomic<bool> started{false};
@@ -349,13 +352,13 @@ void close_keeps_reserved_frame() {
   bool settled = false;
   const ScopeExit settle{[&] {
     if (!settled) {
-      (void)run.core->graph_release_sink_restore_reservation(kDirectSink);
+      (void)run.sink->release_restore_reservation(stamp);
     }
   }};
   // A pull that started before the frame was put back must still deliver it.
   wait_for_queue([&] { return started.load(); }, "The unbounded pull never started");
   std::this_thread::sleep_for(20ms);
-  settled = run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved));
+  settled = run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved), stamp);
   require(settled, "A reserved frame could not be put back after the output closed");
   const auto [status, frame_id] = waiting.get();
   require(status == PullStatus::Ok && frame_id == 43,
@@ -372,7 +375,8 @@ void settle_reservation_during_short_pull(Settle&& settle, Check&& check) {
   for (int attempt = 0; attempt < 20; ++attempt) {
     const DirectSinkRun run;
     run.enqueue(44);
-    auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+    std::chrono::steady_clock::time_point stamp;
+    auto reserved = run.core->graph_pull_msg(kDirectSink, 0, &stamp);
     require(reserved.has_value(), "Could not reserve the queued frame");
     run.sink->close();
     std::promise<Clock::time_point> started;
@@ -386,7 +390,7 @@ void settle_reservation_during_short_pull(Settle&& settle, Check&& check) {
     });
     const auto deadline = pull_started.get() + kBudget;
     std::this_thread::sleep_for(10ms);
-    settle(run, std::move(*reserved));
+    settle(run, std::move(*reserved), stamp);
     const bool before_deadline = Clock::now() < deadline;
     const auto [status, frame_id] = waiting.get();
     if (before_deadline) {
@@ -399,9 +403,11 @@ void settle_reservation_during_short_pull(Settle&& settle, Check&& check) {
 
 void close_keeps_reserved_frame_for_short_pull() {
   settle_reservation_during_short_pull(
-      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&& reserved) {
-        require(run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(reserved)),
-                "A reserved frame could not be put back after the output closed");
+      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&& reserved,
+         Clock::time_point stamp) {
+        require(
+            run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(reserved), stamp),
+            "A reserved frame could not be put back after the output closed");
       },
       [](const DirectSinkRun& run, PullStatus status, std::int64_t frame_id) {
         require(status == PullStatus::Ok && frame_id == 44,
@@ -409,8 +415,8 @@ void close_keeps_reserved_frame_for_short_pull() {
         run.require_closed();
       });
   settle_reservation_during_short_pull(
-      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&&) {
-        require(run.core->graph_release_sink_restore_reservation(kDirectSink),
+      [](const DirectSinkRun& run, runtime::RuntimeSinkQueueMsg&&, Clock::time_point stamp) {
+        require(run.sink->release_restore_reservation(stamp),
                 "The reservation could not be released");
       },
       [](const DirectSinkRun&, PullStatus status, std::int64_t) {

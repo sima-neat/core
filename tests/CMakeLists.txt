@@ -74,6 +74,7 @@ target_link_libraries(unit_boxdecode_kernel_recipe_test PRIVATE
   sima_neat sima_neat_internal_headers SimaScheduler::frontend
   SimaScheduler::ClientTestSupport)
 target_include_directories(unit_boxdecode_kernel_recipe_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+simaneat_offline_schema_test(unit_boxdecode_kernel_recipe_test)
 simaneat_add_test(NAME unit_boxdecode_kernel_recipe_test COMMAND unit_boxdecode_kernel_recipe_test)
 set_tests_properties(unit_boxdecode_kernel_recipe_test PROPERTIES
   TIMEOUT 30 LABELS "strict;unit;contracts")
@@ -660,6 +661,7 @@ set(UNIT_TESTS
   unit_sima_plugins_test
   unit_bevfusion_kernel_requests_test
   unit_bevfusion_kernel_nodes_test
+  unit_kernel_preparation_error_test
   unit_internal_edge_contract_resolver_test
   unit_terminal_output_contract_query_test
   unit_tensor_set_meta_route_contract_test
@@ -710,8 +712,22 @@ foreach(test ${UNIT_TESTS})
 
   if (NOT test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     set_property(TEST ${test} APPEND PROPERTY LABELS "unit")
+    simaneat_offline_schema_test(${test})
   endif()
 endforeach()
+
+# Exercise the optional adapter against a private tracepoint recorder.
+target_sources(unit_benchmark_measurement_contract_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+target_include_directories(unit_benchmark_measurement_contract_test BEFORE PRIVATE support/edge_trace)
+target_compile_definitions(unit_benchmark_measurement_contract_test PRIVATE
+  SIMA_NEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS=1)
+
+# Keep a provider-free control even when Core is built with edge tracepoints.
+if (SIMANEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS)
+  target_sources(unit_lttng_trace_identity_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+endif()
 
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
@@ -833,15 +849,18 @@ target_link_libraries(unit_processcvu_v2_mpk_encoding_test PRIVATE
   SimaScheduler::frontend
   )
 # Execute those requests on each backend against the test's own reference,
-# including the wide CBlock16 tile that once produced no EV74 output.
-foreach(backend ev74 a65)
-  simaneat_add_test(NAME processcvu_v2_mpk_encoding_${backend}_test
-    COMMAND unit_processcvu_v2_mpk_encoding_test --${backend})
-  simaneat_append_ctest_env(processcvu_v2_mpk_encoding_${backend}_test)
-  set_tests_properties(processcvu_v2_mpk_encoding_${backend}_test PROPERTIES
-    TIMEOUT 60 LABELS "strict;e2e;runtime;kernel-runner;modalix-only"
-    RESOURCE_LOCK "accelerator-device")
-endforeach()
+# including the wide CBlock16 tile that once produced no EV74 output. They need an
+# executable of their own: Runner refuses the EV74 in a unit test executable.
+add_pipeline_test(processcvu_v2_mpk_encoding_ev74_test
+  SOURCES unit_testing/unit_processcvu_v2_mpk_encoding_test.cpp
+  ARGS --ev74 LOCK_ACCELERATOR)
+target_link_libraries(processcvu_v2_mpk_encoding_ev74_test PRIVATE SimaScheduler::frontend)
+simaneat_add_test(NAME processcvu_v2_mpk_encoding_a65_test
+  COMMAND processcvu_v2_mpk_encoding_ev74_test --a65)
+simaneat_append_ctest_env(processcvu_v2_mpk_encoding_a65_test)
+set_tests_properties(processcvu_v2_mpk_encoding_ev74_test processcvu_v2_mpk_encoding_a65_test
+  PROPERTIES TIMEOUT 60 LABELS "strict;e2e;runtime;kernel-runner;modalix-only"
+  RESOURCE_LOCK "accelerator-device")
 
 # Exercise mutable current-frame facts with both the default reader policy and
 # the explicit legacy static-preprocess shortcut. Compact facts always refresh.
@@ -1101,9 +1120,11 @@ add_pipeline_test(kernel_runner_preproc_retention_test
 target_link_libraries(kernel_runner_preproc_retention_test PRIVATE
   sima_neat_internal_headers SimaScheduler::frontend
   )
-simaneat_add_test(NAME unit_kernel_runner_preproc_contract_test
-  COMMAND kernel_runner_preproc_retention_test --preflight-only)
-simaneat_append_ctest_env(unit_kernel_runner_preproc_contract_test)
+add_pipeline_test(unit_kernel_runner_preproc_contract_test
+  SOURCES e2e_testing/kernel_runner_preproc_retention_test.cpp
+  ARGS --preflight-only)
+target_link_libraries(unit_kernel_runner_preproc_contract_test PRIVATE SimaScheduler::frontend)
+simaneat_offline_schema_test(unit_kernel_runner_preproc_contract_test)
 set_tests_properties(unit_kernel_runner_preproc_contract_test PROPERTIES
   TIMEOUT 30 LABELS "strict;unit;contracts")
 set_tests_properties(kernel_runner_preproc_retention_test PROPERTIES

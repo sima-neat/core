@@ -3,7 +3,6 @@
 
 #include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/RunCore.h"
-#include "pipeline/runtime/RunInternal.h"
 
 #include <gst/gst.h>
 
@@ -246,18 +245,10 @@ void configure_lttng_trace_pipeline(GstElement* pipeline,
                                   measurement_epoch, configured_instances);
 }
 
-void apply_lttng_trace_identity(const Run& run, const std::vector<GraphNodeMetrics>& nodes,
-                                std::uint64_t run_id_hash, std::uint64_t graph_id_hash, bool enable,
-                                bool enable_message_events, std::uint64_t measurement_epoch,
-                                std::vector<std::string>* configured_instances) {
-  apply_lttng_trace_identity(run_internal::core(run), nodes, run_id_hash, graph_id_hash, enable,
-                             enable_message_events, measurement_epoch, configured_instances);
-}
-
-void apply_lttng_trace_identity(const std::shared_ptr<const runtime::RunCore>& core,
+void apply_lttng_trace_identity(const std::shared_ptr<runtime::RunCore>& core,
                                 const std::vector<GraphNodeMetrics>& nodes,
                                 std::uint64_t run_id_hash, std::uint64_t graph_id_hash, bool enable,
-                                bool enable_message_events, std::uint64_t measurement_epoch,
+                                std::uint64_t measurement_epoch,
                                 std::vector<std::string>* configured_instances) {
   if (!core) {
     return;
@@ -279,11 +270,9 @@ void apply_lttng_trace_identity(const std::shared_ptr<const runtime::RunCore>& c
     return;
   }
 
-  auto& execution = const_cast<runtime::ExecutionGraphRuntime&>(core->graph_execution());
-  execution.message_trace_enabled.store(false, std::memory_order_release);
+  auto& execution = core->graph_execution();
   execution.trace_run_id_hash.store(enable ? run_id_hash : 0, std::memory_order_relaxed);
   execution.trace_graph_id_hash.store(enable ? graph_id_hash : 0, std::memory_order_relaxed);
-  execution.message_trace_enabled.store(enable && enable_message_events, std::memory_order_release);
   std::unordered_map<std::size_t, std::vector<const GraphNodeMetrics*>> nodes_by_segment;
   for (const GraphNodeMetrics& node : nodes) {
     nodes_by_segment[node.pipeline_segment_id].push_back(&node);
