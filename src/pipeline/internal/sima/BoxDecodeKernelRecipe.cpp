@@ -1044,12 +1044,17 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       wire = BoxDecodeWireFormat::Pose;
     }
     if (masks) {
-      outputs.push_back({{p.topk, 160, 160}, k::DType::UInt8});
-      wire = BoxDecodeWireFormat::Masks;
-    }
-    if (seg_pose) {
-      outputs.push_back({{p.topk, keypoints, 3}, k::DType::Float32});
-      wire = BoxDecodeWireFormat::MasksPose;
+      // The mask prototype grid sets the mask size. 160x160 keeps the headerless wire.
+      const auto& basis = inputs[count - 1].tensor.shape;
+      const auto mask_h = basis[0], mask_w = basis[1];
+      const bool headerless = mask_h == 160 && mask_w == 160;
+      outputs.push_back({{p.topk, mask_h, mask_w}, k::DType::UInt8});
+      if (seg_pose) {
+        outputs.push_back({{p.topk, keypoints, 3}, k::DType::Float32});
+        wire = headerless ? BoxDecodeWireFormat::MasksPose : BoxDecodeWireFormat::MasksPoseV1;
+      } else {
+        wire = headerless ? BoxDecodeWireFormat::Masks : BoxDecodeWireFormat::MasksV1;
+      }
     }
     std::vector<k::TensorSpec> tensors;
     for (const auto& in : inputs)
@@ -1143,15 +1148,15 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         inspection.outputs()[i].shape != outputs[i].shape ||
         !std::holds_alternative<k::Contiguous>(inspection.outputs()[i].layout))
       invalid("provider result differs from the requested canonical output contract");
-  // YOLO26 masks are already complete bytes, including ROI complements and
+  // Kernel masks are already complete bytes, including ROI complements and
   // unused capacity. Write them into the public wire suffix directly. The
-  // dependent ordinary Boxes serializer writes only its disjoint prefix; it
-  // never borrows a mask input or needs an input/output alias exception.
-  // Segment Anything masks (every byte written per run) follow the V1 header prefix.
-  const bool sam_masks = wire == BoxDecodeWireFormat::MasksV1;
-  const bool direct_masks = sam_masks || (p.decode_type == BoxDecodeType::YoloV26Seg &&
-                                          wire == BoxDecodeWireFormat::Masks);
-  const bool boxes_prefix = direct_masks && !sam_masks;
+  // dependent serializer (ordinary Boxes for headerless YOLO26, else the V1
+  // header prefix) writes only its disjoint prefix; it never borrows a mask
+  // input or needs an input/output alias exception.
+  const bool boxes_prefix =
+      p.decode_type == BoxDecodeType::YoloV26Seg && wire == BoxDecodeWireFormat::Masks;
+  const bool direct_masks = boxes_prefix || wire == BoxDecodeWireFormat::MasksV1 ||
+                            wire == BoxDecodeWireFormat::MasksPoseV1;
   const auto publication = prepare_boxdecode_publication(
       boxes_prefix ? BoxDecodeWireFormat::Boxes : wire,
       std::span<const k::TensorSpec>(outputs).first(boxes_prefix ? 4 : outputs.size()));
@@ -1172,7 +1177,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
   const auto decode_member = build.recipe->members.size();
   auto publication_inputs = decode.outputs;
   if (direct_masks)
-    publication_inputs.resize(4);
+    publication_inputs.erase(publication_inputs.begin() + 4);
   build.recipe->members.push_back(std::move(decode));
   build.recipe->members.push_back(
       {publication.executable, std::move(publication_inputs), {{0, 0}}, {decode_member}, {}});
