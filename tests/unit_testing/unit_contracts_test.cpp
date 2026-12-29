@@ -67,6 +67,8 @@ int main() {
 
     simaai::neat::ValidationReport report;
     report.add_info("test", "NOTE", "info");
+    require(report.info_count() == 1 && report.warning_count() == 0,
+            "Info should increment only the info count");
     report.add_warning("test", "SOFT", "warning");
     require(report.ok() && !report.has_errors(), "Info and warnings should not fail the report");
     require(report.info_count() == 1 && report.warning_count() == 1 && report.error_count() == 0,
