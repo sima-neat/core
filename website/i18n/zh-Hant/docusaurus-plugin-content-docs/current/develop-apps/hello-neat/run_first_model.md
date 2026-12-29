@@ -141,6 +141,10 @@ outputs = model.run([tensor], timeout_ms=2000)
 </CodeTab>
 </CodeTabs>
 
+:::note 保留多個結果
+輸出張量可能會共用模型的緩衝區。如果您的程式會保留多次 `run(...)` 呼叫的結果，請參閱[保留結果](/develop-apps/development-workflow/model#keep-results)。
+:::
+
 ### 4. 讀取檢測數量 {#step-read}
 
 由於已設定 `decode_type`，因此第一個輸出張量包含已解碼的框。BBOX 張量以一個 `uint32` 檢測數量開始，因此我們讀取其前四個位元組。完整的序列格式（每個框的座標、分數和類別）已在 [從模型輸出的結果中讀取檢測框](/tutorials/read-detection-boxes) 中說明。

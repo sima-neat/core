@@ -61,7 +61,7 @@ Framework errors use stable code families:
 | `codec.encode_failed` | Encoder could not encode the supplied frames | Verify input format, resolution, and encoder settings |
 | `resource.memory_allocation_failed` | A required memory allocation failed | Reduce workload memory use and free memory used by other applications or pipelines |
 | `resource.device_memory_exhausted` | Device DMA/CMA allocation failed | Reduce concurrent streams, resolution, or buffering |
-| `resource.output_pool_exhausted` | All output buffers remain in use | Release zero-copy outputs or use owned copies |
+| `resource.output_pool_exhausted` | Output buffers are in use, or too few zero-copy output loans are free to return a queued output | Release zero-copy outputs and their mappings, or use owned copies |
 | `resource.buffer_too_small` | A buffer is smaller than its declared payload | Correct dimensions/stride or allocate the required bytes |
 | `resource.disk_full` | A write failed because storage is full | Free space or choose another destination |
 | `infra.dispatcher_unavailable` | Accelerator runtime cannot be acquired | Stop competing workloads and verify DevKit compatibility |
@@ -79,7 +79,9 @@ still signals ordinary refusal, such as backpressure or input-side closure, not 
 A refused `Run::run` or `Model::Runner::run` submission throws `NeatError` with the code of the
 terminal error when there is one, otherwise `runtime.push`. Waiting for output is unchanged: a
 timeout or a closed stream throws `std::runtime_error` (`RuntimeError` in Python), and a terminal
-error while waiting keeps its own report.
+error while waiting keeps its own report. When earlier zero-copy outputs keep a queued output from
+being returned, the text of the timeout and `PullError.code` carry
+`resource.output_pool_exhausted`.
 
 Production messages intentionally omit GStreamer internals. Plugin debug
 verbosity adds the raw GError domain/code, element factory, message, and

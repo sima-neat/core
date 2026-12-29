@@ -60,7 +60,7 @@ sidebar_position: 9
 | `codec.encode_failed` | 編碼器無法編碼提供的影格 | 請檢查輸入格式、解析度和編碼器設定 |
 | `resource.memory_allocation_failed` | 必要的記憶體設定失敗 | 減少工作負載的記憶體使用量，並釋放其他應用程式或管線所使用的記憶體 |
 | `resource.device_memory_exhausted` | 裝置 DMA/CMA 分配失敗 | 減少同時串流、解析度或緩衝區大小 |
-| `resource.output_pool_exhausted` | 所有輸出緩衝區仍在使用中 | 釋放零拷貝輸出或使用擁有的副本 |
+| `resource.output_pool_exhausted` | 輸出緩衝區正在使用中，或可用的零拷貝輸出借用額度不足，無法傳回佇列中的輸出 | 釋放零拷貝輸出及其對映，或使用擁有的副本 |
 | `resource.buffer_too_small` | 緩衝區小於其宣告的有效載體大小 | 請修正尺寸/步幅，或設定所需的位元組數 |
 | `resource.disk_full` | 由於儲存空間已滿，寫入作業失敗 | 請釋放更多空間或選擇其他目的地 |
 | `infra.dispatcher_unavailable` | 無法取得加速器的執行階段 | 請停止其他正在執行的工作負載，並驗證 DevKit 的相容性 |
@@ -77,6 +77,8 @@ sidebar_position: 9
 `Run::run` 或 `Model::Runner::run` 的提交遭拒時會擲出 `NeatError`；若有終止錯誤則使用其錯誤碼，
 否則使用 `runtime.push`。等待輸出的行為不變：逾時或串流關閉會擲出 `std::runtime_error`
 （Python 中為 `RuntimeError`），等待期間的終止錯誤則保留其原本的報告。
+若先前的零拷貝輸出導致佇列中的輸出無法傳回，逾時的文字和 `PullError.code` 會帶有
+`resource.output_pool_exhausted`。
 
 生產訊息會故意省略 GStreamer 內部細節。外掛程式除錯詳細程度會新增原始 GError 網域/程式碼、元素工廠、訊息和結構化外掛程式詳細資訊。已識別的憑證和 URL 秘密參數（包括 URI 使用者資訊、`auth`、`playback-token`、`hdnts`、`stream-key` 和 `tkn`）在儲存任何形式的資料之前都會被刪除。面向報告的管線字串、節點片段、重現命令和序列化的 JSON 會被刪除，而不會更改內部保存的可執行管線。
 

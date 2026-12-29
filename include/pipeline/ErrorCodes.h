@@ -107,7 +107,8 @@ inline constexpr const char* kEncodeFailed = "codec.encode_failed";
 inline constexpr const char* kMemoryAllocationFailed = "resource.memory_allocation_failed";
 /// Contiguous device DMA/CMA memory is exhausted.
 inline constexpr const char* kDeviceMemoryExhausted = "resource.device_memory_exhausted";
-/// A plugin could not acquire an output buffer from its pool.
+/// Output buffers are in use: a plugin could not acquire one from its pool, or a pull could not
+/// lend a queued output while earlier zero-copy outputs are held.
 inline constexpr const char* kOutputPoolExhausted = "resource.output_pool_exhausted";
 /// A supplied or allocated buffer is smaller than the required payload.
 inline constexpr const char* kBufferTooSmall = "resource.buffer_too_small";

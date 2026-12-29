@@ -297,6 +297,71 @@ In Python, pass a list or tuple of inputs. `model.run([tensor])` means “one mo
 
 C++ builds with OpenCV support also expose `model.run(std::vector<cv::Mat>{frame}, timeout_ms)`. Use the explicit `Tensor::from_cv_mat(...)` path when the example must state pixel format or memory ownership.
 
+### Keep results {#keep-results}
+
+The tensors that `model.run(...)` returns can share the runner's output buffers. This is the case for DMA-BUF outputs and for outputs from Neat's own CPU output pools. The runner lends a limited number of results at a time: `queue_depth` + 2, which is six with default options for a model such as YOLOv8s. A model whose outputs are already independent copies has no such limit.
+
+A result returns its loans when you release all of its tensors and their mappings. The next result needs free loans for all of its tensors, so releasing one tensor of a kept result may not be enough. While too few loans are free, the next call waits. When its timeout ends, it raises `RuntimeError` (`std::runtime_error` in C++) with a text that starts with `[resource.output_pool_exhausted]`. With `timeout_ms=-1`, it waits until enough loans are free.
+
+Release each result before the next call, or keep copies:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+std::vector<simaai::neat::TensorList> kept;
+for (const auto& tensor : tensors) {
+  simaai::neat::TensorList copies;
+  for (const auto& output : model.run(simaai::neat::TensorList{tensor}, /*timeout_ms=*/2000))
+    copies.push_back(output.clone());
+  kept.push_back(std::move(copies));
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+kept = []
+for tensor in tensors:
+    kept.append([t.clone() for t in model.run([tensor], timeout_ms=2000)])
+```
+
+</CodeTab>
+</CodeTabs>
+
+`clone()` always makes an independent copy. `cpu()` returns a tensor that the CPU can already read without copying it, so that tensor keeps its loan. The `copy` argument of `Model.run` in Python applies to the input.
+
+To get copies from every call, or to lend more results at a time, build a runner:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.output_memory = simaai::neat::OutputMemory::Owned;  // or: options.queue_depth = 10;
+auto runner = model.build(simaai::neat::TensorList{tensor}, {}, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.output_memory = pyneat.OutputMemory.Owned  # or: options.queue_depth = 10
+runner = model.build([tensor], run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Owned` returns CPU copies, so do not use it for outputs that need DSP placement. A larger `queue_depth` also deepens the input and edge queues. For a program that stays with `model.run(...)`, set the environment variable `SIMA_OUTPUT_MEMORY_DEFAULT=owned`. See "Retain and release DMA-BUF outputs" in [Run a Graph](/develop-apps/development-workflow/pipeline).
+
+After this timeout, release the kept results first:
+
+- With `model.run(...)`, call it again. The next call builds a new runner.
+- On a runner you built, the input was accepted, and another `run()` submits another input. Drain the outstanding outputs with `pull()` before the next `run()`, or rebuild the runner if you cannot tell which outputs remain. With exactly one outstanding input, one `pull()` is enough.
+
 ## Work with multiple inputs and batches
 
 A model can have multiple input ports, a compiled batch size, or both. Do not mix those concepts:

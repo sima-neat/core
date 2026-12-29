@@ -60,7 +60,7 @@ sidebar_position: 9
 | `codec.encode_failed` | 제공된 프레임을 인코딩할 수 없습니다. | 입력 형식, 해상도 및 인코더 설정을 확인하십시오. |
 | `resource.memory_allocation_failed` | 필요한 메모리 할당에 실패했습니다. | 워크로드의 메모리 사용량을 줄이고 다른 애플리케이션 또는 파이프라인에서 사용 중인 메모리를 확보하십시오. |
 | `resource.device_memory_exhausted` | 장치 DMA/CMA 할당 실패 | 동시에 처리하는 스트림 수, 해상도 또는 버퍼링을 줄이십시오. |
-| `resource.output_pool_exhausted` | 모든 출력 버퍼가 사용 중입니다. | 제로 복사 출력을 해제하거나 소유된 복사본을 사용하세요. |
+| `resource.output_pool_exhausted` | 출력 버퍼가 사용 중이거나, 큐에 있는 출력을 반환하기 위한 제로 복사 출력 대여가 부족합니다. | 제로 복사 출력과 그 매핑을 해제하거나 소유된 복사본을 사용하세요. |
 | `resource.buffer_too_small` | 버퍼의 크기가 선언된 페이로드보다 작습니다. | 올바른 차원/스트라이드를 지정하거나 필요한 바이트 수를 할당하십시오. |
 | `resource.disk_full` | 저장 공간이 부족하여 쓰기 작업이 실패했습니다. | 여유 공간을 확보하거나 다른 저장 위치를 선택하세요. |
 | `infra.dispatcher_unavailable` | 가속 런타임을 가져올 수 없습니다. | 경쟁하는 워크로드를 중지하고 호환성을 확인하십시오. DevKit |
@@ -77,6 +77,8 @@ C++ 및 Python 상수 이름과 이전의 대략적인 코드와 일치하는 �
 `Run::run` 또는 `Model::Runner::run`의 제출이 거부되면 `NeatError`가 발생하며, 종료 오류가 있으면
 그 코드를, 없으면 `runtime.push`를 사용합니다. 출력 대기는 바뀌지 않았습니다. 시간 초과나 스트림 종료는
 `std::runtime_error`(Python에서는 `RuntimeError`)를 발생시키고, 대기 중의 종료 오류는 자체 보고서를 유지합니다.
+이전의 제로 복사 출력 때문에 큐에 있는 출력을 반환할 수 없으면 시간 초과 텍스트와 `PullError.code`에
+`resource.output_pool_exhausted`가 표시됩니다.
 
 프로덕션 메시지는 의도적으로 GStreamer 내부 정보를 생략합니다. 플러그인 디버그 상세 수준을 높이면 원시 GError 도메인/코드, 요소 팩토리, 메시지 및 구조화된 플러그인 세부 정보가 추가됩니다. URI 사용자 정보, `auth`, `playback-token`, `hdnts`, `stream-key` 및 `tkn`을 포함한 인식된 자격 증명 및 URL 비밀 매개변수는 두 가지 형식으로 저장되기 전에 삭제됩니다. 보고서에 표시되는 파이프라인 문자열, 노드 조각, 재현 명령 및 직렬화된 JSON은 내부적으로 유지되는 실행 가능한 파이프라인을 변경하지 않고 삭제됩니다.
 

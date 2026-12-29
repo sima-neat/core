@@ -111,6 +111,17 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
+constexpr std::string_view kLoanRetryAdvice = "; release older zero-copy outputs and retry";
+constexpr auto kOutputLoanHint =
+    "A queued output could not be delivered because too few zero-copy output loans are free. "
+    "Outputs that are still alive hold them: results the application kept, their mappings, a "
+    "downstream consumer, or earlier outputs of this call. Release them, or keep Tensor::clone() "
+    "copies. A Run or Model runner built with RunOptions::output_memory = OutputMemory::Owned "
+    "returns CPU copies (not for outputs that need DSP placement); a larger "
+    "RunOptions::queue_depth lends more outputs and also deepens input and edge queues. The input "
+    "of this call was accepted and another run() submits another input: on a Run or Model runner, "
+    "drain outstanding outputs with pull() before submitting more inputs, or rebuild the runner "
+    "if you cannot establish which outputs remain.";
 
 } // namespace
 
@@ -205,10 +216,10 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Ok;
     }
 
-    const std::string message =
+    std::string message =
         label + ": " +
-        (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
-        "; release older zero-copy outputs and retry";
+        (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error);
+    message.append(kLoanRetryAdvice);
     if (!reserved.restore(std::move(*queued))) {
       pipeline_internal::error_util::set_pull_error(
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
@@ -227,7 +238,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     }
     warn_if_graph_output_loan_stalled(core, node_id, message);
     if (timeout_ms == 0 || !runtime::pause_before_retry(deadline)) {
-      pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
+      pipeline_internal::error_util::set_pull_error(err, error_codes::kOutputPoolExhausted,
+                                                    message);
       return PullStatus::Timeout;
     }
   }
@@ -297,8 +309,19 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
   const std::string hint =
       "inspect the attached GraphReport diagnostics for the first terminal error.";
   if (status == PullStatus::Timeout) {
-    throw std::runtime_error(decorate_with_error_code(
-        code, with_hint(std::string(tag) + ": timeout waiting for output (status=Timeout)", hint)));
+    std::string summary = std::string(tag) + ": timeout waiting for output (status=Timeout)";
+    if (code == error_codes::kOutputPoolExhausted) {
+      // The pull's advice to retry is left out: another run() submits another input.
+      std::string_view cause = err.message;
+      const std::string prefix = "[" + code + "] ";
+      if (cause.starts_with(prefix))
+        cause.remove_prefix(prefix.size());
+      if (cause.ends_with(kLoanRetryAdvice))
+        cause.remove_suffix(kLoanRetryAdvice.size());
+      summary.append(": ").append(cause);
+      throw std::runtime_error(decorate_with_error_code(code, with_hint(summary, kOutputLoanHint)));
+    }
+    throw std::runtime_error(decorate_with_error_code(code, with_hint(summary, hint)));
   }
   if (status == PullStatus::Closed) {
     if (!last_err.empty()) {
@@ -769,10 +792,10 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     if (acquire_output_loan &&
         !attach_public_holder_loan_or_error(*st, st->pipeline.out_queue.front(), &loan_error)) {
       const std::string& segment = st->pipeline.loan_stall_label;
-      const std::string message =
+      std::string message =
           "Run::pull" + (segment.empty() ? std::string() : " (" + segment + ")") + ": " +
-          (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
-          "; release older zero-copy outputs and retry";
+          (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error);
+      message.append(kLoanRetryAdvice);
       warn_if_loan_stalled(st->pipeline.loan_stall, st->pipeline.loan_stall_warn_after, message);
 
       const std::string loop_err = error_before_queued_output();
@@ -794,14 +817,14 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
 
       if (timeout_ms == 0) {
         lock.unlock();
-        set_terminal_error(error_codes::kRuntimePull, message);
+        set_terminal_error(error_codes::kOutputPoolExhausted, message);
         return PullStatus::Timeout;
       }
       if (timeout_ms > 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= *deadline) {
           lock.unlock();
-          set_terminal_error(error_codes::kRuntimePull, message);
+          set_terminal_error(error_codes::kOutputPoolExhausted, message);
           return PullStatus::Timeout;
         }
         const auto remaining =

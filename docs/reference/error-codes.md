@@ -23,6 +23,7 @@ unchanged, but code that compares exact error strings may need to migrate:
 | `misconfig.caps` for a runtime GStreamer negotiation error | `misconfig.media_caps`, or `misconfig.media_format` when only the format is incompatible | Handle the media code. Keep `misconfig.caps` only for framework validation of caps overrides and adjacent Node contracts. |
 | `build.parse_launch` for every `gst_parse_launch` failure | `build.plugin_missing`, `build.property_invalid`, or `build.pipeline_syntax` | Handle the specific build codes. Keep `build.parse_launch` as the fallback for an unclassified parser failure. |
 | `runtime.pull` for a propagated bus failure | The root-cause code, such as `misconfig.media_caps`, `io.rtsp_connection_failed`, or `resource.output_pool_exhausted` | Handle the root-cause codes and keep a default branch. `runtime.pull` remains the fallback for a local pull failure with no specific cause. |
+| `runtime.pull` for a pull or `run()` timeout caused by kept zero-copy outputs | `resource.output_pool_exhausted` in `PullError.code` and in the message prefix | Release the kept outputs, or keep copies. The status is still `PullStatus::Timeout`, and `run()` still throws `std::runtime_error` (`RuntimeError` in Python). See [Keep results](/develop-apps/development-workflow/model#keep-results). |
 
 `Run::push` and `Run::try_push` now report explicit submission errors as `NeatError`. Use
 `misconfig.input_shape` for missing inputs or the wrong input count, `misconfig.pipeline_shape`
@@ -34,7 +35,9 @@ If there is no more specific error, `Run::last_error()` explains that input-side
 
 `Run::run` and `Model::Runner::run` use the same codes for input validation and submission.
 For example, submitting to a run after `close_input()` raises `NeatError` with `runtime.push`
-if there is no more specific cause. Errors while waiting for output, including timeouts, are unchanged.
+if there is no more specific cause. Errors while waiting for output, including timeouts, are
+unchanged, except that a timeout caused by kept zero-copy outputs now carries
+`resource.output_pool_exhausted`.
 
 Invalid inference terminal and preprocessing settings now raise `NeatError` at the same validation
 point as before. So do invalid options of the video groups `RtspEncodedInput`, `RtspDecodedInput`,
@@ -182,7 +185,7 @@ same code and `GraphReport` can surface when the first input materializes the se
 | --- | --- | --- |
 | `resource.memory_allocation_failed` | A required memory allocation fails without a device-specific cause. | Reduce stream count, resolution, or buffering, and free memory used by other workloads. |
 | `resource.device_memory_exhausted` | Contiguous device DMA/CMA memory is exhausted. | Reduce concurrent streams, input resolution, or buffer depth. |
-| `resource.output_pool_exhausted` | All output buffers remain in use. | Release zero-copy outputs promptly or use owned copies. |
+| `resource.output_pool_exhausted` | Output buffers are in use, or too few zero-copy output loans are free to return a queued output. | Release zero-copy outputs and their mappings, or use owned copies. |
 | `resource.buffer_too_small` | A buffer is smaller than its declared frame or tensor payload. | Correct upstream dimensions and stride, or allocate the required number of bytes. |
 | `resource.disk_full` | A write fails because the destination has insufficient free space. | Free space or choose another destination. |
 

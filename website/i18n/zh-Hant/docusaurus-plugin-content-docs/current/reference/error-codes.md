@@ -19,6 +19,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.caps` 會導致在執行階段發生的 GStreamer 協商錯誤 | `misconfig.media_caps`，或者僅當格式不相容時，會發生 `misconfig.media_format` | 處理媒體程式碼。僅將 `misconfig.caps` 保留用於框架驗證，以驗證 caps 覆寫和相鄰節點合約。|
 | 每個 `gst_parse_launch` 失敗都匹配 `build.parse_launch` | `build.plugin_missing`、`build.property_invalid` 或 `build.pipeline_syntax` | 處理特定的建構錯誤碼。將 `build.parse_launch` 作為未分類的解析器失敗的後備方案。 |
 | 對於傳播的匯流排故障，執行 `runtime.pull` |。根本原因代碼，例如 `misconfig.media_caps`、`io.rtsp_connection_failed` 或 `resource.output_pool_exhausted` |。處理這些根本原因代碼，並保留一個預設分支。`runtime.pull` 仍然是針對沒有特定原因的本地拉取失敗的後備方案。|
+| 因保留零拷貝輸出而導致拉取或 `run()` 逾時的 `runtime.pull` | `PullError.code` 和訊息前綴中的 `resource.output_pool_exhausted` | 釋放保留的輸出，或保留副本。狀態仍為 `PullStatus::Timeout`，`run()` 仍會擲出 `std::runtime_error`（Python 中為 `RuntimeError`）。請參閱[保留結果](/develop-apps/development-workflow/model#keep-results)。 |
 
 `Run::push` 和 `Run::try_push` 明確拒絕提交時，現在會擲出 `NeatError`。
 輸入缺失或數量錯誤時使用 `misconfig.input_shape`，輸入端點缺失或不明確時使用
@@ -29,7 +30,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 
 `Run::run` 和 `Model::Runner::run` 對輸入驗證與提交使用相同的錯誤代碼。
 例如，呼叫 `close_input()` 後提交輸入，如果沒有更明確的原因，就會擲出代碼為 `runtime.push`
-的 `NeatError`。等待輸出時發生的錯誤（包括逾時）維持不變。
+的 `NeatError`。等待輸出時發生的錯誤（包括逾時）維持不變，
+但因保留零拷貝輸出而導致的逾時現在會帶有 `resource.output_pool_exhausted`。
 
 無效的推論終止階段與前處理設定，會在原有的驗證時點擲出 `NeatError`。視訊群組
 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`，以及工廠函式
@@ -172,7 +174,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | --- | --- | --- |
 | `resource.memory_allocation_failed` | 必要的記憶體設定失敗，且沒有特定裝置原因。| 減少串流數量、解析度或緩衝區大小，並釋放其他工作負載所使用的記憶體。|
 | `resource.device_memory_exhausted` | 裝置的連續 DMA/CMA 記憶體已用盡。| 減少同時處理的串流、輸入解析度或緩衝區深度。|
-| `resource.output_pool_exhausted` | 所有輸出緩衝區仍在使用中。| 請盡快釋放零拷貝輸出，或使用擁有權的副本。|
+| `resource.output_pool_exhausted` | 輸出緩衝區正在使用中，或可用的零拷貝輸出借用額度不足，無法傳回佇列中的輸出。| 請釋放零拷貝輸出及其對映，或使用擁有權的副本。|
 | `resource.buffer_too_small` | 緩衝區小於其宣告的框架或張量有效載荷。| 請修正上游的維度和步幅，或設定所需的位元組數。|
 | `resource.disk_full` | 寫入作業失敗，因為目的地沒有足夠的可用空間。| 請釋放可用空間或選擇另一個目的地。|
 

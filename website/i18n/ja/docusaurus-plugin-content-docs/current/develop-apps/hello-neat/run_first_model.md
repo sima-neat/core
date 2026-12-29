@@ -141,6 +141,10 @@ outputs = model.run([tensor], timeout_ms=2000)
 </CodeTab>
 </CodeTabs>
 
+:::note 複数の結果を保持する
+出力テンソルは、モデルのバッファーを共有することがあります。複数の `run(...)` 呼び出しの結果を保持するプログラムでは、[結果を保持する](/develop-apps/development-workflow/model#keep-results)を参照してください。
+:::
+
 ### 4. 検出数の読み込み {#step-read}
 
 `decode_type` が設定されているため、最初の出力テンソルにはデコードされたバウンディングボックスが含まれます。BBOXテンソルは、`uint32` 形式の検出数で始まり、最初の4バイトを読み取ります。完全なワイヤー形式（ボックスごとの座標、スコア、クラス）については、[モデルの出力から検出ボックスを読み取る](/tutorials/read-detection-boxes) を参照してください。

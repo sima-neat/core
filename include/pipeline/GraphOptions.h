@@ -474,17 +474,20 @@ enum class SampleKind {
  */
 enum class PullStatus {
   Ok,      ///< A sample is available in the output parameter.
-  Timeout, ///< The wait elapsed without a sample arriving.
+  Timeout, ///< The wait elapsed without delivering a sample; `PullError` may name the cause.
   Closed,  ///< The pipeline has reached EOS; no more samples will come.
   Error,   ///< A runtime error occurred; check the optional `PullError`.
 };
 
 /**
- * @brief Structured error returned by `Run::pull()` when status is `Error`.
+ * @brief Structured error returned by `Run::pull()` when status is `Error`, or `Timeout` with a
+ * known cause.
  *
  * The `code` field is a machine-triage value from `pipeline/ErrorCodes.h`. The `message` is a
  * human-readable string (typically prefixed with `[code]`). The optional `report` carries the
- * full structured `GraphReport` for severe runtime/plugin failures.
+ * full structured `GraphReport` for severe runtime/plugin failures. A `Timeout` caused by kept
+ * zero-copy outputs has the code `resource.output_pool_exhausted` and no `report`; the output
+ * stays queued.
  * @ingroup diagnostics
  */
 struct PullError {

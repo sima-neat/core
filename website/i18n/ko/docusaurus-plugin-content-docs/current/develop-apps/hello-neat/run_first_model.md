@@ -141,6 +141,10 @@ outputs = model.run([tensor], timeout_ms=2000)
 </CodeTab>
 </CodeTabs>
 
+:::note 두 개 이상의 결과 보관
+출력 텐서는 모델의 버퍼를 공유할 수 있습니다. 프로그램이 여러 `run(...)` 호출의 결과를 보관한다면 [결과 보관](/develop-apps/development-workflow/model#keep-results)을 참조하십시오.
+:::
+
 ### 4. 감지 개수 읽기 {#step-read}
 
 `decode_type`이 설정되었으므로, 첫 번째 출력 텐서에는 디코딩된 박스 정보가 포함됩니다. BBOX 텐서는 `uint32` 형식의 감지 개수로 시작하므로, 처음 4바이트를 읽습니다. 전체 와이어 형식(박스별 좌표, 점수 및 클래스)은 [모델 출력에서 객체 감지 영역을 읽습니다.](/tutorials/read-detection-boxes)에서 다룹니다.
