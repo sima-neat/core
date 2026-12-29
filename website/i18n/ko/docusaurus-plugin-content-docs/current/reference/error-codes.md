@@ -115,7 +115,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 | `misconfig.tensor_dtype_missing` | 텐서 계약에서 데이터 유형 또는 형식이 누락되었습니다. | 상위 텐서 계약에서 지원되는 데이터 유형을 선언하십시오. |
 | `misconfig.option_out_of_range` | 모델, 전처리 또는 노드 옵션 값이 지원되지 않습니다. | 진단에서 안내하는 지원 값 또는 범위를 사용하십시오. |
 | `misconfig.kernel_request` | 커널 요청이 연산 계약을 충족하지 않습니다. | 스테이지를 준비하기 전에 진단에 표시된 텐서 사양이나 매개변수를 수정하세요. |
-| `misconfig.kernel_unsupported` | 커널 구현 또는 실행 대상이 요청을 지원하지 않습니다. | 서로 호환되는 런타임과 펌웨어에서 지원하는 구현, 대상, 형식을 선택하세요. |
+| `misconfig.kernel_unsupported` | 커널 구현 또는 실행 대상이 요청을 지원하지 않거나 EV74 펌웨어가 Neat Library와 일치하지 않습니다. | 서로 호환되는 런타임과 펌웨어에서 지원하는 구현, 대상, 형식을 선택하세요. 펌웨어가 일치하지 않으면 [문제 해결](/reference/troubleshooting#firmware-mismatch)을 참조하세요. |
 
 ## 빌드 실패
 

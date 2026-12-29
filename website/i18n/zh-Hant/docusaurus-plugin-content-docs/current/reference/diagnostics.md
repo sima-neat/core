@@ -35,7 +35,7 @@ sidebar_position: 9
 | `misconfig.tensor_dtype_missing` | 張量合約缺少 dtype/格式 | 在上游合約中宣告一個受支援的張量 dtype |
 | `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援 | 使用診斷訊息指出的支援值或範圍 |
 | `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
-| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求，或 EV74 韌體與 Neat Library 不相符。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。如果韌體不相符，請參閱[疑難排解](/reference/troubleshooting#firmware-mismatch)。 |
 | `build.parse_launch` | 一個 `gst_parse_launch` 失敗不再有更具體的分類。 | 請檢查附件中的報告，以了解語法分析器的上下文。 |
 | `build.pipeline_syntax` | 自訂 GStreamer 片段語法無效 | 使用 `gst-launch-1.0` 修正並驗證片段 |
 | `build.plugin_missing` | 一個必要的 GStreamer 元件或編解碼器外掛程式未安裝。 | 安裝/更換後，請檢查。 `gst-inspect-1.0` |
