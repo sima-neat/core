@@ -67,6 +67,7 @@ asan_ubsan_tests=(
   unit_nodes_test
   unit_outputspec_test
   unit_pipeline_internal_build_test
+  unit_rtsp_encoded_input_group_test
   unit_graph_naming_transform_test
   unit_model_infer_output_name_test
   unit_model_input_spec_contract_test
