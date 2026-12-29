@@ -1,6 +1,6 @@
 ---
 title: "EV74 視覺前端節點"
-description: "FeatureHistogram、GriderFast、TrackDescriptor 與 TrackKLT 的公開 Graph 契約"
+description: "FeatureHistogram、GriderFast、TrackDescriptor、TrackKLT 與 MetoakDepth 的公開 Graph 契約"
 sidebar_position: 8
 ---
 
@@ -16,10 +16,11 @@ sidebar_position: 8
 | `nodes::GriderFast` / `pyneat.nodes.grider_fast` | 網格分布的 FAST 特徵點 |
 | `nodes::TrackDescriptor` / `pyneat.nodes.track_descriptor` | FAST 特徵點與 BRIEF 描述子 |
 | `nodes::TrackKLT` / `pyneat.nodes.track_klt` | 金字塔 KLT 追蹤及選用的目前影格特徵偵測 |
+| `nodes::MetoakDepth` (僅 C++) | 接收六個具名張量，輸出 RGB、深度與 XYZ；不擷取相機影像 |
 
 ## 張量契約
 
-影像張量的邏輯形狀是 `[B,H,W]`，其中 `B` 為 `batch_size`。不要將批次併入影像高度。裝置輸入可使用獨立配置或有效的共用儲存檢視，不需要 CPU 複製的替代方案。
+下表四個支援批次的節點使用邏輯形狀為 `[B,H,W]` 的影像張量，其中 `B` 為 `batch_size`。請勿將批次維度併入影像高度。裝置上的輸入可以使用獨立配置的記憶體或有效的共用儲存檢視，不需要透過 CPU 複製。Metoak 的批次大小固定為 1，輸入沒有前置批次維度，請參閱下方的 Metoak 深度契約。
 
 | 節點 | 輸入 | 預設公開輸出 |
 | --- | --- | --- |
@@ -163,7 +164,7 @@ ctest --test-dir "$CORE_TEST_DIR" \
 
 ## Metoak 深度（C++）
 
-`nodes::MetoakDepth` 恢復既有的 `MetoakDepthOptions` API。
+`nodes::MetoakDepth` 接受 `MetoakDepthOptions`。
 它接收六個具名張量，並同時發布 RGB、深度及 XYZ。
 此節點執行 EV74 運算，而非攝影機擷取；沒有攝影機也能使用合成張量。
 
@@ -197,6 +198,6 @@ depth.height = 360;
 graph.add(nodes::MetoakDepth(depth));
 ```
 
-既有的 `debug`、`num_buffers`、`element_name` 欄位仍可使用。
+選項包括 `debug`、`num_buffers` 和 `element_name`。
 `num_buffers = 0` 使用圖的預設容量；正值指定此階段的執行容量。
-此次恢復的是 C++ 公開 API，不會新增 Python Metoak 工廠函式。
+沒有提供 Python 的 Metoak 工廠函式。

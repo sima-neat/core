@@ -102,7 +102,7 @@ The source image is smaller than the model's input resolution, so preprocess wou
 :::
 
 :::tip Fix
-Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or update `neat-ev74-firmware` to a build with the upsample kernel.
+Feed a source image at least as large as the model input (e.g. ≥ 640×640 for YOLOv8), or install the complete current Core bundle, whose EV74 firmware can upsample. Do not update the firmware alone.
 *(Message originates in the EV74 preprocess plugin/firmware.)*
 :::
 
@@ -361,11 +361,29 @@ Pass one or the other, not both.
 ### 23. An image-input Model on a quantized INT8 model returns few, no, or low-quality detections
 
 :::info Cause
-Normalization is Off. Either it was set explicitly to `Off` (no warning), or it was left at `Auto` with no preset and no explicit stats, in which case the planner warns `preprocess.normalize=Auto resolved Off`. With normalization Off, the stage quantizes the raw 0–255 pixel values.
+The normalization does not match the model's training. With `preprocess.normalize.enable` at `Auto`, image input is divided by 255 and then uses `normalize.mean` and `normalize.stddev` (0 and 1 unless you or a preset set them). With `Off`, the stage quantizes the raw 0–255 pixel values. With fixed source arithmetic, `preprocess.rescale_factor` sets the pixel scale in both cases.
 :::
 
 :::tip Fix
-For a detector trained on `[0,1]` input, enable normalization. For a model trained on raw `0–255` pixels, leave normalization off.
+Read `resolved_preprocess_plan().effective.normalize` and compare it with the model's training preprocessing. For a model trained on raw `0–255` pixels, set `preprocess.normalize.enable` to `Off`, or `enable` to `Off` on the `Normalize` transform if you use `preprocess.transforms`; with fixed source arithmetic, set `preprocess.rescale_factor` to `1`. For other statistics, set `normalize.mean` and `normalize.stddev` or a preset.
+:::
+
+## Firmware and package versions
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info Cause
+The EV74 firmware and the Neat Library packages come from different releases, for example because only one of them was updated. The error can also appear when the firmware is replaced while the application runs. The `Reason` line gives the detail. With packages from release 0.6, the message can still be `The kernel execution failed.` with `runtime-field: firmware`.
+:::
+
+:::tip Fix
+Stop the application. On the DevKit, install the complete Core bundle, which contains matching firmware and packages:
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+Then start the application again. Do not install firmware or runtime packages one by one. For offline installation, see [Install or Update Neat Library](/getting-started/neat-library/install-or-update/).
 :::
 
 ## Coming from another stack
@@ -438,7 +456,7 @@ read the message for specifics.
 | `misconfig.pipeline_shape` | Pipeline geometry or final name integrity is wrong — for example, a bad sink count, cycle, missing terminal `Output`, or duplicate element name. |
 | `misconfig.caps` | A caps override or adjacent Node contract failed framework validation before streaming. |
 | `misconfig.media_caps` | Runtime GStreamer negotiation failed between adjacent media stages. |
-| `misconfig.input_shape` | Input tensor violates the model's contract (rank, spatial dims, channel count). |
+| `misconfig.input_shape` | An input is missing, the input count is wrong, or an input has an incompatible shape, layout, or data type. |
 | `misconfig.runtime_abi_mismatch` | Framework/runtime plugin ABI mismatch — usually mixed `pyneat` and runtime artifacts. |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is unavailable. |
 | `build.property_invalid` | A GStreamer element property name or value is invalid. |

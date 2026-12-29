@@ -8,6 +8,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace simaai::neat::runtime {
@@ -29,13 +31,14 @@ enum class TraceGraphMessageEventType : std::uint8_t {
 };
 
 struct TraceGraphMessageArgs {
+  const ExecutionGraphRuntime* execution = nullptr;
+  std::uint64_t epoch = 0;
   std::uint64_t run_id_hash = 0;
   std::uint64_t graph_id_hash = 0;
   std::size_t edge_index = invalid_edge_index();
   std::int32_t src_runtime_node_id = -1;
   std::int32_t dst_runtime_node_id = -1;
-  std::string_view endpoint;
-  std::string_view stream_id;
+  std::string stream_id;
   std::int64_t frame_id = -1;
   std::int64_t input_seq = -1;
   std::int64_t orig_input_seq = -1;
@@ -43,15 +46,14 @@ struct TraceGraphMessageArgs {
   std::uint64_t message_id = 0;
 };
 
-bool graph_message_trace_enabled(const ExecutionGraphRuntime* execution) noexcept;
-std::uint64_t make_numeric_message_id(const Sample& sample) noexcept;
-TraceGraphMessageArgs make_trace_graph_message_args(const ExecutionGraphRuntime* execution,
-                                                    std::size_t edge_index,
-                                                    const Sample& sample) noexcept;
-void trace_graph_message_event(TraceGraphMessageEventType type,
-                               const TraceGraphMessageArgs& args) noexcept;
-void trace_graph_message_event(TraceGraphMessageEventType type,
-                               const ExecutionGraphRuntime* execution, std::size_t edge_index,
-                               const Sample& sample, std::string_view endpoint = {}) noexcept;
+std::optional<TraceGraphMessageArgs>
+make_trace_graph_endpoint_args(const ExecutionGraphRuntime* execution, const Sample& sample);
+std::optional<TraceGraphMessageArgs>
+trace_graph_message_push(const ExecutionGraphRuntime* execution, std::size_t edge_index,
+                         const Sample& sample);
+void trace_graph_message_receive(const ExecutionGraphRuntime& execution, std::size_t edge_index,
+                                 const Sample& sample);
+void trace_graph_message_event(TraceGraphMessageEventType type, const TraceGraphMessageArgs& args,
+                               std::string_view endpoint = {});
 
 } // namespace simaai::neat::runtime

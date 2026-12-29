@@ -47,11 +47,11 @@
 
 **C++:** `stages::BoxDecodeResults(...)` は `BoxDecodeResultList` を返し、最初の結果の `boxes` ベクトルは、すでにソースピクセルにクランプされた `{x1, y1, x2, y2, score, class_id}` にパースされているため、`decoded.boxes.size()` が検出の数になります。
 
-**Python:** 結果は、`outputs[0]` 内の単一の `BBOX` `uint8` テンソルです。最初の4バイト（リトルエンディアン）は、検出の数です（`struct.unpack_from("<I", buf, 0)`）。完全なレコードレイアウトは、「実践」に記載されています。ランタイムが BoxDecode を `model.run` に組み込まない場合、返される `TensorList` には、生の特徴マップのヘッドが含まれます。
+**Python:** BoxDecode が `model.run` の処理フローに組み込まれている場合、`outputs[0]` は `BBOX` テンソルで、データ型は `UInt8` です。先頭4バイトをリトルエンディアンで読み取り、検出数を取得します。処理フローに BoxDecode が含まれない場合、返される `TensorList` には生の特徴マップのヘッドが含まれます。
 
 ## In Practice
 
-`SimaBoxDecode` は、`BBOX` というタグが付けられた単一の出力テンソルを出力します。このテンソルには、ランタイムパーサーが浮動小数点数の検出に解釈する、パックされたバイトバッファが含まれています。この2層の契約（ワイヤバッファとパースされた `Box` レコード）を理解することが、PythonまたはC++のいずれかから出力を読み取るための鍵となります。
+標準的な YOLOv8 のボックス検出では、`SimaBoxDecode` は `BBOX` テンソルを1つ出力します。テンソルにはパックされたバイト列が格納されており、ランタイムのパーサーが読み取って `Box` レコードに変換します。
 
 ### BBOX テンソル
 
@@ -61,9 +61,9 @@
 | --- | --- |
 | `semantic.detection.format` | `"BBOX"` |
 | `dtype` | `UInt8` |
-| `shape` | ランク1: `[N_bytes]`。ここで、`N_bytes` は、モデルアーカイブにパックされたバッファの容量です（たとえば、標準の YOLOv8 パックでは `[20160]`）。 |
+| `shape` | ランク1: `[N_bytes]`。バイト数は `N_bytes = 4 + 24 * K` です（`K` は格納できるボックスの最大数）。 |
 
-テンソルの形状は、**バイト数**であり、検出の数ではありません。パックされたバイトには、小さなヘッダーと、固定サイズのボックスレコードの連続した配列が含まれています。`N_bytes` は、モデルアーカイブの `buffers.input[0].size` フィールド（ボックスデコードステージの構成JSON内）によって決定され、デコーダーが1つのフレームで出力できる最大検出数を制限します（ランタイムの次元がパッケージ化された値とどのように相互作用するかについては、「契約のオーバーライド」を参照）。
+テンソルの形状が表すのは**バイト数**であり、検出数ではありません。検出数の格納に4バイトを確保し、最大 `K` 件のボックスレコード用に1件あたり24バイトを確保します。そのフレームで有効なレコードの件数は、ヘッダーの検出数を読み取って確認します。この容量の計算式は、ここで扱う標準的な YOLOv8 の `BBOX` 形式に限られ、他のデコード形式には当てはまりません。
 
 ### パックされたワイヤ形式
 
@@ -109,116 +109,82 @@ struct Box {
 
 ### 動作例
 
-チュートリアルのランタイム構成（`top_k = 100`）と、標準のYOLOv8パック（boxdecode構成内の`buffers.input[0].size = 20160`）を使用すると、デコードされた単一のフレームは次のようになります。
+このチュートリアルの YOLOv8s モデルアーカイブで `top_k = 100` を設定すると、実効容量は100件です。Python でバッファを調べるには、`first = outputs[0]` で最初のテンソルを取得します。`first.semantic.detection.format` は `"BBOX"`、`first.dtype` は `UInt8`、`first.shape` は `[2404]` です。チュートリアルが出力するのは検出数であり、テンソルの形状ではありません。
 
-- `out.kind == SampleKind.Tensor`
-- `out.payload_tag == "BBOX"`
-- `out.tensor.dtype == UInt8`、`out.tensor.shape == [20160]`
-- バイト`[0:4]`はリトルエンディアンで`N`を表します。`0 <= N <= 100`は、`top_k = 100`のためです。`N`が`0`の場合、「このフレームで閾値を超える検出がない」という意味であり、0回反復して何も出力しません。
-- バイト`[4 : 4 + 24 * N]`には有効な検出が含まれており、それ以降のすべてのバイトはゼロ/パディングであり、無視する必要があります。
-
-Pythonでボックスを読み取るには、`struct.unpack_from`を使用します。
+形式が `BBOX` であることを確認してから、NumPy ビューに対して `struct.unpack_from` を使用します。先頭の `N` 件だけを読み取ります。有効な範囲はバイト列の `[4 : 4 + 24 * N]` で、この例では `0 <= N <= 100` です。検出数が0なら、そのフレームに検出はありません。最後の有効なレコードより後のバイトはすべて無視します。
 
 ```python
 import struct
-payload = out.tensor.copy_payload_bytes()
+
+first = outputs[0]
+payload = first.to_numpy(copy=False)
+if payload.nbytes < 4:
+    raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
 count = struct.unpack_from("<I", payload, 0)[0]
+if 4 + 24 * count > payload.nbytes:
+    raise RuntimeError(f"BBOX count {count} exceeds the {payload.nbytes}-byte output")
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
 ```
 
-C++では、`stages::BoxDecode`ヘルパー関数は、この処理を済ませた`BoxDecodeResult`を返します。`result.boxes[i]`は、`(x, y, x+w, y+h)`から`(x1, y1, x2, y2)`がすでに設定され、画像に合わせてクリップされた`Box`です。
+C++ では、`stages::BoxDecodeResults` が `BoxDecodeResultList` を返します。チュートリアルでは、リストが空でないことを確認してから先頭の結果を読み取ります。その結果に含まれる各 `Box` は解析済みで、`(x1, y1, x2, y2)` は `(x, y, x+w, y+h)` から求めた値を画像の範囲内に収めたものです。
 
-### オーバーライド契約：ランタイムの次元とパッケージ化されたモデルアーカイブのデフォルト値
+### モデルに結び付いたデコードの上書き規則
 
-`SimaBoxDecode`は、`decode_type`、`detection_threshold`、`nms_iou_threshold`、`top_k`、`original_width`、および`original_height`のパッケージ化されたデフォルト値を含む、トレーニング済みのモデルアーカイブから構築されます。パブリックコンストラクタは```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
-```です。
+C++ では、モデルの構築時に `Model::Options::decode_type` を設定します。これと一致する
+`stages::BoxDecodeOptions` を `stages::BoxDecodeResults` に渡します。このオプションが設定するのは
+その呼び出しだけで、モデルのルートは変わりません。このチュートリアルでは次のように設定します。
 
-そして、その Python 版である `pyneat.nodes.sima_box_decode(model, ...)` は、フィールドごとに単純な「肯定的な値は優先され、ゼロ/空の値は保持される」というルールを使用します。
+```cpp
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
+```
 
-> **命名に関する注意:** `detection_threshold` は、`SimaBoxDecode` のコンストラクタで使用される名前です。`ModelOptions.score_threshold` (Python のチュートリアルで使用) は、同じ引数に渡されます。これら 2 つの名前は、同じ基盤となる制御を指します。
+Python 版では、モデルを構築する前に `ModelOptions` の `decode_type`、`score_threshold`、
+`nms_iou_threshold`、`top_k` を設定します。
+
+> **名前の違い。** C++ のステージオプションの `detection_threshold` と、この Python 版で使う
+> `ModelOptions.score_threshold` は、どちらも検出スコアのしきい値を設定します。
+
+どちらのチュートリアルも、元のフレームの寸法を前処理メタデータから取得します。以下の寸法引数は
+C++ の `nodes::SimaBoxDecode(...)` や Python の `pyneat.nodes.sima_box_decode(model, ...)` で
+モデルに結び付いたノードを直接作るときのもので、ステージオプションではありません。モデルに結び付いた
+デコードでは、正のしきい値と上限を指定するとモデルで解決済みの値を上書きし、ゼロを指定すると
+その値を維持します。この表は、モデルがアーカイブの数値の既定値を使う場合を前提としています。
 
 | ランタイム引数 | 渡される値 | 動作 |
 |---|---|---|
-| `decode_type` | `""` (空) | モデルアーカイブ / モデルパス推論を保持 |
-| `decode_type` | 空でない文字列 | この実行のためにモデルアーカイブの値を上書き |
-| `original_width` / `original_height` | `0` | 前処理メタデータからソースサイズを取得 |
-| `original_width` / `original_height` | 正の整数 | 有効な構成における `original_width` / `original_height` を書き換える |
+| `decode_type` | 明示的な `BoxDecodeType` 列挙値 | 設定済みのモデルに対応するデコード方式を選ぶ |
+| `original_width` / `original_height` | 両方とも `0` | 前処理メタデータから元のフレームの寸法を取得する |
+| `original_width` / `original_height` | 両方とも正の整数 | 直接構築するノードに元のフレームの幅と高さを設定する |
 | `detection_threshold` | `0.0` | モデルアーカイブにパッケージ化された閾値を保持 |
-| `detection_threshold` | `> 0.0` | 上書き (YOLOv8 のクリフ警告もトリガー) |
+| `detection_threshold` | `> 0.0` | 上書き |
 | `nms_iou_threshold` | `0.0` | モデルアーカイブにパッケージ化された NMS IoU を保持 |
 | `nms_iou_threshold` | `> 0.0` | 上書き |
 | `top_k` | `0` | モデルアーカイブにパッケージ化されたトップ K を保持 |
 | `top_k` | `> 0` | 上書き |
 
-このルールは、フィールドごとに厳密に適用されます。
-
-- **Python パス** — チュートリアルでは `decode_type`、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされ、`original_width` / `original_height` は `0` のままです。
-- **C++ パス** — `read_detection_boxes.cpp` は `0.55f, 0.5f, 100` を渡します (したがって、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされます)、`original_width` / `original_height` は `0` のままです。
-
 実用的な影響:
 
-- `original_width` と `original_height` は `0` のままにしてください。デコーダーは各フレームのサイズを前処理メタデータから読み取るため、どのフレームサイズでも座標がソースピクセルに一致します。正の値を指定すると、フレームサイズに関係なく、すべてのボックスがその固定された座標空間にマッピングされます。
 - `detection_threshold` と `nms_iou_threshold` を `0.0` のままにしておくことは、モデルアーカイブの検証済みのデフォルトを取得する最も安全な方法です。意図的に再調整する場合にのみ上書きしてください。
 - `detection_threshold` を低い値に設定する場合は、注意してください。値が低いほど、しきい値処理を通過する候補ボックスが多くなり、NMS のコストは、生き残ったボックスの数の 2 乗に比例して増加します。したがって、非常に低いしきい値は、後処理の計算量とレイテンシーを大幅に増加させる可能性があります。弱い検出を捉えるために必要な範囲までのみ値を下げ、`top_k` と組み合わせて、最悪の場合の数を制限します。
 
-### デコードタイプとテンソルの契約
+### デコードタイプ
 
-`BoxDecodeType` は型付き API (`simaai::neat::BoxDecodeType` / `neat.BoxDecodeType`) であり、デコードステージでは常に明示的に設定する必要があります。 以下のランタイムコントラクトは、`internals/gst_plugins/neatobjectdecode/gstneatboxdecode.cpp` (`infer_num_classes`、`infer_yolo_decoupled_classes`、`infer_yolo_packed_classes`、`compute_required_output_size`) から派生します。
-
-主要なテンソルコントラクトルール：
-- `yolov5` 検出以外の YOLO ファミリーのデコードタイプ (`yolo`、`yolov5-seg`、`yolov7*`、`yolov8*`、`yolov9*`、`yolov10*`):
-  - 分離されたヘッド：クラスヘッドの深さは繰り返し可能で、`> 4` である必要があります。
-  - パックされたヘッド：各ヘッドの深さは、`depth = 3 * (num_classes + 5)` を満たし、ヘッド間で一貫している必要があります。
-- `yolov5` 検出：ストライド 8/16/32 の形状と `3 * (num_classes + 5)` の深さを持つ、未デコードの P3/P4/P5 パック済みヘッドが正確に 3 つ必要です。
-- `yolo26`：4チャンネルの生の l/t/r/b バウンディングボックステンソルと、繰り返し可能なクラスヘッドの深さ `> 4` を持つ、分離されたグループ化されたヘッド。
-- `detr`：クラスチャネルは、ヘッド全体の最大深度から推測され、`> 4` である必要があります。
-- その他の非 YOLO デコードタイプ (`effdet`、`rcnn-stage1`、`centernet`): フォールバッククラス推論では、最大深度を使用し、`> 4` が必要です。
-- セグメンテーションデコードトークン (`*-seg`) は、v2 でセグメンテーションのような出力サイズを有効にします（検出ごとにマスクペイロードを追加します）。
-
-| API 列挙型 | バックエンド・トークン | 期待される契約 |
-|---|---|---|
-| `BoxDecodeType::Yolo` | `yolo` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV5` | `yolov5` | 未デコードの P3/P4/P5 パック済みヘッド 3 つ |
-| `BoxDecodeType::YoloV5Seg` | `yolov5-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV7` | `yolov7` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV7Seg` | `yolov7-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV8` | `yolov8` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV8Seg` | `yolov8-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV8Pose` | `yolov8-pose` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV9` | `yolov9` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV9Seg` | `yolov9-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV10` | `yolov10` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV10Seg` | `yolov10-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV26` | `yolo26` | YOLO26 グループ化された生の l/t/r/b バウンディングボックスヘッド + クラススコアヘッド |
-| `BoxDecodeType::Detr` | `detr` | `num_classes = max(depth)` (必ず `> 4` であること) |
-| `BoxDecodeType::EffDet` | `effdet` | フォールバック最大深度推論 (`> 4`) |
-| `BoxDecodeType::RcnnStage1` | `rcnn-stage1` | フォールバック最大深度推論 (`> 4`) |
-| `BoxDecodeType::Centernet` | `centernet` | フォールバック最大深度推論 (`> 4`) |
+`BoxDecodeType` は常に明示的に設定し、モデルの出力ヘッドに合ったタイプを選びます。各タイプと期待されるテンソルは [BoxDecode デコードの種類](/reference/boxdecode_decode_types) にまとめています。
 
 早期失敗動作:
 - `stages::BoxDecodeOptions` は、デコードタイプを使用して明示的に構築する必要があります。
-- `stages::BoxDecode(...)` および `nodes::SimaBoxDecode(...)` は、`BoxDecodeType::Unspecified` の場合に早期に失敗します。
+- `stages::BoxDecode(...)` は `BoxDecodeType::Unspecified` を受け付けません。
 
-デコードタイプを明示的に設定する:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+Python ではモデルオプションでデコードタイプを選択します。
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run
@@ -244,14 +210,16 @@ python3 share/sima-neat/tutorials/007_read_detection_boxes/read_detection_boxes.
   --model /tmp/yolo_v8s.tar.gz --image /path/to/frame.jpg
 ```
 
-期待される出力 (ボックスの数はフレームによって異なります。合成フレームではゼロになります):
+C++ の出力例（ボックスの数は入力フレームによって異なります）：
 
 ```text
 boxes=0
 [OK] 007_read_detection_boxes
 ```
 
-（Pythonビルドでは、`detections=...`が出力されます。ランタイムでBoxDecodeを`model.run`に接続していない場合は、`raw_output_heads=...`が出力されます。）この章のC++ソースを、カスタムの`CMakeLists.txt`を使用して独自のプロジェクトに統合する方法（追加のフォルダーは不要）については、ランディングページにある[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
+Python では `detections=...` が出力され、処理フローに BoxDecode が含まれない場合は `raw_output_heads=...` が出力されます。どちらの言語版も、パックされたテンソルの形状は出力しません。
+
+この章のC++ソースを、カスタムの`CMakeLists.txt`を使用して独自のプロジェクトに統合する方法（追加のフォルダーは不要）については、ランディングページにある[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
 
 ## ソースファイル
 - C++: `tutorials/007_read_detection_boxes/read_detection_boxes.cpp`

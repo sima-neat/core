@@ -62,11 +62,12 @@ Terms and acronyms that appear across the framework's docs and code.
 | **DetectionMeta** | The metadata struct attached to detection-model output samples by BoxDecode. |
 | **GstSimaMeta** | The framework's GStreamer metadata struct, attached to every framework-managed buffer. |
 | **Route plan** | The framework's compile-time decision about which processor runs each stage and which segments hold each buffer. |
-| **Repro launch string** | The deterministic `gst-launch` text reproducer emitted by `Graph::describe()`. |
+| **Repro launch string** | A diagnostic `gst-launch` command that may be present in `report.repro_gst_launch`. It may need changes to run outside Neat and does not guarantee identical behavior. |
 
 ## See also
 
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — emits the repro launch string.
+- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — Summarizes the graph structure; does not return a launch string.
+- [`Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — Can return GStreamer launch text for linear graphs. For connected graphs, it returns an execution-plan summary instead.
 - [The dtype contract](/develop-apps/advanced-concepts/dtype_contract).
 - [Memory model](/develop-apps/advanced-concepts/memory_model).
 - [Processor backends](/develop-apps/advanced-concepts/processor_backends).

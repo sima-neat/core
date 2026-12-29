@@ -171,6 +171,38 @@ class PerfComparatorTest(unittest.TestCase):
                 self.assertEqual(failures[0].reason_code, expected)
                 self.assertEqual(failures[0].failure_class, schema.FailureClass.HARNESS_ERROR)
 
+    def test_yolov8s_boxdecode_enforced_limits_match_the_diagnostics_guide(self) -> None:
+        baseline = schema.load_scenario_baseline(
+            THIS_DIR.parent / "baselines/v2/modalix_default/yolov8s_boxdecode.json"
+        )
+        metrics = {
+            "throughput": 207.0,
+            "p50": 4.84,
+            "p95": 4.95,
+            "startup": 825.0,
+            "rss_peak_kb": 297000.0,
+            "input_drop_count": 0.0,
+            "output_drop_count": 0.0,
+        }
+        self.assertEqual(schema.compare_metrics(metrics, baseline), [])
+        self.assertEqual(
+            schema.compare_metrics({**metrics, "rss_peak_kb": 297001.0}, baseline),
+            [schema.ReasonCode.REGRESSION_RSS],
+        )
+
+        def stage_row(p99_ms: float) -> schema.ComponentLatency:
+            return component_row(kernel_name="boxdecode_stage_wall_v2", p99_ms=p99_ms, max_ms=p99_ms)
+
+        self.assertEqual(
+            schema.compare_component_latency({"boxdecode_stage_wall_v2": [stage_row(0.85)]}, baseline),
+            [],
+        )
+        failures = schema.compare_component_latency(
+            {"boxdecode_stage_wall_v2": [stage_row(0.851)]}, baseline
+        )
+        self.assertEqual([failure.reason_code for failure in failures],
+                         [schema.ReasonCode.REGRESSION_COMPONENT_P99])
+
 
 if __name__ == "__main__":
     unittest.main()

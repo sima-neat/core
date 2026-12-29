@@ -19,7 +19,7 @@ RTP depacketizer and parser, and decodes the stream into raw frames.
 
 This is the first chapter where input originates *outside the program*. Earlier chapters manufactured test images or read files from disk; here, frames arrive continuously from a network stream and you consume them as fast as you pull. The mechanism is a reusable `Graph` fragment, `RtspDecodedInput`, that bundles the whole RTSP-to-raw-frames front end behind one interface.
 
-The chapter deliberately stops at "pull the decoded frames." Feeding them into a `Model` is covered elsewhere (001 for a single model run, 007 for plugging a model into a pipeline, 015 for embedding a model inside a graph). By the end you will have connected to an RTSP URL and printed the tensor shape of each decoded frame — proof the stream is flowing.
+The chapter deliberately stops at "pull the decoded frames." Feeding them into a `Model` is covered elsewhere (001 for a single model run, 008 for plugging a model into a pipeline, 014 for embedding a model inside a graph). By the end you will have connected to an RTSP URL and printed the tensor shape of each decoded frame — proof the stream is flowing.
 
 This is a *consumer* only. To publish a stream, run a separate RTSP server (e.g. `mediamtx`) and point `--url` at it.
 
@@ -33,11 +33,16 @@ HEVC equals H.265.
 Set `source_fps` when you already know the source cadence. If you omit it, this
 tutorial opens the RTSP source with OpenCV, reads its reported FPS, and supplies
 the detected value to `RtspDecodedInput`. The group itself does not probe the
-URL. Only the probing path needs OpenCV, and the Python version imports it on
-demand, so supplying `--source-fps` runs without it; to probe, install it with
-`pip install opencv-python`. For H.265, Neat propagates this value into the
-parsed stream caps and decoder configuration. It does not change the frame rate.
-The H.265 stream must use HEVC Main profile, 8-bit, 4:2:0 input.
+URL. In Python, supplying a positive `--source-fps` skips the probe and avoids
+importing OpenCV. To enable probing, install the module with
+`pip install opencv-python`. The C++ tutorial links against OpenCV even when
+you specify the frame rate. For H.265, Neat propagates this value into the parsed
+stream caps and decoder configuration. It does not change the frame rate. The
+H.265 stream must use HEVC Main profile, 8-bit, 4:2:0 input.
+
+The optional FPS probe can fail before the graph is built if OpenCV cannot open
+the stream or read a positive frame rate. Skipping the probe does not skip the
+RTSP connection.
 
 Setting `tcp = true` carries RTP over TCP. TCP preserves order and retransmits
 lost segments, which can reduce visible loss compared with UDP but can increase
@@ -47,13 +52,28 @@ latency while recovering lost data.
 
 Build a `Graph` with just two stages: the `RtspDecodedInput` fragment (the source) and a bare `Output` node (the pull endpoint). Adding the fragment is a single `add(...)` — it expands internally into the connect/depacketize/decode elements, so your composition stays at the level of intent. Because the input originates *inside* the pipeline, we call the `build(RunOptions{})` overload that takes no priming sample: there is no frame to hand `build()` up front, since the stream produces them.
 
+An unreachable server can make `graph.build()` fail with
+`io.rtsp_connection_failed`; an unavailable resource can report `io.open`.
+In Python, a `NeatError` from `graph.build()` is uncaught and produces a
+traceback. C++ prints `[FAIL]` with the error and exits with status 1. A source
+failure can also surface on a pull after the graph starts.
+
 ### Pull decoded frames {#step-pull-frames}
 
-With the run live, loop and `pull(...)` with a timeout. Each successful pull yields a `Sample` whose tensor is one decoded frame. The tutorial uses the default NV12 output, represented as a logical `[H, W]` tensor with Y and UV plane metadata. A pull that returns nothing (or an empty tensor) prints `frame=N rtsp_timeout` and breaks the loop — that usually means the URL is wrong or the stream is not delivering. The timeout is what keeps a dead stream from hanging the program.
+After the graph starts, the tutorial requests a 5,000 ms timeout for each pull.
+Only `PullStatus.Timeout` prints `frame=N rtsp_timeout` and breaks the loop.
+For any other non-`Ok` status, Python exits with `error.message`; C++ prints
+the message prefixed with `[FAIL]` and exits with status 1.
 
-**C++:** A frame is extracted with `tensors_from_sample(*sample, true)`; the loop checks for an empty list before reading `shape`.
+A successful pull yields a decoded frame. The default NV12 output is a logical
+`[H, W]` tensor with Y and UV plane metadata.
 
-**Python:** A frame is read from the first entry in `sample.tensors` before printing its shape.
+**C++:** Call `run.pull(5000, sample, &error)`. On success, extract the tensors
+with `tensors_from_sample(sample, true)` and print the first tensor's shape.
+A sample without a tensor causes an extraction error, not a timeout.
+
+**Python:** Call `run.pull_status(timeout_ms=5000)`. On success, read the first
+entry of `frame_sample.tensors` and print its shape.
 
 ## Run
 
@@ -63,7 +83,7 @@ server and point `--url` at it. Run the **Python** and **C++ (prebuilt)** comman
 from the **Neat install root** (the directory that contains `share/` and
 `lib/`); run the **build from source** commands from the **repo root**.
 
-The automated tutorial regression runs both codecs. It reads the first usable
+The automated tutorial regression runs both codecs. It reads the first configured
 URL from `SIMANEAT_TEST_RTSP_H264_URL` or `SIMANEAT_TEST_RTSP_H264_URLS`, and
 from `SIMANEAT_TEST_RTSP_H265_URL` or `SIMANEAT_TEST_RTSP_H265_URLS`. The test
 probes each source and supplies its detected FPS to the RTSP group.
@@ -104,7 +124,11 @@ frame=3 shape=[720, 1280]
 frame=4 shape=[720, 1280]
 ```
 
-If the stream is unreachable you will instead see `frame=0 rtsp_timeout`. To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
+If you see a probe, connection, or source error, check that the RTSP server is
+running and verify the URL's host, port, and mount path. Do not expect a
+`rtsp_timeout` line for these failures.
+
+To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
 
 ## Source Files
 - C++: `tutorials/018_consume_rtsp_stream/consume_rtsp_stream.cpp`

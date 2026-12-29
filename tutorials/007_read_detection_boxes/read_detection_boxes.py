@@ -68,8 +68,12 @@ def main(argv: list[str]) -> int:
   first = outputs[0] if outputs else None
   detection = getattr(first.semantic, "detection", None) if first is not None else None
   if first is not None and detection is not None and getattr(detection, "format", "") == "BBOX":
-    buf = bytes(first.to_numpy(copy=False))
-    detections = struct.unpack_from("<I", buf, 0)[0] if len(buf) >= 4 else 0
+    payload = first.to_numpy(copy=False)
+    if payload.nbytes < 4:
+      raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
+    detections = struct.unpack_from("<I", payload, 0)[0]
+    if 4 + 24 * detections > payload.nbytes:
+      raise RuntimeError(f"BBOX count {detections} exceeds the {payload.nbytes}-byte output")
     print(f"detections={detections}")
   else:
     print(f"raw_output_heads={len(outputs)}  # BoxDecode not wired by this runtime")

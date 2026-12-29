@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from operator import index
 from warnings import warn
 
 _LEGACY_MEMORY_NAMES = {"a65": "cpu", "ev74": "dsp", "cvu": "dsp", "sima_cvu": "dsp"}
@@ -132,6 +133,44 @@ def _tensor_list_from_sequence(core, value, *, copy: bool = False, layout=None,
   return out
 
 
+class _RequestList(list):
+  """A request collection that converts inserted values before modifying the list."""
+
+  __slots__ = ("_convert",)
+
+  def __init__(self, convert, values=()):
+    self._convert = convert
+    super().__init__([convert(item) for item in values])
+
+  def append(self, value):
+    super().append(self._convert(value))
+
+  def insert(self, position, value):
+    super().insert(position, self._convert(value))
+
+  def extend(self, values):
+    super().extend([self._convert(item) for item in values])
+
+  def __setitem__(self, position, value):
+    if isinstance(position, slice):
+      value = [self._convert(item) for item in value]
+    else:
+      value = self._convert(value)
+    super().__setitem__(position, value)
+
+  def __iadd__(self, values):
+    self.extend(values)
+    return self
+
+  def __imul__(self, count):
+    count = index(count)
+    if count > 0:
+      self.extend(list(self) * (count - 1))
+    else:
+      self.clear()
+    return self
+
+
 def install_wrappers(core) -> None:
   _deprecate_enum_names(core.TensorMemory, EV74="DSP", A65="CPU")
   _deprecate_enum_names(core.DeviceType, SIMA_APU="CPU", SIMA_CVU="DSP", SIMA_MLA="MLA")
@@ -153,7 +192,8 @@ def install_wrappers(core) -> None:
       cls, obj, copy: bool = False, layout=None, image_format=None, memory=None, byte_format=None
   ):
     if hasattr(obj, "__dlpack__"):
-      capsule = cls._dlpack_capsule_from_object(obj, copy)
+      capsule = cls._dlpack_capsule_from_object(
+          obj, copy, image_format if byte_format is None else None)
     else:
       capsule = obj
 
@@ -182,7 +222,7 @@ def install_wrappers(core) -> None:
     elif layout is None:
       layout = _infer_layout(core, arr, prefer_chw=False)
     return cls._from_dlpack_capsule(
-        cls._dlpack_capsule_from_object(arr, copy),
+        cls._dlpack_capsule_from_object(arr, copy, image_format if byte_format is None else None),
         copy=copy,
         layout=layout,
         image_format=image_format,

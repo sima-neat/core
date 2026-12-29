@@ -38,21 +38,25 @@ sidebar_label: "그래프 실행"
 
 ## 소스가 소유한 그래프를 실행합니다.
 
-그래프에 자체 소스 노드가 포함된 경우, 앱 입력을 사용하지 않고 그래프를 빌드하거나 실행합니다. 이미 소스를 포함하고 있는 그래프에 추가하지 마십시오. 그래프가 출력을 제공할 때 명명된 출력을 가져오고, 그래프가 싱크 노드로 끝날 때 싱크 노드가 출력을 처리하도록 합니다.
+그래프에 자체 소스 노드가 있으면 앱 입력 없이 그래프를 빌드하거나 실행합니다. 소스가 있는 그래프에는 입력을 푸시하지 마세요. 이름이 지정된 출력이 있으면 풀(pull) 작업으로 읽고, 그래프가 싱크 노드로 끝나면 해당 노드가 출력을 처리하도록 합니다.
 
-그래프가 입력과 출력을 모두 포함하는 소스-싱크 작업에는 `graph.run()`을 사용합니다. 앱에서 결과를 가져오거나, 실행을 측정하거나, 의도적으로 실행을 중지해야 할 때는 `graph.build()`을 사용합니다.
+그래프가 입력과 출력을 모두 포함하는 소스-싱크 작업에는 `graph.run()`을 사용합니다. 앱에서 풀 작업으로 결과를 읽거나, 실행을 측정하거나, 필요할 때 실행을 중지하려면 `graph.build()`를 사용합니다.
+
+파이프라인 세그먼트가 여러 개인 그래프에서는 첫 풀 작업이 다운스트림 세그먼트의 빌드를 기다릴 수 있습니다. 이 대기 시간도 `timeout_ms`에 포함됩니다. 시작에 필요한 시간을 고려하여 첫 프레임 타임아웃을 정하세요. 다음 예에서는 기본 출력인 `detections`에 첫 프레임이 도착할 때까지 시도당 최대 5초를 기다리고, 이후 풀 작업에는 1초를 사용합니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -64,12 +68,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -78,7 +84,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-오랫동안 실행되는 소스의 경우, 애플리케이션에서 루프를 종료할 시점을 결정하고 `close()`를 호출하도록 합니다. 타임아웃은 해당 시간 동안 출력값이 도착하지 않았음을 의미하며, 항상 소스가 완료되었음을 의미하는 것은 아닙니다.
+빈 결과는 타임아웃이나 스트림 종료를 뜻할 수 있습니다. 애플리케이션에 출력이 계속 필요하고 `run.can_pull()`이 참이면 다시 시도하세요. 루프를 벗어날 때 `close()`를 호출하세요.
 
 ## 한 번 실행
 
@@ -124,10 +130,13 @@ Python에서는 리스트 또는 튜플을 전달합니다. `graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -141,19 +150,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-작업을 완료하고 진행 중인 작업을 마무리하려는 경우 `close_input()`를 사용합니다. 실행을 중단하려는 경우 `close()`를 사용합니다. C++에서는 즉시 중단을 나타내는 `stop()`를 사용할 수도 있습니다.
+애플리케이션이 입력 전송을 마쳤고 진행 중인 작업을 완료하려면 `close_input()`을 사용합니다. 입력이 유한하고 출력이 하나인 이 예제에서는 입력을 닫은 뒤 `pull(-1)`로 시간 제한 없이 기다립니다. 빈 결과(Python에서는 `None`)는 출력이 닫혔음을 뜻하며 오류는 예외로 전달됩니다. 차단되는 다음 가져오기 호출 전에 빌린 출력을 해제하세요. 실행을 종료하고 리소스를 해제하려면 `close()`를 사용합니다. C++에서는 `stop()`으로 즉시 취소할 수도 있습니다.
 
 ## 요청/응답에 사용할 수 있는 재사용 가능한 Run을 사용하세요.
 
@@ -310,6 +322,11 @@ DSP 접근성을 보장하지 않습니다.
 명시적 소프트웨어 변환과 `advanced.copy_input`은 계속 복사 경계입니다.
 `SIMA_OUTPUT_MEMORY_DEFAULT=owned`는 `Auto`에 대해 의도적으로 소유 출력을
 선택하며, 명시적인 실행별 선택을 재정의하지 않습니다.
+
+pull에서 수치 텐서 뷰를 복사하면 스토리지, 세그먼트 및 매핑의 길이가
+생산자 쪽보다 짧을 수 있습니다. 생산자의 스토리지 크기를 페이로드 크기로
+사용하지 말고, 제공된 텐서 뷰를 통해 읽으십시오. 공유 뷰와 레이아웃에
+필요한 패딩은 유지됩니다. 복사본의 사용하지 않는 빈 영역은 0으로 채워집니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -527,10 +544,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -558,7 +574,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -569,18 +584,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -594,7 +609,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-C++에서는 시간 초과, 스트림 종료, 오류가 발생할 때 각각 다르게 처리해야 하는 경우 상태를 인식하는 `pull(...)` 오버로드를 사용합니다. Python에서는 해당 호출에 대해 샘플이 반환되지 않으면 `pull(...)`이 `None`을 반환하므로, 자체 프로듀서/종료 상태와 함께 사용하십시오.
+두 소비자 모두 상태를 반환하는 가져오기를 사용합니다. C++에서는 `run.pull(name, timeout_ms, sample, &error)`, Python에서는 `run.pull_status(name, timeout_ms)`입니다. `Ok`이면 샘플을 처리하고, `Timeout`이면 다시 가져오고, `Closed`이면 멈추고, `Error`는 처리합니다. Python의 `pull(...)`은 시간 초과와 스트림 종료 모두에서 `None`을 반환하므로 그것만으로는 이 루프를 끝낼 수 없습니다.
 
 ## 닫거나, 배수하거나, 의도적으로 작동을 중단합니다.
 
@@ -607,6 +622,8 @@ C++에서는 시간 초과, 스트림 종료, 오류가 발생할 때 각각 다
 | 런타임 리소스를 해제합니다. | `close()` | 드레인 또는 취소 후 호출하거나, `Run` 객체가 유효 범위를 벗어나도록 합니다. |
 
 일괄 작업의 경우, 입력을 닫고, 출력을 비우고, 그런 다음 작업을 종료합니다. 실시간 작업의 경우, 먼저 프로듀서를 중지한 다음 작업을 중지하거나 종료합니다. 작동하지 않는 프로듀서나 유령 큐는 없어야 합니다.
+
+가져오기 호출 사이에 취소 여부를 확인해야 한다면 C++의 `run.pull(timeout_ms, sample, &error)` 또는 Python의 `run.pull_status(timeout_ms)`에 유한한 대기 시간을 지정하세요. 필요한 경우 출력 이름을 첫 번째 인수로 전달합니다. `Ok`일 때만 샘플을 처리합니다. `Timeout`이면 취소 여부를 확인한 후 다시 시도하고, `Closed`이면 남은 출력의 처리를 완료하며, `Error`는 명시적으로 처리합니다. 시간 제한은 한 번의 호출에만 적용되며 남은 출력을 모두 가져오는 시간에는 적용되지 않습니다. 취소가 스트림의 끝을 뜻하지는 않습니다. `-1`을 지정한 가져오기는 샘플, `Closed`, 오류가 있거나 `stop()`을 호출한 후에만 반환됩니다. 가져오기에 전달하는 `Sample`을 포함해 이전 제로 카피 출력을 보유하고 있으면 그 출력이 해제될 때까지 기다리므로, 차단하는 가져오기 전에 해제하세요.
 
 ## 출력 결과의 소유자를 선택하세요.
 
@@ -723,7 +740,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -760,10 +777,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -968,8 +986,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1000,7 +1020,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1016,8 +1036,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
@@ -1042,10 +1063,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

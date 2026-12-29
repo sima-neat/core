@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/Graph.h"
 
 #include "internal/InputStreamUtil.h"
@@ -201,6 +202,7 @@ struct Graph::CompositionGraph {
     return vertices.size();
   }
 
+  bool is_input_only_range(VertexId start, VertexId end) const;
   std::optional<VertexId> find_pipeline_vertex(const Node* node) const noexcept;
   void preflight_pipeline_vertices(std::span<const CompositionVertex> incoming,
                                    std::string_view operation) const;
@@ -372,6 +374,7 @@ std::string boundary_summary_local(const std::shared_ptr<DiagCtx>& diag);
  * This remains an implementation detail (not part of the public Graph API).
  */
 struct BuildResult {
+  std::optional<internal::ClassMapWindow> class_map_window;
   std::vector<pipeline_internal::RtspReconnectSource> rtsp_reconnect_sources;
   std::string pipeline_string;
   std::shared_ptr<DiagCtx> diag;

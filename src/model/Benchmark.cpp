@@ -393,8 +393,7 @@ TensorList prepare_provided_benchmark_inputs(const Model& model, const Benchmark
   return inputs;
 }
 
-MeasureOptions make_benchmark_measure_options(int timeout_ms, int logical_batch_size,
-                                              bool include_plugin_latency,
+MeasureOptions make_benchmark_measure_options(int timeout_ms, bool include_plugin_latency,
                                               const std::string& input_source,
                                               std::string title = "NEAT Benchmark") {
   MeasureOptions opt;
@@ -404,7 +403,6 @@ MeasureOptions make_benchmark_measure_options(int timeout_ms, int logical_batch_
   opt.include_plugin_latency = include_plugin_latency;
   opt.include_edge_latency = false;
   opt.include_message_latency = false;
-  opt.logical_batch_size = logical_batch_size > 0 ? logical_batch_size : 1;
   opt.title = std::move(title);
   opt.input = input_source;
   return opt;
@@ -531,13 +529,15 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
   const int num_samples = options.num_samples;
   const bool include_plugin_latency = options.include_plugin_latency;
 
-  constexpr int kWarmupSamples = 100;
+  constexpr int kWarmupBatches = 100;
   constexpr int kTimeoutMs = 120000;
   const std::string input_source = options.inputs.empty() ? "synthetic" : "provided";
   const TensorList inputs = options.inputs.empty()
                                 ? make_synthetic_benchmark_inputs(model, options)
                                 : prepare_provided_benchmark_inputs(model, options);
+  // num_samples counts inferences; each push submits one whole batch of them.
   const int logical_batch_size = model.compiled_batch_size();
+  const int min_batches = 1 + (num_samples - 1) / logical_batch_size;
   const Model::Options benchmark_model_options =
       internal::ModelAccess::resolved_post_kind(model) == internal::PostRouteStageKind::BoxDecode
           ? internal::benchmark_build_model_options(internal::ModelAccess::options(model))
@@ -548,11 +548,11 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
 
   MeasureReport latency_measured;
   MeasureReport throughput_measured;
-  int latency_samples = 0;
+  int latency_batches = 0;
   {
     Model::Runner latency_runner = ModelAccess::build_benchmark_runner(
         model, inputs, latency_run_options, benchmark_model_options);
-    for (int i = 0; i < kWarmupSamples; ++i) {
+    for (int i = 0; i < kWarmupBatches; ++i) {
       if (!latency_runner.push(inputs)) {
         latency_runner.close();
         throw std::runtime_error("Model::benchmark: latency warmup push failed");
@@ -561,19 +561,18 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
       require_benchmark_output(out, "latency warmup");
     }
 
-    MeasureScope measure = latency_runner.start_measurement(
-        make_benchmark_measure_options(kTimeoutMs, logical_batch_size, include_plugin_latency,
-                                       input_source, "NEAT Benchmark latency"));
+    MeasureScope measure = latency_runner.start_measurement(make_benchmark_measure_options(
+        kTimeoutMs, include_plugin_latency, input_source, "NEAT Benchmark latency"));
     const auto min_end =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options.min_duration_ms);
-    while (latency_samples < num_samples || std::chrono::steady_clock::now() < min_end) {
+    while (latency_batches < min_batches || std::chrono::steady_clock::now() < min_end) {
       if (!latency_runner.push(inputs)) {
         latency_runner.close();
         throw std::runtime_error("Model::benchmark: latency measured push failed");
       }
       Sample out = latency_runner.pull(kTimeoutMs);
       require_benchmark_output(out, "latency measured");
-      ++latency_samples;
+      ++latency_batches;
     }
 
     latency_measured = measure.stop();
@@ -591,7 +590,7 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
         model, inputs, throughput_run_options, benchmark_model_options);
     const bool defer_eos_until_outputs_drained =
         ModelAccess::uses_direct_mla_public_output_boundary(model);
-    for (int i = 0; i < kWarmupSamples; ++i) {
+    for (int i = 0; i < kWarmupBatches; ++i) {
       if (!runner.push(inputs)) {
         runner.close();
         throw std::runtime_error("Model::benchmark: throughput warmup push failed");
@@ -602,9 +601,8 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
 
     TelemetryMonitor telemetry_monitor;
     internal::TelemetryMonitorAccess::prepare_benchmark(telemetry_monitor);
-    MeasureScope measure = runner.start_measurement(
-        make_benchmark_measure_options(kTimeoutMs, logical_batch_size, include_plugin_latency,
-                                       input_source, "NEAT Benchmark throughput"));
+    MeasureScope measure = runner.start_measurement(make_benchmark_measure_options(
+        kTimeoutMs, include_plugin_latency, input_source, "NEAT Benchmark throughput"));
     internal::TelemetryMonitorAccess::arm_benchmark(telemetry_monitor);
     const auto min_end =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options.min_duration_ms);
@@ -647,7 +645,7 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
     };
 
     try {
-      while (pushed < num_samples || std::chrono::steady_clock::now() < min_end) {
+      while (pushed < min_batches || std::chrono::steady_clock::now() < min_end) {
         if (!runner.push(inputs)) {
           throw std::runtime_error("Model::benchmark: throughput measured push failed");
         }
@@ -699,7 +697,7 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
   }
 
   BenchmarkReport report = internal::build_benchmark_report_from_measurements(
-      latency_measured, throughput_measured, num_samples, latency_samples, pushed,
+      latency_measured, throughput_measured, num_samples, latency_batches, pushed,
       std::move(telemetry));
   report.input = input_source;
   if (options.include_mla_layer_stats) {
@@ -721,18 +719,18 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
   std::cout << std::fixed << std::setprecision(2);
   std::cout << "NEAT Benchmark\n";
   std::cout << "Input: " << input_source << "\n";
-  std::cout << "Samples: " << num_samples << "\n";
+  std::cout << "Samples: " << num_samples << " inferences\n";
   std::cout << "Compiled batch: " << logical_batch_size << "\n";
   std::cout << "Measurement detail: "
             << (include_plugin_latency ? "e2e+throughput+plugin-latency" : "e2e+throughput-only")
             << "\n";
-  std::cout << "Latency: " << report.latency_ms << " ms\n";
-  std::cout << "Latency window: " << latency_measured.elapsed_s << " s, " << latency_samples
-            << " inputs\n";
+  std::cout << "Latency: " << report.latency_ms << " ms per batch\n";
+  std::cout << "Latency window: " << latency_measured.elapsed_s << " s, "
+            << std::int64_t{latency_batches} * logical_batch_size << " inferences\n";
   std::cout << "FPS:     " << report.fps << " inferences/s\n";
   std::cout << "Batch throughput: " << batch_throughput << " batches/s\n";
   std::cout << "Throughput window: " << report.throughput_duration_ms / 1000.0 << " s, "
-            << report.throughput_samples << " inputs\n";
+            << report.throughput_samples << " inferences\n";
   if (include_plugin_latency) {
     std::cout << "Plugin latency latency-run: " << latency_measured.plugin_latency_source << "/"
               << latency_measured.plugin_latency_status << " rows="
@@ -760,7 +758,7 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
               << report.peak_power_watts << " W peak (SoM)\n";
     print_metric("MLA power:     ", board.power_mla_watts, "W");
     std::cout << "Energy:        " << report.energy_joules << " J for " << num_samples
-              << " inputs\n";
+              << " inferences\n";
   } else {
     std::cout << "Power: unavailable ("
               << (board.status == "ok" ? "Sentinel reported no SoM power" : board.status) << ")\n";
@@ -833,11 +831,11 @@ void require_finite_positive(double value, const char* field) {
 
 BenchmarkReport build_benchmark_report_from_measurements(const MeasureReport& latency_report,
                                                          const MeasureReport& throughput_report,
-                                                         int num_samples, int latency_samples,
-                                                         int throughput_samples,
+                                                         int num_samples, int latency_batches,
+                                                         int throughput_batches,
                                                          Telemetry telemetry) {
-  require_benchmark_measure_report_window(latency_report, "latency", latency_samples);
-  require_benchmark_measure_report_window(throughput_report, "throughput", throughput_samples);
+  require_benchmark_measure_report_window(latency_report, "latency", latency_batches);
+  require_benchmark_measure_report_window(throughput_report, "throughput", throughput_batches);
 
   const int latency_batch =
       latency_report.options.logical_batch_size > 0 ? latency_report.options.logical_batch_size : 1;
@@ -877,14 +875,15 @@ BenchmarkReport build_benchmark_report_from_measurements(const MeasureReport& la
   out.latency_p95_ms = latency_report.end_to_end.p95_ms;
   out.latency_p99_ms = latency_report.end_to_end.p99_ms;
   out.fps = throughput_report.throughput_inferences_per_s;
-  out.throughput_samples = throughput_samples;
+  // The public field is an int: a window too long for it saturates instead of wrapping.
+  out.throughput_samples = static_cast<int>(std::min<std::int64_t>(
+      std::int64_t{throughput_batches} * throughput_batch, std::numeric_limits<int>::max()));
   out.throughput_duration_ms = throughput_report.elapsed_s * 1000.0;
   if (telemetry.power_som_watts.samples > 0) {
     out.avg_power_watts = telemetry.power_som_watts.mean;
     out.peak_power_watts = telemetry.power_som_watts.maximum;
-    // Normalize energy to num_samples, independent of window length.
-    out.energy_joules = out.avg_power_watts * static_cast<double>(num_samples) /
-                        throughput_report.throughput_batches_per_s;
+    // Normalize energy to num_samples inferences, independent of window length.
+    out.energy_joules = out.avg_power_watts * static_cast<double>(num_samples) / out.fps;
   }
   out.telemetry = std::move(telemetry);
   return out;
