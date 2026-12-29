@@ -374,7 +374,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 </CodeTabs>
 
 - 指定した入力は 1920×1080 までの画像を受け取ります。より大きな画像には、エントリの `input_max_width` と `input_max_height` を設定してください。`input_specs()` はその入力を `UInt8` 画像として報告します。
-- 指定しない入力は、`input_specs()` が示すテンソルを受け取ります。
+- 指定しない入力は、`input_specs()` が示すテンソルを受け取ります。指定しない入力どうしで必要な変換が異なる場合や、変換なしで MLA に渡される入力が、変換の必要な入力より後にある場合は、モデルの作成に失敗します。
 - 画像の前処理は `preprocess` か `preprocess_by_input` のどちらか一方に設定してください。両方には設定できません。
 - エントリに `quantize`、`tessellate`、`layout_convert`、`transforms` を設定しないでください。これらは入力ごとにモデルが設定します。
 - 入力はモデルのランナーにプッシュしてください。別の `Graph` ノードからは入力を供給できません。このモデルを、分岐のある `Graph` の一部にすることもできません。また、このモデルの `model.preprocess()` には単一のフラグメントがありません。

@@ -374,7 +374,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 </CodeTabs>
 
 - 列出的輸入接收最大 1920×1080 的影像。若影像較大，請在其項目中設定 `input_max_width` 和 `input_max_height`。`input_specs()` 會將其回報為 `UInt8` 影像。
-- 未列出的輸入接收 `input_specs()` 所描述的張量。
+- 未列出的輸入接收 `input_specs()` 所描述的張量。若未列出的輸入需要不同的轉換，或不經轉換直接送入 MLA 的輸入排在需要轉換的輸入之後，建立模型就會失敗。
 - 影像前處理請設定在 `preprocess` 或 `preprocess_by_input` 其中之一，不可同時設定。
 - 請勿在項目中設定 `quantize`、`tessellate`、`layout_convert` 或 `transforms`。模型會為每個輸入設定這些項目。
 - 請將輸入推送至模型的執行器。其他 `Graph` 節點無法供應這些輸入，此模型不能是含有分支的 `Graph` 的一部分，且此模型的 `model.preprocess()` 沒有單一片段。

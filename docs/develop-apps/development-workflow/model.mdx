@@ -380,7 +380,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 </CodeTabs>
 
 - An input you list takes an image of up to 1920×1080. For larger images, set `input_max_width` and `input_max_height` in its entry. `input_specs()` reports it as a `UInt8` image.
-- An input you do not list takes the tensor `input_specs()` describes.
+- An input you do not list takes the tensor `input_specs()` describes. Creating the model fails if the inputs you do not list need different conversions, or if an input that goes to the MLA unchanged comes after one that needs a conversion.
 - Set image preprocessing in `preprocess` or in `preprocess_by_input`, not both.
 - Do not set `quantize`, `tessellate`, `layout_convert`, or `transforms` in an entry. The model sets them for each input.
 - Push the inputs to the model's runner. Another `Graph` node cannot feed them, the model cannot be part of a `Graph` with branches, and `model.preprocess()` has no single fragment for this model.
