@@ -93,6 +93,12 @@ def test_values_match_the_python_reference():
   assert keypoints[0][16][0] == 1016.0
   assert keypoints[0][3][2] == pytest.approx(0.04, rel=1e-6)
 
+  clamped = _decode(_payload(2, 2), clamp_to=(120, 220))
+  np.testing.assert_array_equal(
+      clamped.boxes.to_numpy(),
+      np.array([[100, 200, 120, 220, 0.5, 7], [101, 201, 120, 220, 0.5, 8]], dtype=np.float32))
+  np.testing.assert_array_equal(clamped.masks.to_numpy(), masks)
+
 
 def test_empty_output():
   result = _decode(_payload(0, 8))
