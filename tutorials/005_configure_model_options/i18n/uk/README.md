@@ -23,9 +23,9 @@
 
 Перший блок описує, який вигляд має кадр і як підготувати його для мережі. `format` (тут `BGR`) і межі `input_max_width`/`height`/`depth` задають вхідний контракт, на відповідність якому середовище виконання перевіряє дані й під який виділяє буфери. Поля нормалізації задають середнє значення й стандартне відхилення для кожного каналу, з якими навчали модель, щоб необроблені пікселі масштабувалися до діапазону, якого очікує мережа.
 
-**C++:** Поля містяться в `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR` і `normalize.enable = AutoFlag::On`, де `mean`/`stddev` мають тип `std::array<float, 3>`.
+**C++:** Поля містяться в `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR` і `normalize.has_explicit_stats = true`, де `mean`/`stddev` мають тип `std::array<float, 3>`.
 
-**Python:** Поля містяться в `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR` і `normalize.enable = pyneat.AutoFlag.On`, де `mean`/`stddev` — списки.
+**Python:** Поля містяться в `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR` і `normalize.has_explicit_stats = True`, де `mean`/`stddev` — списки.
 
 ### Оголошення постобробки {#step-set-postproc}
 

@@ -13,8 +13,6 @@
 
 namespace simaai::neat::internal {
 
-// One intent predicate shared by input and route planning. Numerical admission
-// stays in Kernels; this only prevents explicit image work being routed away.
 // Resolve the typed sampler and legacy compatibility string at the cold boundary.
 std::string resolve_resize_scaling_type(const ResizeSpec&);
 
@@ -88,6 +86,8 @@ struct PreprocessPlannerResult {
   bool route_cast_symmetry_ok = true;
   std::vector<std::string> route_diagnostics;
   SessionRoutePlan session_route_plan;
+  bool image_preprocess_requested = false;
+  bool ignored_tensor_resize = false;
 
   std::string modelpack_media_type;
   std::string modelpack_format;
@@ -103,6 +103,11 @@ struct PreprocessPlannerResult {
 };
 
 PreprocessCapabilities inspect_preprocess_capabilities(const ModelPack& pack);
+// Resolve authored operations before the route determines image normalization and fusion.
+PreprocessPlannerResult prepare_preprocess(const Model::Options& options);
+PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult plan,
+                                            const PreprocessCapabilities& capabilities,
+                                            bool image_ingress);
 // image_ingress: the selected route starts with Preproc, where normalize Auto resolves On;
 // capabilities.preproc then lists the quantize/tessellate that route fuses.
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,

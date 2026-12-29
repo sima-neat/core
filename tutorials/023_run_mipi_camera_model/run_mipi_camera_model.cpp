@@ -90,9 +90,6 @@ neat::Model::Options model_options_for_camera(const neat::CameraInputOptions& ca
   options.preprocess.input_max_depth = 3;
   options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::NV12;
   options.preprocess.color_convert.output_format = neat::PreprocessColorFormat::RGB;
-  options.preprocess.resize.enable = neat::AutoFlag::On;
-  options.preprocess.resize.width = 640;
-  options.preprocess.resize.height = 640;
   options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
   options.preprocess.resize.pad_value = 114;
   options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;

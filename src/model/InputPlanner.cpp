@@ -34,6 +34,25 @@ bool layout_convert_explicit(const LayoutConvertSpec& spec) {
   return spec.enable != AutoFlag::Auto || spec.has_perm();
 }
 
+bool resize_hints(const ResizeSpec& spec) {
+  return spec.mode == ResizeMode::Stretch || spec.pad_value != 114;
+}
+
+bool explicit_resize_geometry_or_sampler(const ResizeSpec& spec) {
+  return spec.width > 0 || spec.height > 0 || spec.mode == ResizeMode::Crop || spec.interpolation ||
+         spec.shorter_side || spec.placement != LetterboxPlacement::Center ||
+         upper_copy(spec.scaling_type) != "BILINEAR";
+}
+
+bool resize_configured(const ResizeSpec& spec) {
+  return resize_hints(spec) || explicit_resize_geometry_or_sampler(spec);
+}
+
+bool color_formats_configured(const ColorConvertSpec& spec) {
+  return spec.input_format != PreprocessColorFormat::Auto ||
+         spec.output_format != PreprocessColorFormat::Auto;
+}
+
 void validate_layout_convert_spec(const LayoutConvertSpec& spec) {
   if (spec.enable == AutoFlag::On && spec.perm.empty()) {
     contracts::throw_invalid_pipeline_shape(
@@ -55,18 +74,13 @@ void validate_layout_convert_spec(const LayoutConvertSpec& spec) {
 }
 
 bool has_non_default_simple_preprocess(const PreprocessOptions& p) {
-  if (p.resize.mode == ResizeMode::Crop || p.resize.shorter_side || p.resize.interpolation ||
-      fixed_preprocess_arithmetic_requested(p) || antialiased_preprocess_resize_requested(p))
+  if (fixed_preprocess_arithmetic_requested(p))
     return true;
   if (p.preset != NormalizePreset::None)
     return true;
-  if (p.resize.placement != LetterboxPlacement::Center)
+  if (p.resize.enable != AutoFlag::Auto || resize_configured(p.resize))
     return true;
-  if (p.resize.enable != AutoFlag::Auto || p.resize.width > 0 || p.resize.height > 0)
-    return true;
-  if (p.color_convert.enable != AutoFlag::Auto ||
-      p.color_convert.input_format != PreprocessColorFormat::Auto ||
-      p.color_convert.output_format != PreprocessColorFormat::Auto) {
+  if (p.color_convert.enable != AutoFlag::Auto || color_formats_configured(p.color_convert)) {
     return true;
   }
   if (layout_convert_explicit(p.layout_convert)) {
@@ -634,9 +648,7 @@ bool antialiased_preprocess_resize_requested(const PreprocessOptions& p) {
          "BILINEAR_ANTIALIASED";
 }
 
-PreprocessPlannerResult plan_preprocess(const Model::Options& options,
-                                        const PreprocessCapabilities& capabilities,
-                                        bool image_ingress) {
+PreprocessPlannerResult prepare_preprocess(const Model::Options& options) {
   PreprocessPlannerResult out;
   out.resolved_plan.requested = options.preprocess;
   PreprocessOptions effective = options.preprocess;
@@ -682,13 +694,10 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       contracts::throw_invalid_pipeline_shape("configure Crop and antialiased sampling through "
                                               "preprocess.resize, not preprocess.transforms");
   PreprocessExplicitKnobs explicit_knobs;
-  explicit_knobs.resize =
-      options.preprocess.resize.enable != AutoFlag::Auto || options.preprocess.resize.width > 0 ||
-      options.preprocess.resize.height > 0 || crop || typed_resize || antialiased_resize;
-  explicit_knobs.color_convert =
-      options.preprocess.color_convert.enable != AutoFlag::Auto ||
-      options.preprocess.color_convert.input_format != PreprocessColorFormat::Auto ||
-      options.preprocess.color_convert.output_format != PreprocessColorFormat::Auto;
+  explicit_knobs.resize = options.preprocess.resize.enable != AutoFlag::Auto ||
+                          resize_configured(options.preprocess.resize);
+  explicit_knobs.color_convert = options.preprocess.color_convert.enable != AutoFlag::Auto ||
+                                 color_formats_configured(options.preprocess.color_convert);
   explicit_knobs.layout_convert = layout_convert_explicit(options.preprocess.layout_convert);
   explicit_knobs.normalize = options.preprocess.normalize.enable != AutoFlag::Auto;
   explicit_knobs.normalize_stats = options.preprocess.normalize.has_explicit_stats;
@@ -719,14 +728,12 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       switch (t.type) {
       case TransformType::Resize:
         explicit_knobs.resize = explicit_knobs.resize || t.resize.enable != AutoFlag::Auto ||
-                                t.resize.width > 0 || t.resize.height > 0 ||
-                                t.resize.interpolation.has_value();
+                                resize_configured(t.resize);
         break;
       case TransformType::ColorConvert:
-        explicit_knobs.color_convert =
-            explicit_knobs.color_convert || t.color_convert.enable != AutoFlag::Auto ||
-            t.color_convert.input_format != PreprocessColorFormat::Auto ||
-            t.color_convert.output_format != PreprocessColorFormat::Auto;
+        explicit_knobs.color_convert = explicit_knobs.color_convert ||
+                                       t.color_convert.enable != AutoFlag::Auto ||
+                                       color_formats_configured(t.color_convert);
         break;
       case TransformType::LayoutConvert:
         explicit_knobs.layout_convert =
@@ -766,9 +773,6 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     contracts::throw_invalid_pipeline_shape(
         "preprocess.resize.placement TopLeft requires ResizeMode.Letterbox");
 
-  // MPK input_range contains observed calibration extrema, not a preprocessing
-  // recipe.
-
   validate_layout_convert_spec(effective.layout_convert);
 
   if (effective.enable == AutoFlag::Off && has_transforms) {
@@ -777,37 +781,96 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     effective.enable = AutoFlag::On;
   }
 
-  bool resize_enabled =
-      resolve_step_enabled(effective.resize.enable,
-                           effective.resize.width > 0 || effective.resize.height > 0 ||
-                               effective.preset == NormalizePreset::COCO_YOLO || crop ||
-                               antialiased_resize || effective.resize.interpolation.has_value());
-  bool color_enabled = resolve_step_enabled(
-      effective.color_convert.enable,
-      effective.color_convert.input_format != PreprocessColorFormat::Auto ||
-          effective.color_convert.output_format != PreprocessColorFormat::Auto);
-  bool layout_enabled =
+  // In 0.7, legacy resize hints alone must not invalidate a tensor recipe.
+  const auto& resize = effective.resize;
+  if (effective.kind == InputKind::Tensor && effective.enable != AutoFlag::Off &&
+      resize.enable == AutoFlag::Auto && resize_hints(resize) &&
+      !explicit_resize_geometry_or_sampler(resize)) {
+    out.ignored_tensor_resize = true;
+    effective.resize = {};
+  }
+
+  const bool resize_enabled = resolve_step_enabled(
+      effective.resize.enable,
+      resize_configured(effective.resize) || effective.preset == NormalizePreset::COCO_YOLO);
+  const bool color_enabled = resolve_step_enabled(
+      effective.color_convert.enable, color_formats_configured(effective.color_convert));
+  const bool layout_enabled =
       resolve_step_enabled(effective.layout_convert.enable, effective.layout_convert.has_perm());
   const bool normalize_requested_or_preset = effective.normalize.has_explicit_stats ||
                                              effective.preset == NormalizePreset::ImageNet ||
                                              effective.preset == NormalizePreset::COCO_YOLO;
-  bool normalize_enabled =
+  const bool normalize_enabled =
       resolve_step_enabled(effective.normalize.enable, normalize_requested_or_preset);
 
+  // Classify image intent after transform precedence and stage enable resolution.
+  const char* image_option = nullptr;
+  if (effective.enable != AutoFlag::Off) {
+    if (effective.preset != NormalizePreset::None &&
+        (normalize_enabled || (effective.preset == NormalizePreset::COCO_YOLO && resize_enabled)))
+      image_option = "preprocess.preset";
+    else if (resize_enabled)
+      image_option = "preprocess.resize";
+    else if (color_enabled)
+      image_option = "preprocess.color_convert";
+    else if (layout_enabled)
+      image_option = "preprocess.layout_convert";
+    else if (normalize_enabled)
+      image_option = "preprocess.normalize";
+  }
+  if (effective.kind == InputKind::Tensor && image_option) {
+    std::string message =
+        std::string(image_option) +
+        " requires image input. For pixels, use Image or Auto. For tensor input, keep Tensor "
+        "and remove the image option.";
+    if (layout_enabled)
+      message += " Reorder the tensor upstream only if its layout differs from the model input.";
+    contracts::throw_invalid_pipeline_shape(message);
+  }
+  // An Auto input can still describe pixels when an operation is disabled.
+  // Inspect the effective fields after transform overrides.
+  const bool image_recipe =
+      effective.preset != NormalizePreset::None || effective.normalize.has_explicit_stats ||
+      color_formats_configured(effective.color_convert) || effective.layout_convert.has_perm() ||
+      effective.resize.width > 0 || effective.resize.height > 0;
+  out.image_preprocess_requested = effective.kind == InputKind::Image || fixed_arithmetic ||
+                                   image_option != nullptr ||
+                                   (effective.kind == InputKind::Auto && image_recipe);
+
+  effective.resize.enable = resize_enabled ? AutoFlag::On : AutoFlag::Off;
+  effective.color_convert.enable = color_enabled ? AutoFlag::On : AutoFlag::Off;
+  effective.layout_convert.enable = layout_enabled ? AutoFlag::On : AutoFlag::Off;
+  if (normalize_enabled)
+    effective.normalize.enable = AutoFlag::On;
+  out.resolved_plan.effective = std::move(effective);
+  out.resolved_plan.explicit_knobs = explicit_knobs;
+  return out;
+}
+
+PreprocessPlannerResult plan_preprocess(const Model::Options& options,
+                                        const PreprocessCapabilities& capabilities,
+                                        bool image_ingress) {
+  return finalize_preprocess(prepare_preprocess(options), capabilities, image_ingress);
+}
+
+PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult out,
+                                            const PreprocessCapabilities& capabilities,
+                                            bool image_ingress) {
+  auto& effective = out.resolved_plan.effective;
+  const auto& requested = out.resolved_plan.requested;
+  const bool has_transforms = out.resolved_plan.transforms_override;
+  const bool fixed_arithmetic = fixed_preprocess_arithmetic_requested(effective);
+  const bool crop = effective.resize.mode == ResizeMode::Crop || effective.resize.shorter_side;
+  const bool antialiased_resize = antialiased_preprocess_resize_requested(effective);
+  bool resize_enabled = effective.resize.enable == AutoFlag::On;
+  bool color_enabled = effective.color_convert.enable == AutoFlag::On;
+  bool layout_enabled = effective.layout_convert.enable == AutoFlag::On;
+  bool normalize_enabled = effective.normalize.enable == AutoFlag::On;
   InputKind kind = effective.kind;
   if (kind == InputKind::Auto) {
-    const bool image_like = resize_enabled || color_enabled || layout_enabled ||
-                            normalize_enabled || effective.preset != NormalizePreset::None ||
-                            fixed_arithmetic || effective.resize.interpolation.has_value();
     const bool tensor_like =
         effective.quantize.enable == AutoFlag::On || effective.tessellate.enable == AutoFlag::On;
-    if (image_like) {
-      kind = InputKind::Image;
-    } else if (tensor_like) {
-      kind = InputKind::Tensor;
-    } else {
-      kind = InputKind::Image;
-    }
+    kind = tensor_like && !out.image_preprocess_requested ? InputKind::Tensor : InputKind::Image;
   }
 
   const bool tensor_auto_quant =
@@ -827,7 +890,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   // Image ingress defaults to pixels/255 (mean 0, stddev 1); raw-pixel models set Off.
   // Fixed arithmetic has no implied /255, so this default supplies a missing factor.
   if (image_route && effective.enable != AutoFlag::Off &&
-      effective.normalize.enable == AutoFlag::Auto && !normalize_requested_or_preset) {
+      effective.normalize.enable == AutoFlag::Auto) {
     normalize_enabled = true;
     out.normalize_auto_without_config = true;
     if (fixed_arithmetic && !effective.rescale_factor)
@@ -912,13 +975,13 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   }
 
   const bool explicit_off_resize =
-      has_transforms ? transform_has_explicit_enable(options.preprocess.transforms,
-                                                     TransformType::Resize, AutoFlag::Off)
-                     : options.preprocess.resize.enable == AutoFlag::Off;
+      has_transforms ? transform_has_explicit_enable(requested.transforms, TransformType::Resize,
+                                                     AutoFlag::Off)
+                     : requested.resize.enable == AutoFlag::Off;
   const bool explicit_off_normalize =
-      has_transforms ? transform_has_explicit_enable(options.preprocess.transforms,
-                                                     TransformType::Normalize, AutoFlag::Off)
-                     : options.preprocess.normalize.enable == AutoFlag::Off;
+      has_transforms ? transform_has_explicit_enable(requested.transforms, TransformType::Normalize,
+                                                     AutoFlag::Off)
+                     : requested.normalize.enable == AutoFlag::Off;
 
   auto emit_issue = [&](const RequirementIssue& issue) {
     out.requirement_issues.push_back(issue);
@@ -939,7 +1002,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       issue.code = "PREPROC_REQ_WARN_MODEL_DEFAULT";
       issue.reason = "normalize was explicitly disabled, but the selected preset expects normalize "
                      "to stay enabled.";
-      issue.fix_hint = "Use preprocess.normalize.enable=Auto/On, or set explicit mean/std.";
+      issue.fix_hint = "Leave normalization at Auto to apply the preset.";
       emit_issue(issue);
     }
     if (explicit_off_resize && effective.preset == NormalizePreset::COCO_YOLO) {
@@ -950,20 +1013,11 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       issue.code = "PREPROC_REQ_WARN_MODEL_DEFAULT";
       issue.reason =
           "resize was explicitly disabled while COCO_YOLO preset expects letterbox resize.";
-      issue.fix_hint =
-          "Use preprocess.resize.enable=Auto/On, or switch preset to None for manual control.";
+      issue.fix_hint = "Leave resize at Auto to apply the preset.";
       emit_issue(issue);
     }
   }
 
-  if (resize_enabled && (effective.resize.width <= 0 || effective.resize.height <= 0)) {
-    out.resolved_plan.warnings.push_back(
-        "preprocess.resize enabled without explicit width/height; "
-        "Model path will infer missing dimensions from MLA input contract.");
-  }
-
-  out.resolved_plan.effective = effective;
-  out.resolved_plan.explicit_knobs = explicit_knobs;
   out.resolved_plan.resolved_kind = kind;
   out.resolved_plan.enabled = enabled;
   out.resolved_plan.graph_family = family;

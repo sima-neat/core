@@ -21,9 +21,9 @@
 
 첫 번째 블록에서는 프레임이 어떻게 생겼는지와 네트워크에 맞게 프레임을 준비하는 방법을 설명합니다. `format` (`BGR` 여기)와 `input_max_width`/`height`/`depth` 범위는 런타임에 검증하는 입력 계약을 설정하고 버퍼 크기를 조정합니다. 정규화 필드는 모델이 학습된 각 채널의 평균값과 표준편차를 제공하므로, 원본 픽셀은 네트워크가 예상하는 범위로 조정됩니다.
 
-**C++:** 필드는 다음 위치에 있습니다. `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR`그리고 `normalize.enable = AutoFlag::On` 함께 `mean`/`stddev` 처럼 `std::array<float, 3>`.
+**C++:** 필드는 다음 위치에 있습니다. `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR`그리고 `normalize.has_explicit_stats = true` 함께 `mean`/`stddev` 처럼 `std::array<float, 3>`.
 
-**Python:** 필드는 다음 경로에 있습니다. `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR`그리고 `normalize.enable = pyneat.AutoFlag.On` 함께 `mean`/`stddev` 목록.
+**Python:** 필드는 다음 경로에 있습니다. `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR`그리고 `normalize.has_explicit_stats = True` 함께 `mean`/`stddev` 목록.
 
 ### 후처리 선언 {#step-set-postproc}
 

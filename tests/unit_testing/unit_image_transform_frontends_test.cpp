@@ -44,6 +44,12 @@ template <class F> void rejects(F fn) {
   }
   require(rejected, "invalid image frontend request accepted");
 }
+void check_sampler(const Preproc& node, const CompiledNodeContract& compiled, const char* token) {
+  const auto* config = node.config_json();
+  require(node.options().scaling_type == token && config && config->at("scaling_type") == token &&
+              compiled.processcvu->payload.scaling_type == token,
+          "sampler differs between options, JSON and compiled contract");
+}
 void contracts() {
   for (const auto& [sampler, token] :
        {std::pair{ResizeInterpolation::Nearest, "NEAREST"},
@@ -60,8 +66,7 @@ void contracts() {
     CompiledNodeContract compiled;
     std::string error;
     require(resize.compile_node_contract({}, &compiled, &error), "typed resize: " + error);
-    require(compiled.processcvu->payload.scaling_type == token,
-            "standalone sampler token disagrees with the Model sampler");
+    check_sampler(resize, compiled, token);
   }
 
   // Cover is a typed facade over the same Crop adapter, not a second stage.
@@ -126,6 +131,7 @@ void contracts() {
     CompiledNodeContract compiled;
     std::string error;
     require(p.compile_node_contract({}, &compiled, &error), "color compilation: " + error);
+    check_sampler(p, compiled, "NO_SCALING");
     const auto& c = *compiled.processcvu;
     const auto count = format == ImageFormat::I420
                            ? 3U
@@ -230,6 +236,7 @@ void contracts() {
   CompiledNodeContract normalized;
   require(preproc(n).compile_node_contract({}, &normalized, &error),
           "normalization compilation: " + error);
+  check_sampler(preproc(n), normalized, "NO_SCALING");
   require(normalized.processcvu->payload.output_shapes.size() == 1 &&
               normalized.processcvu->payload.output_img_type == "BGR" &&
               normalized.processcvu->payload.output_shapes[0] == std::vector<int>({10, 18, 3}),

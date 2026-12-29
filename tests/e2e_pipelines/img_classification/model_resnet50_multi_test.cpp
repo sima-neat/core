@@ -204,7 +204,6 @@ int main(int argc, char** argv) {
     model1_opt.preprocess.kind = simaai::neat::InputKind::Image;
     model1_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model1_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
-    model1_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     model1_opt.preprocess.normalize.mean = std::array<float, 3>{kMean[0], kMean[1], kMean[2]};
     model1_opt.preprocess.normalize.stddev = std::array<float, 3>{kStd[0], kStd[1], kStd[2]};
     model1_opt.preprocess.normalize.has_explicit_stats = true;
@@ -260,7 +259,6 @@ int main(int argc, char** argv) {
     model2_opt.preprocess.kind = simaai::neat::InputKind::Image;
     model2_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model2_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
-    model2_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     model2_opt.preprocess.normalize.mean = std::array<float, 3>{kMean[0], kMean[1], kMean[2]};
     model2_opt.preprocess.normalize.stddev = std::array<float, 3>{kStd[0], kStd[1], kStd[2]};
     model2_opt.preprocess.normalize.has_explicit_stats = true;

@@ -47,6 +47,12 @@ Release notes for the SiMa.ai Neat Library.
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
+- Model preprocessing overrides for quantization and tile geometry are deprecated in C++ and PyNeat and will be removed in 1.0. Use the values from the model package.
+- Model preprocessing options `layout_convert` and `transforms` are deprecated in C++ and PyNeat and will be removed in 1.0. Supply inputs in the layout required by the model. Set resize, color conversion, and normalization directly.
+- `color_convert.enable` is deprecated in 0.7 and will be removed in 1.0. Set color formats directly. Use `resize.enable = On` for [default letterboxing](/reference/nodes/preproc). Keep `normalize.enable = Off` for raw pixels on the standard image path. Set `normalize.has_explicit_stats = true` to preserve custom statistics with a preset.
+- With `preprocess.kind = Auto`, a nondefault `resize.mode` or `resize.pad_value` now requests image input and resizing. In 0.7, explicit `Tensor` input warns and ignores standalone stretch or padding hints. Remove them before 1.0.
+- Model options `preprocess.resize.width` and `preprocess.resize.height` are deprecated in 0.7 and will be removed in 1.0. Core automatically detects the resize target resolution from the compiled model.
+- The native Model option `preprocess.resize.scaling_type` is deprecated in 0.7 and will be removed in 1.0. Use typed `preprocess.resize.interpolation` for resampling. Legacy `NO_SCALING` still works in 0.7. PCIe host models use `resize.scaling_type`.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
 ## 0.6.2 {#v062}
@@ -69,7 +75,7 @@ Release notes for the SiMa.ai Neat Library.
 
 - `preprocess.resize.placement = LetterboxPlacement.TopLeft` places a letterboxed image at the canvas origin with all padding on the right and bottom, as MobileSAM expects. Detection BoxDecode profiles map boxes through the published affine; pose, segmentation and proposal profiles reject a non-centered letterbox. See [Preproc](/reference/nodes/preproc).
 
-- Model preprocessing and standalone Resize share `ResizeInterpolation`. Use `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased` instead of a sampler string in new code. Existing `scaling_type` strings remain compatible; conflicting nondefault strings are rejected.
+- Model preprocessing and standalone Resize share `ResizeInterpolation`. For antialiased bilinear resizing, set `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased`.
 
 - Existing preprocessing options now accept antialiased bilinear resize, an explicit source rescale factor, color-conversion placement and floating-conversion policy. On the fixed source-arithmetic path, mean and standard-deviation fields retain the original mean and divisor rather than a folded affine transform. BF16 defaults to legacy truncation; nearest-even is opt-in. FP16 uses nearest-even. Precise INT8 quantization requires the original source step consistent with the model's multiplier; the multiplier cannot reconstruct that step. Absent new options preserve the existing path. See [Preproc](/reference/nodes/preproc).
 

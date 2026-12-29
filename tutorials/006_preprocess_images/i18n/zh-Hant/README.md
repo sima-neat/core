@@ -17,15 +17,15 @@
 
 編譯後的模型會預期其輸入具有精確的形狀和值範圍：固定的色彩順序、固定的尺寸，以及模型訓練時使用的正規化方法。預處理是將原始解碼後的圖像轉換為精確的張量的階段。如果預處理不正確，模型仍然會執行，但它會產生毫無意義的結果，這就是為什麼在部署的模型「看起來有問題」時，預處理應該是首先驗證的內容。
 
-本章設定了您最常用的預處理控制項：色彩格式、輸入/輸出尺寸、調整大小行為以及每個通道的 `mean`/`stddev` 正規化。然後，它會在執行一個確定性張量通過整個模型之前，檢查模型的預處理圖。到本章結束時，您將會定義一個完整的預處理合約，將其附加到一個模型，並確認已設定的流程存在。
+本章設定了您最常用的預處理控制項：色彩格式、輸入影像尺寸、調整大小行為以及每個通道的 `mean`/`stddev` 正規化。然後，它會在執行一個確定性張量通過整個模型之前，檢查模型的預處理圖。到本章結束時，您將會定義一個完整的預處理合約，將其附加到一個模型，並確認已設定的流程存在。
 
 ### 設定預處理合約 {#step-configure-preproc}
 
-這些選項定義了預處理階段強制執行的合約。`format`（或 `color_convert.input_format`）會在輸入時固定色彩順序；`input_max_*` 欄位會限制執行階段將接受的動態輸入；調整大小/輸出尺寸會設定用於推論的張量大小；`normalize` 加上每個通道的 `mean`/`stddev` 常數會應用值縮放。正規化常數必須與模型訓練時使用的配方相符——不匹配的統計資料是最常見的低信度輸出原因。
+將 `color_convert.input_format` 設為與來源相符的格式，並使用 `input_max_*` 限制輸入大小。`--size` 設定合成輸入影像的寬度和高度。Core 會從已編譯的模型自動判斷調整大小後的目標解析度。 請使用模型訓練時的 `mean` 和 `stddev`。
 
-**C++：** 欄位位於 `Model::Options::preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.enable` 是一個 `AutoFlag`，而 `normalize.mean` / `normalize.stddev` 是 `std::array<float, 3>`。
+**C++：** 欄位位於 `Model::Options::preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.has_explicit_stats` 是一個 `bool`，而 `normalize.mean` / `normalize.stddev` 是 `std::array<float, 3>`。
 
-**Python：** 欄位位於 `ModelOptions.preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.enable` 是一個 `AutoFlag`，常數是分配給 `normalize.mean` / `normalize.stddev` 的列表。
+**Python：** 欄位位於 `ModelOptions.preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.has_explicit_stats` 是一個 `bool`，常數是分配給 `normalize.mean` / `normalize.stddev` 的列表。
 
 ### 建立模型 {#step-load-model}
 

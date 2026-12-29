@@ -19,6 +19,7 @@
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
 #include "graph/Compiler.h"
@@ -466,6 +467,33 @@ RUN_TEST(
     "unit_preproc_contract_rules_test", ([] {
       using namespace simaai::neat;
 
+      {
+        const auto fixture = make_preproc_fixture("deprecated_preprocess_options");
+        Model::Options options;
+        auto& p = options.preprocess;
+        p.kind = InputKind::Image;
+        p.layout_convert.enable = AutoFlag::Off;
+        p.quantize.enable = AutoFlag::Off;
+        p.tessellate.enable = AutoFlag::Off;
+        Transform transform;
+        transform.type = TransformType::Normalize;
+        transform.normalize.enable = AutoFlag::On;
+        p.transforms = {transform};
+        StderrCapture capture;
+        for (int load = 0; load < 2; ++load) {
+          Model model(fixture.tar_path, options);
+          require(model.resolved_preprocess_plan().effective.normalize.enable == AutoFlag::On,
+                  "a Normalize transform must remain effective");
+        }
+        const auto log = capture.finish();
+        for (const std::string field : {"layout_convert", "quantize", "tessellate", "transforms"}) {
+          require(count_occurrences(log, "Model preprocess." + field + " is deprecated") == 1,
+                  field + " must warn once across repeated loads: " + log);
+        }
+        require_not_contains(log, "normalize.enable is deprecated",
+                             "normalize.enable is supported");
+      }
+
       // next_cpu is deprecated: unset writes no key and reports the input's memory. A legacy
       // value keeps its old key and memory, and warns once per process.
       {
@@ -533,6 +561,34 @@ RUN_TEST(
         require(count_occurrences(capture.text(), warning) == 1,
                 "a set next_cpu must warn exactly once per process");
       }
+
+#ifdef SIMA_NEAT_INTERNAL
+      {
+        const auto fixture = make_preproc_fixture("infer_options_normalize");
+        nodes::groups::InferOptions opt;
+        opt.input_format = PreprocessColorFormat::RGB;
+        const auto normalizes = [&] {
+          const auto graph = nodes::groups::preprocessing(fixture.tar_path, opt);
+          const auto plan = runtime::compile_public_graph(graph, {});
+          for (const auto& segment : plan.pipeline_segments) {
+            for (const auto& node : segment.nodes) {
+              if (const auto* preproc = dynamic_cast<const Preproc*>(node.get()))
+                return preproc->options().normalize;
+            }
+          }
+          throw std::runtime_error("RGB preprocessing must include a Preproc node");
+        };
+        require(!normalizes(), "InferOptions normalize=false must preserve raw pixels");
+        opt.normalize = true;
+        require(normalizes(), "InferOptions normalize=true must enable normalization");
+        opt.normalize = false;
+        opt.mean = {0.5f};
+        require(normalizes(), "InferOptions mean alone must enable normalization");
+        opt.mean.clear();
+        opt.stddev = {0.25f};
+        require(normalizes(), "InferOptions stddev alone must enable normalization");
+      }
+#endif
 
       // The model route sets its own buffers and queues; the InferOptions fields that asked
       // for them are ignored and named in a warning on each call that changes them.
@@ -1047,10 +1103,8 @@ RUN_TEST(
         model_opt.preprocess.input_max_height = 1080;
         model_opt.preprocess.input_max_depth = 3;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.enable = AutoFlag::On;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         PreprocOptions opt(model);
@@ -1186,7 +1240,6 @@ RUN_TEST(
         model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.input_max_depth = 1;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::GRAY8;
-        model_opt.preprocess.normalize.enable = AutoFlag::On;
         model_opt.preprocess.normalize.mean = {0.1307f, 0.1307f, 0.1307f};
         model_opt.preprocess.normalize.stddev = {0.3081f, 0.3081f, 0.3081f};
         model_opt.preprocess.normalize.has_explicit_stats = true;
@@ -1235,10 +1288,8 @@ RUN_TEST(
         model_opt.preprocess.kind = InputKind::Image;
         model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.enable = AutoFlag::On;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         InputOptions seed;
@@ -1517,10 +1568,9 @@ RUN_TEST(
 
       // An existing positional ResizeSpec initializer keeps its meaning; placement is appended.
       {
-        const ResizeSpec legacy{AutoFlag::On, 640, 480, ResizeMode::Letterbox, 114, "BILINEAR"};
-        require(legacy.scaling_type == "BILINEAR" && legacy.pad_value == 114 &&
-                    legacy.placement == LetterboxPlacement::Center && !legacy.interpolation &&
-                    !legacy.shorter_side,
+        const ResizeSpec legacy{AutoFlag::Auto, 0, 0, ResizeMode::Letterbox, 116};
+        require(legacy.pad_value == 116 && legacy.placement == LetterboxPlacement::Center &&
+                    !legacy.interpolation && !legacy.shorter_side,
                 "positional ResizeSpec initializer changed meaning");
       }
 
@@ -1535,7 +1585,6 @@ RUN_TEST(
           model_opt.preprocess.input_max_width = 1280;
           model_opt.preprocess.input_max_height = 720;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-          model_opt.preprocess.resize.enable = AutoFlag::On;
           model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
           model_opt.preprocess.resize.pad_value = 116;
           model_opt.preprocess.resize.placement = placement;
@@ -1599,7 +1648,6 @@ RUN_TEST(
           model_opt.preprocess.input_max_width = c.width;
           model_opt.preprocess.input_max_height = c.height;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-          model_opt.preprocess.resize.enable = AutoFlag::On;
           model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
           model_opt.preprocess.resize.pad_value = 116;
           model_opt.preprocess.resize.placement = c.placement;

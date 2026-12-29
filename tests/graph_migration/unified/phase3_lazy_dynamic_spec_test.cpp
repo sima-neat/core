@@ -22,7 +22,6 @@ simaai::neat::Model::Options resnet_imagenet_options() {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
   opt.upstream_name = "decoder";
   return opt;

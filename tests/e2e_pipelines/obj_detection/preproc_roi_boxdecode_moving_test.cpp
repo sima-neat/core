@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     simaai::neat::Model::Options opt;
     opt.preprocess.kind = simaai::neat::InputKind::Image;
     opt.preprocess.enable = simaai::neat::AutoFlag::On;
-    opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+    opt.preprocess.normalize.has_explicit_stats = true;
     opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
     opt.decode_type = simaai::neat::BoxDecodeType::YoloV8;
     opt.score_threshold = kMinScore;

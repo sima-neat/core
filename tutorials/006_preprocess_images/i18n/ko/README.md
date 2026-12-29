@@ -17,15 +17,15 @@
 
 컴파일된 모델은 특정 형태와 값 범위의 입력을 예상합니다. 즉, 고정된 색상 순서, 고정된 차원, 그리고 모델이 학습된 방식에 따른 정규화 레시피입니다. 전처리 단계는 원본 디코딩된 이미지를 받아 정확히 해당 텐서로 변환합니다. 전처리를 잘못 설정하면 모델은 여전히 실행되지만, 의미 없는 결과를 반환합니다. 따라서 배포된 모델이 "오류가 있는 것처럼" 보일 때 가장 먼저 확인해야 할 사항은 전처리입니다.
 
-이 장에서는 가장 많이 사용하는 전처리 제어(색상 형식, 입력/출력 차원, 크기 조정 동작 및 채널별 `mean`/`stddev` 정규화)를 구성한 다음, 전체 모델을 통해 단일 결정적 텐서를 실행하기 전에 모델의 전처리 그래프를 검사합니다. 이 장을 마치면 전체 전처리 계약을 선언하고, 모델에 연결하고, 구성된 경로가 존재하는지 확인합니다.
+이 장에서는 가장 많이 사용하는 전처리 제어(색상 형식, 입력 이미지 크기, 크기 조정 동작 및 채널별 `mean`/`stddev` 정규화)를 구성한 다음, 전체 모델을 통해 단일 결정적 텐서를 실행하기 전에 모델의 전처리 그래프를 검사합니다. 이 장을 마치면 전체 전처리 계약을 선언하고, 모델에 연결하고, 구성된 경로가 존재하는지 확인합니다.
 
 ### 전처리 계약 구성 {#step-configure-preproc}
 
-이 옵션들은 전처리 단계에서 적용되는 계약을 선언합니다. `format` (또는 `color_convert.input_format`)는 입력 시 색상 순서를 고정합니다. `input_max_*` 필드는 런타임에서 허용할 동적 입력을 제한합니다. 크기 조정/출력 차원은 추론에 사용되는 텐서의 크기를 설정합니다. `normalize`와 채널별 `mean`/`stddev` 상수는 값 스케일링을 적용합니다. 정규화 상수는 모델의 학습 시 레시피와 일치해야 합니다. 불일치하는 통계는 낮은 신뢰도의 출력의 가장 흔한 원인입니다.
+`color_convert.input_format`을 입력 이미지에 맞추고 `input_max_*`으로 입력 크기의 상한을 설정합니다. `--size`는 합성 입력 이미지의 너비와 높이를 지정합니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다. `mean`과 `stddev`는 모델 학습 시 사용한 값에 맞춥니다.
 
-**C++:** 필드는 `Model::Options::preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.enable`은 `AutoFlag`이며, `normalize.mean` / `normalize.stddev`는 `std::array<float, 3>`입니다.
+**C++:** 필드는 `Model::Options::preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.has_explicit_stats`은 `bool`이며, `normalize.mean` / `normalize.stddev`는 `std::array<float, 3>`입니다.
 
-**Python:** 필드는 `ModelOptions.preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.enable`은 `AutoFlag`이며, 상수는 `normalize.mean` / `normalize.stddev`에 할당된 목록입니다.
+**Python:** 필드는 `ModelOptions.preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.has_explicit_stats`은 `bool`이며, 상수는 `normalize.mean` / `normalize.stddev`에 할당된 목록입니다.
 
 ### 모델 구축 {#step-load-model}
 

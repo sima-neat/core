@@ -2,6 +2,7 @@
 import importlib
 import json
 import socket
+import sys
 import warnings
 
 import numpy as np
@@ -175,6 +176,36 @@ def _assert_not_type_error(call):
   except Exception as exc:
     assert not isinstance(exc, TypeError), str(exc)
 
+
+def test_preprocess_deprecation_at_assignment():
+  with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    p = pyneat.ModelOptions().preprocess
+    p.resize.enable = pyneat.AutoFlag.On
+    assert p.resize.enable == pyneat.AutoFlag.On
+    p.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+    for flag in (pyneat.AutoFlag.Auto, pyneat.AutoFlag.On, pyneat.AutoFlag.Off):
+      p.normalize.enable = flag
+      assert p.normalize.enable == flag
+    assert not seen
+    for owner, field, value, option in [
+      (p.resize, "width", 224, "resize.width"),
+      (p.resize, "height", 224, "resize.height"),
+      (p.color_convert, "enable", pyneat.AutoFlag.On, "color_convert.enable"),
+      (p.resize, "scaling_type", "bilinear", "resize.scaling_type"),
+      (p.layout_convert, "perm", [0, 1, 2], "layout_convert"),
+      (p.quantize, "scale", 0.5, "quantize"),
+      (p.tessellate, "slice_shape", [1, 2, 3], "tessellate"),
+      (p, "transforms", [], "transforms"),
+    ]:
+      seen.clear()
+      line = sys._getframe().f_lineno + 1
+      setattr(owner, field, value)
+      assert len(seen) == 1
+      warning = seen[0]
+      assert warning.category is DeprecationWarning
+      assert option in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
 
 def test_superpoint_named_options_surface():
   options = pyneat.BoxDecodeOptions(pyneat.BoxDecodeType.SuperPoint)
@@ -1608,8 +1639,8 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.num_classes = 37  # Different from the fixture's 80-class export.
   options.preprocess.kind = pyneat.InputKind.Image
   options.preprocess.enable = pyneat.AutoFlag.On
-  options.preprocess.resize.enable = pyneat.AutoFlag.On
-  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  options.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
@@ -1667,8 +1698,8 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.inference_terminal.mla_only = True
   options.preprocess.kind = pyneat.InputKind.Image
   options.preprocess.enable = pyneat.AutoFlag.On
-  options.preprocess.resize.enable = pyneat.AutoFlag.On
-  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  options.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
@@ -1785,8 +1816,8 @@ def test_graph_describe_backend_includes_sima_box_decode_stage(tmp_path):
   assert "boxdecode" in text
 
 
-def test_model_preproc_normalize_explicit_on_resolves_preproc_semantics(tmp_path):
-  model = _resnet_model_with_preproc(normalize=pyneat.AutoFlag.On)
+def test_model_preproc_normalize_explicit_on_resolves_preproc_semantics():
+  model = _resnet_model_with_preproc()
   pre = pyneat.PreprocOptions(model)
 
   graph = pyneat.Graph()
@@ -1799,11 +1830,10 @@ def test_model_preproc_normalize_explicit_on_resolves_preproc_semantics(tmp_path
   assert pre.normalize is True
 
 
-def test_model_preproc_normalize_false_keeps_pack_quantizer_for_quantized_model_pack(tmp_path):
+def test_model_preproc_quantizes_raw_pixels_without_normalization():
   model = _resnet_model_with_preproc(normalize=pyneat.AutoFlag.Off)
 
-  # Normalization Off is valid for raw 0-255 models; the stage still quantizes with the
-  # pack's quantizer rather than handing raw bytes to the MLA.
+  # The stage still uses the model package's quantizer for raw 0-255 pixels.
   requirements = model.preprocess_requirements()
   pre = pyneat.PreprocOptions(model)
   assert pre.normalize is False
@@ -2274,8 +2304,8 @@ def test_model_build_requires_explicit_image_semantic_for_image_tensor():
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
   opt.preprocess.enable = pyneat.AutoFlag.On
-  opt.preprocess.resize.enable = pyneat.AutoFlag.On
-  opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  opt.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(model_path), opt)
   tensor = pyneat.Tensor.from_numpy(np.zeros((8, 8, 3), dtype=np.uint8), copy=True)
 

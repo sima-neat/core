@@ -23,9 +23,9 @@ This chapter configures a YOLOv8 model end to end, then inspects the contract th
 
 The first block describes what a frame looks like and how to prepare it for the network. `format` (`BGR` here) and the `input_max_width`/`height`/`depth` bounds set the input contract the runtime validates against and sizes buffers for. The normalization fields supply the per-channel mean and standard deviation the model was trained with, so raw pixels are scaled into the range the network expects.
 
-**C++:** Fields live under `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR`, and `normalize.enable = AutoFlag::On` with `mean`/`stddev` as `std::array<float, 3>`.
+**C++:** Fields live under `opt.preprocess.*`: `kind = InputKind::Image`, `color_convert.input_format = PreprocessColorFormat::BGR`, and `normalize.has_explicit_stats = true` with `mean`/`stddev` as `std::array<float, 3>`.
 
-**Python:** Fields live under `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR`, and `normalize.enable = pyneat.AutoFlag.On` with `mean`/`stddev` lists.
+**Python:** Fields live under `opt.preprocess.*`: `kind = pyneat.InputKind.Image`, `color_convert.input_format = pyneat.PreprocessColorFormat.BGR`, and `normalize.has_explicit_stats = True` with `mean`/`stddev` lists.
 
 ### Declare postprocessing {#step-set-postproc}
 

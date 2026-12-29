@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     opt.preprocess.input_max_width = 640;
     opt.preprocess.input_max_height = 640;
     opt.preprocess.input_max_depth = 3;
-    opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+    opt.preprocess.normalize.has_explicit_stats = true;
     opt.preprocess.normalize.mean = std::array<float, 3>{0.485f, 0.456f, 0.406f};
     opt.preprocess.normalize.stddev = std::array<float, 3>{0.229f, 0.224f, 0.225f};
     // END STEP

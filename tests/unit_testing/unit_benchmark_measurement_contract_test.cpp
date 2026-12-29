@@ -9,6 +9,7 @@
 #include "graph/GraphBuild.h"
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
+#include "model/internal/InputPlanner.h"
 #include "model/internal/ModelInternal.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
@@ -219,13 +220,14 @@ void require_near(double actual, double expected, const std::string& label) {
 
 simaai::neat::ResolvedPreprocessPlan make_benchmark_preprocess_plan() {
   using namespace simaai::neat;
-  ResolvedPreprocessPlan plan;
-  plan.effective.resize.enable = AutoFlag::On;
-  plan.effective.resize.width = 640;
-  plan.effective.resize.height = 640;
-  plan.effective.resize.mode = ResizeMode::Stretch;
-  plan.effective.normalize.enable = AutoFlag::On;
-  plan.effective.layout_convert.perm = {2, 0, 1};
+  Model::Options options;
+  options.preprocess.resize.mode = ResizeMode::Stretch;
+  options.preprocess.normalize.has_explicit_stats = true;
+  internal::PreprocessCapabilities caps;
+  caps.preproc.available = true;
+  caps.preproc.supports_resize = true;
+  caps.preproc.supports_normalize = true;
+  auto plan = internal::plan_preprocess(options, caps, /*image_ingress=*/true).resolved_plan;
   plan.mla_contract.width = 640;
   plan.mla_contract.height = 640;
   return plan;
@@ -629,8 +631,6 @@ void benchmark_preprocess_meta_defaults_to_model_geometry() {
   require(meta.resize_mode == "stretch", "resolved preprocess resize mode should be preserved");
   require(meta.normalize && meta.quantize && meta.tessellate,
           "benchmark metadata should preserve preprocess operation flags");
-  require(meta.axis_perm == std::vector<int>({2, 0, 1}),
-          "benchmark metadata should preserve the resolved axis permutation");
 }
 
 void benchmark_disabled_resize_keeps_decode_recipe_geometry() {
@@ -638,7 +638,7 @@ void benchmark_disabled_resize_keeps_decode_recipe_geometry() {
   using pipeline_internal::sima::default_boxdecode_resize_mode;
   auto plan = make_benchmark_preprocess_plan();
   plan.enabled = false;
-  plan.effective.resize.enable = AutoFlag::Off;
+  plan.effective.resize = {};
   const Tensor tensor = make_color_tensor(640, 640, ImageSpec::PixelFormat::RGB);
   BenchmarkOptions geometry_options;
   geometry_options.resize_mode = default_boxdecode_resize_mode(BoxDecodeType::YoloV26Seg);

@@ -23,9 +23,9 @@
 
 第一個區塊描述了幀的外觀以及如何為網路準備它。`format`（這裡為 `BGR`）以及 `input_max_width`/`height`/`depth` 邊界設定了輸入合約，執行階段會驗證這些合約並為其分配緩衝區。正規化欄位提供了模型訓練時使用的每個通道的平均值和標準差，因此原始像素會縮放到網路預期的範圍內。
 
-**C++：** 欄位位於 `opt.preprocess.*` 下：`kind = InputKind::Image`、`color_convert.input_format = PreprocessColorFormat::BGR` 和 `normalize.enable = AutoFlag::On`，其中 `mean`/`stddev` 為 `std::array<float, 3>`。
+**C++：** 欄位位於 `opt.preprocess.*` 下：`kind = InputKind::Image`、`color_convert.input_format = PreprocessColorFormat::BGR` 和 `normalize.has_explicit_stats = true`，其中 `mean`/`stddev` 為 `std::array<float, 3>`。
 
-**Python：** 欄位位於 `opt.preprocess.*` 下：`kind = pyneat.InputKind.Image`、`color_convert.input_format = pyneat.PreprocessColorFormat.BGR` 和 `normalize.enable = pyneat.AutoFlag.On`，其中 `mean`/`stddev` 為列表。
+**Python：** 欄位位於 `opt.preprocess.*` 下：`kind = pyneat.InputKind.Image`、`color_convert.input_format = pyneat.PreprocessColorFormat.BGR` 和 `normalize.has_explicit_stats = True`，其中 `mean`/`stddev` 為列表。
 
 ### 宣告後處理 {#step-set-postproc}
 

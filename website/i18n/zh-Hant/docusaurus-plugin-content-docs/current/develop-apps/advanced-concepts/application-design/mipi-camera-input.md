@@ -85,7 +85,7 @@ cam -c "$CAMERA" --list-controls
 
 ## 建立原始的 MLA 煙霧圖
 
-從一個原始的 MLA 路線開始。它證明了在您新增特定模型的後處理之前，相機畫面是否已到達 CVU 預處理和 MLA 推論階段。
+從一個原始的 MLA 路線開始。它證明了在您新增特定模型的後處理之前，相機畫面是否已到達 CVU 預處理和 MLA 推論階段。 Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 
 這個相容性基本測試刻意啟用 `allow_cpu_fallback`，讓橋接器無法直接轉送相機的 DMA-BUF 時可以複製影格。如要檢查嚴格零拷貝模式，請省略這項設定。
 
@@ -113,9 +113,6 @@ model_options.preprocess.input_max_height = static_cast<int>(camera.height);
 model_options.preprocess.input_max_depth = 3;
 model_options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::NV12;
 model_options.preprocess.color_convert.output_format = neat::PreprocessColorFormat::RGB;
-model_options.preprocess.resize.enable = neat::AutoFlag::On;
-model_options.preprocess.resize.width = 640;
-model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
@@ -162,9 +159,6 @@ model_options.preprocess.input_max_height = int(camera.height)
 model_options.preprocess.input_max_depth = 3
 model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
 model_options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-model_options.preprocess.resize.enable = pyneat.AutoFlag.On
-model_options.preprocess.resize.width = 640
-model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO

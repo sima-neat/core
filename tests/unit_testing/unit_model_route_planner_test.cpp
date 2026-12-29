@@ -631,7 +631,8 @@ RoutePlannerFixtureResult route_plan_for_fixture(const sima_test::ModelArchiveFi
   RoutePlannerFixtureResult out;
   out.capability = extract_route_capability(pack);
   const ModelSemantics semantics = build_model_semantics(pack);
-  out.route_plan = build_route_plan(opt, semantics, &out.capability, &pack);
+  out.route_plan =
+      build_route_plan(opt, prepare_preprocess(opt), semantics, &out.capability, &pack);
   return out;
 }
 
@@ -781,20 +782,33 @@ RUN_TEST(
             OrderedRouteOp{.kind = OrderedRouteOp::Kind::Quant, .before_mla = true},
             OrderedRouteOp{.kind = OrderedRouteOp::Kind::Tess, .before_mla = true}};
         ModelSemantics semantics;
-        const auto authored = build_route_plan(Model::Options{}, semantics, &capability, nullptr);
+        const auto authored = build_route_plan(Model::Options{}, {}, semantics, &capability);
         require(authored.pre_chain == std::vector<SessionPreStageOp>{SessionPreStageOp::QuantTess},
                 "typed resize regression must start with the authored tensor pre-chain");
         Model::Options options;
-        Transform resize;
-        resize.type = TransformType::Resize;
-        resize.resize.interpolation = ResizeInterpolation::Nearest;
-        options.preprocess.transforms.push_back(resize);
-        const auto planned = build_route_plan(options, semantics, &capability, nullptr);
+        options.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
+        const auto preprocess_plan = prepare_preprocess(options);
+        const auto planned = build_route_plan(options, preprocess_plan, semantics, &capability);
         require(planned.use_preproc && planned.pre_adapter == SessionPreAdapterKind::None &&
                     planned.pre_chain ==
                         std::vector<SessionPreStageOp>{SessionPreStageOp::Preproc} &&
                     planned.pipeline_type == PipelineType::Preproc,
-                "typed transform sampler must replace rather than retain the tensor pre-chain");
+                "typed resize must select the image Preproc stage");
+
+        options.preprocess = {};
+        options.preprocess.kind = InputKind::Tensor;
+        options.preprocess.resize.pad_value = 0;
+        const auto tensor =
+            build_route_plan(options, prepare_preprocess(options), semantics, &capability);
+        require(tensor.pre_chain == authored.pre_chain,
+                "an unused padding hint must preserve the authored tensor route");
+        options.preprocess = {};
+        options.preprocess.preset = NormalizePreset::ImageNet;
+        options.preprocess.normalize.enable = AutoFlag::Off;
+        const auto raw_image =
+            build_route_plan(options, prepare_preprocess(options), semantics, &capability);
+        require(raw_image.pre_chain == planned.pre_chain,
+                "disabled normalization must keep the preset's image input");
       }
 
       for (const int batch : {1, 4}) {
@@ -1214,7 +1228,8 @@ RUN_TEST(
         const auto& pack = ModelAccess::pack(model);
         const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, prepare_preprocess(opt), semantics, &capability, &pack);
 
         require(capability.ingress_contracts.size() == 2U,
                 "multi-ingress route should preserve ordered ingress contracts");
@@ -1388,7 +1403,7 @@ RUN_TEST(
             const RouteCapability capability = extract_route_capability(pack);
             const ModelSemantics semantics = build_model_semantics(pack);
             const SessionRoutePlan route_plan =
-                build_route_plan(opt, semantics, &capability, &pack);
+                build_route_plan(opt, prepare_preprocess(opt), semantics, &capability, &pack);
 
             require(route_plan.post_regions.size() == expected_regions.size(),
                     "unexpected post region count for " + model_path.filename().string());
@@ -1459,7 +1474,8 @@ RUN_TEST(
         const auto& pack = ModelAccess::pack(model);
         const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, prepare_preprocess(opt), semantics, &capability, &pack);
 
         const auto graph_chain_it =
             std::find_if(route_plan.diagnostics.begin(), route_plan.diagnostics.end(),
@@ -1506,7 +1522,8 @@ RUN_TEST(
         const auto& pack = ModelAccess::pack(model);
         const RouteCapability capability = extract_route_capability(pack);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, prepare_preprocess(opt), semantics, &capability, &pack);
 
         require(route_plan.pre_chain.size() == 1U &&
                     route_plan.pre_chain.front() == SessionPreStageOp::QuantTess,

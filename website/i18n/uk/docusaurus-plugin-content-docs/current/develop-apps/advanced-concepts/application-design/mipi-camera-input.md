@@ -85,7 +85,7 @@ cam -c "$CAMERA" --list-controls
 
 ## Побудова графа для димового тесту з необробленим виходом MLA
 
-Почніть із маршруту з необробленим виходом MLA. Він доводить, що кадри камери доходять до попередньої обробки на CVU та інференсу на MLA, ще до того, як ви додасте постобробку, специфічну для моделі.
+Почніть із маршруту з необробленим виходом MLA. Він доводить, що кадри камери доходять до попередньої обробки на CVU та інференсу на MLA, ще до того, як ви додасте постобробку, специфічну для моделі. Core автоматично визначає цільову роздільну здатність масштабування зі скомпільованої моделі.
 
 У цьому димовому тесті на сумісність `allow_cpu_fallback` увімкнено навмисно, щоб міст міг скопіювати кадр, якщо DMA-BUF камери не можна передати напряму. Щоб перевірити строгий режим без копіювання, пропустіть це присвоєння.
 
@@ -113,9 +113,6 @@ model_options.preprocess.input_max_height = static_cast<int>(camera.height);
 model_options.preprocess.input_max_depth = 3;
 model_options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::NV12;
 model_options.preprocess.color_convert.output_format = neat::PreprocessColorFormat::RGB;
-model_options.preprocess.resize.enable = neat::AutoFlag::On;
-model_options.preprocess.resize.width = 640;
-model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
@@ -162,9 +159,6 @@ model_options.preprocess.input_max_height = int(camera.height)
 model_options.preprocess.input_max_depth = 3
 model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
 model_options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-model_options.preprocess.resize.enable = pyneat.AutoFlag.On
-model_options.preprocess.resize.width = 640
-model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO

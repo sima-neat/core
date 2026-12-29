@@ -18,6 +18,7 @@ using simaai::neat::InputKind;
 using simaai::neat::LetterboxPlacement;
 using simaai::neat::Model;
 using simaai::neat::NormalizePreset;
+using simaai::neat::PreprocessColorFormat;
 using simaai::neat::PreprocessGraphFamily;
 using simaai::neat::ResizeInterpolation;
 using simaai::neat::ResizeMode;
@@ -336,7 +337,12 @@ RUN_TEST(
         require(plan_preprocess(transformed, caps, kImageIngress)
                         .resolved_plan.effective.resize.placement == LetterboxPlacement::TopLeft,
                 "a Resize transform must carry its letterbox placement");
-        for (int fault = 0; fault < 6; ++fault) {
+        top_left.preprocess.resize.enable = AutoFlag::Auto;
+        require(
+            plan_preprocess(top_left, caps, kImageIngress).resolved_plan.effective.resize.enable ==
+                AutoFlag::On,
+            "TopLeft requests a letterbox resize");
+        for (int fault = 0; fault < 5; ++fault) {
           auto bad = top_left;
           const char* needle = "requires ResizeMode.Letterbox";
           if (fault == 0) {
@@ -348,9 +354,6 @@ RUN_TEST(
             needle = "placement is invalid";
           } else if (fault == 3) {
             bad.preprocess.resize.enable = AutoFlag::Off;
-            needle = "enabled letterbox resize";
-          } else if (fault == 4) {
-            bad.preprocess.resize.enable = AutoFlag::Auto;
             needle = "enabled letterbox resize";
           } else {
             bad.preprocess.transforms = transformed.preprocess.transforms;
@@ -455,6 +458,139 @@ RUN_TEST(
         }
       }
 
+      // Explicit tensor input must reject image requests before selecting a family.
+      {
+        const auto check_conflict = [&](const char* field, auto configure) {
+          Model::Options opt;
+          opt.preprocess.kind = InputKind::Tensor;
+          configure(opt.preprocess);
+          for (const auto family :
+               {PreprocessGraphFamily::Disabled, PreprocessGraphFamily::Quant,
+                PreprocessGraphFamily::Tess, PreprocessGraphFamily::QuantTess}) {
+            PreprocessCapabilities test_caps = caps;
+            test_caps.tensor_auto_family = family;
+            require_neat_error([&] { (void)plan_preprocess(opt, test_caps, kTensorIngress); },
+                               kPipelineShape, std::string(field) + " requires image input");
+          }
+        };
+        check_conflict("preprocess.color_convert", [](auto& p) {
+          p.color_convert.input_format = PreprocessColorFormat::BGR;
+          p.color_convert.output_format = PreprocessColorFormat::RGB;
+        });
+        check_conflict("preprocess.resize", [](auto& p) { p.resize.enable = AutoFlag::On; });
+        check_conflict("preprocess.normalize",
+                       [](auto& p) { p.normalize.has_explicit_stats = true; });
+        check_conflict("preprocess.layout_convert",
+                       [](auto& p) { p.layout_convert.perm = {0, 1, 2}; });
+        check_conflict("preprocess.preset", [](auto& p) { p.preset = NormalizePreset::COCO_YOLO; });
+      }
+
+      {
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Image;
+        opt.preprocess.resize.enable = AutoFlag::On;
+        for (const auto preset : {NormalizePreset::None, NormalizePreset::ImageNet}) {
+          opt.preprocess.preset = preset;
+          const auto plan = plan_preprocess(opt, caps, kImageIngress);
+          const auto& resize = plan.resolved_plan.effective.resize;
+          require(resize.enable == AutoFlag::On && plan.normalize &&
+                      resize.mode == ResizeMode::Letterbox && resize.pad_value == 114,
+                  "explicit default letterbox must work independently of normalization");
+        }
+      }
+
+      // Direct image settings infer image input and request preprocessing.
+      {
+        Model::Options opt;
+        opt.preprocess.resize.mode = ResizeMode::Stretch;
+        opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+        opt.preprocess.normalize.has_explicit_stats = true;
+        const auto out = plan_preprocess(opt, caps, kImageIngress);
+        const auto& plan = out.resolved_plan;
+        require(plan.resolved_kind == InputKind::Image &&
+                    plan.graph_family == PreprocessGraphFamily::Preproc &&
+                    plan.effective.resize.mode == ResizeMode::Stretch &&
+                    out.modelpack_format == "BGR" && out.normalize,
+                "direct image settings must select the configured preprocessing route");
+      }
+
+      // Legacy mode and padding hints cannot turn a Tensor request into image processing.
+      {
+        auto tensor_caps = caps;
+        tensor_caps.tensor_auto_family = PreprocessGraphFamily::QuantTess;
+        for (const auto kind : {InputKind::Tensor, InputKind::Auto}) {
+          Model::Options opt;
+          opt.preprocess.kind = kind;
+          for (const auto* spelling : {"BILINEAR", "bilinear", "BiLiNeAr"}) {
+            opt.preprocess.resize.scaling_type = spelling;
+            const auto plan = plan_preprocess(opt, tensor_caps, kTensorIngress);
+            require(!plan.image_preprocess_requested && !plan.ignored_tensor_resize,
+                    "Bilinear spelling must not change the route or warn");
+          }
+          for (bool stretch : {false, true}) {
+            opt.preprocess.resize = {};
+            if (stretch)
+              opt.preprocess.resize.mode = ResizeMode::Stretch;
+            else
+              opt.preprocess.resize.pad_value = 0;
+            const bool tensor = kind == InputKind::Tensor;
+            const auto plan = plan_preprocess(opt, tensor_caps, !tensor);
+            require(
+                plan.ignored_tensor_resize == tensor && plan.image_preprocess_requested != tensor &&
+                    plan.resolved_plan.effective.resize.enable ==
+                        (tensor ? AutoFlag::Off : AutoFlag::On) &&
+                    plan.resolved_plan.graph_family == (tensor ? PreprocessGraphFamily::QuantTess
+                                                               : PreprocessGraphFamily::Preproc),
+                "only Auto should infer image input from legacy resize hints");
+          }
+        }
+      }
+
+      // Disabling image operations must not silently change the input contract.
+      {
+        const auto check_image = [&](auto configure, bool normalize) {
+          Model::Options opt;
+          configure(opt.preprocess);
+          const auto plan = plan_preprocess(opt, caps, kImageIngress);
+          const auto& effective = plan.resolved_plan.effective;
+          require(plan.image_preprocess_requested &&
+                      plan.resolved_plan.resolved_kind == InputKind::Image &&
+                      effective.color_convert.enable == AutoFlag::Off &&
+                      effective.resize.enable == AutoFlag::Off && plan.normalize == normalize,
+                  "disabled operations must preserve image input and stay disabled");
+        };
+        check_image(
+            [](auto& p) {
+              p.normalize.enable = AutoFlag::Off;
+              p.preset = NormalizePreset::ImageNet;
+            },
+            false);
+        check_image(
+            [](auto& p) {
+              p.normalize.enable = AutoFlag::Off;
+              p.normalize.has_explicit_stats = true;
+            },
+            false);
+        check_image(
+            [](auto& p) {
+              p.color_convert.enable = AutoFlag::Off;
+              p.color_convert.input_format = PreprocessColorFormat::NV12;
+            },
+            true);
+        check_image(
+            [](auto& p) {
+              p.enable = AutoFlag::Off;
+              p.preset = NormalizePreset::COCO_YOLO;
+            },
+            false);
+        check_image(
+            [](auto& p) {
+              p.enable = AutoFlag::Off;
+              p.color_convert.input_format = PreprocessColorFormat::NV12;
+            },
+            false);
+      }
+
       // Tensor auto-family should lower tensor ingress to QuantTess when available.
       {
         Model::Options opt;
@@ -500,13 +636,13 @@ RUN_TEST(
                              "in this model pack (no fallback allowed). "
                              "Available families: Preproc, Tess, QuantTess");
 
+        opt.preprocess.kind = InputKind::Image;
+        opt.preprocess.quantize.enable = AutoFlag::Auto;
         opt.preprocess.color_convert.enable = AutoFlag::On;
         PreprocessCapabilities limited = caps;
-        limited.quant.supports_color_convert = false;
-        check(limited, "preprocess planner: graph family 'Quant' does not support requested op "
-                       "'color_convert' for this model (no fallback allowed). "
-                       "Supported ops for this family: resize, layout_convert, normalize, "
-                       "quantize, tessellate");
+        limited.preproc.supports_color_convert = false;
+        require_neat_error([&] { (void)plan_preprocess(opt, limited, kImageIngress); },
+                           kPipelineShape, "does not support requested op 'color_convert'");
         require(failures.empty(), "planner capability errors:" + failures);
       }
 
@@ -571,10 +707,6 @@ RUN_TEST(
         opt.preprocess.kind = InputKind::Tensor;
         opt.preprocess.quantize.enable = AutoFlag::Off;
         opt.preprocess.tessellate.enable = AutoFlag::Off;
-        opt.preprocess.resize.enable = AutoFlag::On;
-        opt.preprocess.resize.width = 320;
-        opt.preprocess.resize.height = 320;
-
         PreprocessCapabilities quant_default_caps = caps;
         quant_default_caps.tensor_auto_family = PreprocessGraphFamily::QuantTess;
 
@@ -582,8 +714,8 @@ RUN_TEST(
             plan_preprocess(opt, quant_default_caps, kTensorIngress);
         require(out.resolved_plan.effective.quantize.enable == AutoFlag::Off,
                 "planner: explicit quantize Off should override tensor auto-family");
-        require(out.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
-                "planner: explicit quantize/tess Off should fall back to Preproc");
+        require(out.resolved_plan.graph_family == PreprocessGraphFamily::Disabled,
+                "planner: disabling both tensor operations must not add image work");
       }
 
       // Tensor auto-family should resolve individual Quant and Tess families too.

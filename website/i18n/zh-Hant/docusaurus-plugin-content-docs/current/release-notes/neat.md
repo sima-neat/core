@@ -47,6 +47,12 @@ SiMa.ai Neat Library 的版本資訊。
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
+- C++ 和 PyNeat 中用於覆寫模型前處理量化參數和圖塊形狀的選項已棄用，並將於 1.0 移除。請使用模型套件中的值。
+- C++ 和 PyNeat 的模型前處理選項 `layout_convert` 和 `transforms` 已棄用，並將於 1.0 移除。請以模型所需的配置提供輸入，並直接設定縮放、色彩轉換與正規化。
+- 請直接設定色彩格式。`color_convert.enable` 自 0.7 起已棄用，將於 1.0 移除。 如需[預設的等比例縮放與補邊](/reference/nodes/preproc)，請設定 `resize.enable = On`。在標準影像路徑中，若要使用原始像素值，請保留 `normalize.enable = Off`。若要搭配預設組合保留自訂統計值，請設定 `normalize.has_explicit_stats = true`。
+- 使用 `preprocess.kind = Auto` 時，非預設的 `resize.mode` 或 `resize.pad_value` 現在會要求影像輸入和縮放。0.7 版明確指定 `Tensor` 時，若僅設定拉伸或補邊，系統會發出警告並忽略設定。請於 1.0 前移除這些設定。
+- 模型選項 `preprocess.resize.width` 和 `preprocess.resize.height` 自 0.7 起棄用，並將於 1.0 移除。 Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
+- 原生模型選項 `preprocess.resize.scaling_type` 自 0.7 起棄用，並將於 1.0 移除。重新取樣請使用具型別的 `preprocess.resize.interpolation`。舊版的 `NO_SCALING` 在 0.7 仍可使用。PCIe 主機模型使用 `resize.scaling_type`。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
 
 ## 0.6.2 {#v062}
@@ -69,7 +75,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `preprocess.resize.placement = LetterboxPlacement.TopLeft` 會如 MobileSAM 所預期，將信箱式調整後的影像放在畫布原點，所有填補都放在右側與下方。偵測用的 BoxDecode 設定檔會透過公布的仿射轉換對應邊界框；姿態、分割與提案設定檔會拒絕非置中的信箱式調整。請參閱 [Preproc](/reference/nodes/preproc)。
 
-- Model 前處理與獨立的 Resize 共用 `ResizeInterpolation`。新程式碼請使用 `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased`，而非取樣器字串。既有 `scaling_type` 字串仍相容；與其衝突的非預設字串會被拒絕。
+- 模型預處理和獨立的 Resize 共用 `ResizeInterpolation`。使用抗鋸齒雙線性插值時，請設定 `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased`。
 
 - 既有前處理選項現在可指定抗鋸齒雙線性縮放、明確的原始重新縮放係數、色彩轉換位置，以及浮點轉換原則。在固定原始算術路徑中，平均值和標準差欄位保留原始平均值及除數，而不是折疊後的仿射轉換。BF16 預設維持既有截斷方式，最接近偶數捨入須明確啟用。FP16 使用最接近偶數捨入。精確 INT8 量化需要與模型乘數一致的原始步長；無法從乘數重建該步長。未指定新選項時，維持既有路徑。請參閱 [Preproc](/reference/nodes/preproc)。
 

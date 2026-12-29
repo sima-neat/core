@@ -4313,9 +4313,16 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
       internal::inspect_preprocess_capabilities(capability_pack);
   const internal::RouteCapability capability = internal::extract_route_capability(capability_pack);
   const internal::ModelSemantics model_semantics = internal::build_model_semantics(capability_pack);
-  // The route is planned from the requested options; its ingress decides the image defaults.
+  auto intent = internal::prepare_preprocess(options);
+  if (intent.ignored_tensor_resize) {
+    static std::once_flag warning;
+    std::call_once(warning, [] {
+      std::fprintf(stderr, "[WARN] Model ignores preprocess.resize.mode and pad_value for Tensor "
+                           "input in 0.7. Remove these settings before 1.0.\n");
+    });
+  }
   internal::SessionRoutePlan session_route_plan =
-      internal::build_route_plan(options, model_semantics, &capability, &capability_pack);
+      internal::build_route_plan(options, intent, model_semantics, &capability, &capability_pack);
   const bool image_ingress = route_uses_image_ingress(session_route_plan);
   if (image_ingress) {
     // Image input enters the route's Preproc stage: it quantizes/tessellates as the route does.
@@ -4324,7 +4331,7 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     capabilities.preproc.supports_tessellate = fused.tess_needed;
   }
   internal::PreprocessPlannerResult plan =
-      internal::plan_preprocess(options, capabilities, image_ingress);
+      internal::finalize_preprocess(std::move(intent), capabilities, image_ingress);
   const internal::RouteSelection route = internal::plan_route_selection(options, plan, capability);
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
@@ -4349,7 +4356,7 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     raw.nms_iou_threshold = 0.0f;
     raw.top_k = 0;
     const internal::SessionRoutePlan raw_plan =
-        internal::build_route_plan(raw, model_semantics, &capability, &capability_pack);
+        internal::build_route_plan(raw, plan, model_semantics, &capability, &capability_pack);
     if (raw_plan.boxdecode_selected || !raw_plan.include_post_stage ||
         raw_plan.selected_post_kind == internal::PostRouteStageKind::BoxDecode)
       throw_model_error(
@@ -4579,10 +4586,83 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   return plan;
 }
 
+void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options,
+                                                bool native_preprocess_options) {
+  const auto& layout = options.layout_convert;
+  const auto& quant = options.quantize;
+  const auto& tess = options.tessellate;
+  bool layout_convert = layout.enable != AutoFlag::Auto || layout.has_perm();
+  bool quantize = quant.enable != AutoFlag::Auto || quant.scale != 0.0 || quant.zero_point != 0 ||
+                  !quant.output_dtype.empty();
+  bool tessellate = tess.enable != AutoFlag::Auto || !tess.slice_shape.empty();
+  bool resize_width = options.resize.width != 0;
+  bool resize_height = options.resize.height != 0;
+  const auto uses_legacy_sampler = [](const ResizeSpec& resize) {
+    return !resize.interpolation && upper_copy(resize.scaling_type) != "BILINEAR";
+  };
+  bool legacy_sampler = uses_legacy_sampler(options.resize);
+  bool color_enable = options.color_convert.enable != AutoFlag::Auto;
+  for (const auto& transform : options.transforms) {
+    switch (transform.type) {
+    case TransformType::Resize:
+      resize_width |= transform.resize.width != 0;
+      resize_height |= transform.resize.height != 0;
+      legacy_sampler |= uses_legacy_sampler(transform.resize);
+      break;
+    case TransformType::ColorConvert:
+      color_enable |= transform.color_convert.enable != AutoFlag::Auto;
+      break;
+    case TransformType::LayoutConvert:
+      layout_convert = true;
+      break;
+    case TransformType::Normalize:
+      break;
+    case TransformType::Quantize:
+      quantize = true;
+      break;
+    case TransformType::Tessellate:
+      tessellate = true;
+      break;
+    }
+  }
+  const auto warn = [](const char* option, const char* migration) {
+    std::fprintf(stderr,
+                 "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. %s\n",
+                 option, migration);
+  };
+  static std::once_flag color_warning, layout_warning, transforms_warning;
+  static std::once_flag quantize_warning, tessellate_warning;
+  static std::once_flag resize_width_warning, resize_height_warning, sampler_warning;
+  constexpr auto* use_model_size = "Leave it at zero to use the compiled model's input size.";
+  if (resize_width)
+    std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
+  if (resize_height)
+    std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
+  if (native_preprocess_options && legacy_sampler)
+    std::call_once(sampler_warning, warn, "resize.scaling_type",
+                   "Use resize.interpolation for resampling. NO_SCALING remains available in 0.7.");
+  if (native_preprocess_options && color_enable)
+    std::call_once(color_warning, warn, "color_convert.enable",
+                   "Set the input and output color formats directly.");
+  if (layout_convert)
+    std::call_once(layout_warning, warn, "layout_convert",
+                   "Supply inputs in the layout required by the model.");
+  if (!options.transforms.empty())
+    std::call_once(transforms_warning, warn, "transforms",
+                   "Set resize, color_convert, and normalize directly.");
+  constexpr auto* use_mpk = "Use the model package's quantization and tile geometry.";
+  if (quantize)
+    std::call_once(quantize_warning, warn, "quantize", use_mpk);
+  if (tessellate)
+    std::call_once(tessellate_warning, warn, "tessellate", use_mpk);
+}
+
 internal::PreprocessPlannerResult
-build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options) {
+build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options,
+                                     bool native_preprocess_options) {
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(options.verbose);
   auto verbose_guard = pipeline_internal::ux::acquire_runtime_verbosity(options.verbose);
+  warn_deprecated_model_preprocess_overrides(options.preprocess, native_preprocess_options);
   return build_preprocess_plan(tar_gz, options);
 }
 
@@ -4591,6 +4671,7 @@ build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Opt
 struct Model::Impl {
   std::string source_path;
   Options options;
+  bool native_preprocess_options;
   internal::PreprocessPlannerResult preprocess_plan;
   std::optional<internal::ClassMapWindow> class_map_window;
   internal::ModelPack pack;
@@ -4635,9 +4716,10 @@ struct Model::Impl {
     }
   }
 
-  Impl(const std::string& tar_gz, Options opt)
-      : source_path(tar_gz), options(std::move(opt)),
-        preprocess_plan(build_preprocess_plan_with_verbosity(tar_gz, options)),
+  Impl(const std::string& tar_gz, Options opt, bool native_options)
+      : source_path(tar_gz), options(std::move(opt)), native_preprocess_options(native_options),
+        preprocess_plan(
+            build_preprocess_plan_with_verbosity(tar_gz, options, native_preprocess_options)),
         pack(tar_gz, preprocess_plan.modelpack_media_type, preprocess_plan.modelpack_format,
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
@@ -4721,9 +4803,7 @@ struct Model::Impl {
             << ", mla height=" << mla_dims.height << "). Selected graph kernel='" << rp.graph_kernel
             << "', config='"
             << (rp.graph_config_path.empty() ? std::string("<none>") : rp.graph_config_path)
-            << "'. No host fallback is allowed. Fix by restoring MLA input dims in MPK/infer "
-               "wiring or explicitly setting preprocess.resize.width and "
-               "preprocess.resize.height.";
+            << "'. Use a compiled model with a fixed input width and height.";
         throw std::runtime_error(oss.str());
       }
       if (rp.effective.resize.width <= 0) {
@@ -4732,7 +4812,6 @@ struct Model::Impl {
       if (rp.effective.resize.height <= 0) {
         rp.effective.resize.height = mla_dims.height;
       }
-      rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
 
     class_map_window =
@@ -4771,8 +4850,8 @@ struct Model::Impl {
                                "PREPROC_REQ_WARN_MODEL_DEFAULT",
                                "normalize was explicitly disabled, but selected preset expects "
                                "normalize to remain enabled.",
-                               "Use preprocess.normalize.enable=Auto/On, or set "
-                               "preprocess.preset=None for full manual control.");
+                               "Remove the legacy normalization override to apply the preset, or "
+                               "configure normalization without a preset.");
     }
 
     const bool mla_quantized_ingress = format_is_quantized_tensor(mla_input_dtype);
@@ -4782,8 +4861,8 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Quantize, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "quantize was explicitly disabled while MLA ingress format appears quantized.",
-          "Ensure upstream input tensors already match MLA quantized contract, or set "
-          "preprocess.quantize=Auto/On.");
+          "Remove the legacy quantization override or supply tensors that already match the "
+          "quantized MLA input contract.");
     }
 
     if (rp.enabled && tessellate_explicit_off && rp.effective.tessellate.enable == AutoFlag::Off &&
@@ -4792,7 +4871,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Tessellate, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "tessellate was explicitly disabled while MLA input layout is CHW.",
-          "If downstream expects tiled tensors, keep preprocess.tessellate=Auto/On.");
+          "Remove the legacy tessellation override or supply tensors in the model's tile layout.");
     }
 
     if (rp.enabled && layout_explicit_off && rp.effective.layout_convert.enable == AutoFlag::Off &&
@@ -4801,8 +4880,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::LayoutConvert, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "layout_convert was explicitly disabled while MLA contract has a fixed input layout.",
-          "Keep layout_convert Auto/On when source tensor/image layout may differ from MLA "
-          "contract.");
+          "Supply inputs in the layout required by the model.");
     }
 
     if (rp.enabled && resize_explicit_off && rp.effective.resize.enable == AutoFlag::Off &&
@@ -4811,7 +4889,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Resize, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "resize was explicitly disabled while MLA contract expects fixed spatial dimensions.",
-          "Provide already-matched input dimensions at runtime, or set preprocess.resize=Auto/On.");
+          "Enable resizing or supply inputs at the model's required size.");
     }
 
     emit_model_planner_messages(options.verbose, rp.warnings, preprocess_plan.route_diagnostics);
@@ -4897,7 +4975,10 @@ void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
 
 Model::Model(const std::string& model_path, const Options& opt)
-    : impl_(std::make_unique<Impl>(model_path, opt)) {
+    : Model(model_path, opt, /*native_preprocess_options=*/true) {}
+
+Model::Model(const std::string& model_path, const Options& opt, bool native_preprocess_options)
+    : impl_(std::make_unique<Impl>(model_path, opt, native_preprocess_options)) {
   const auto& route = impl_->preprocess_plan.session_route_plan;
   if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
     validate_boxdecode_selection(impl_->pack, opt.decode_type);
@@ -8443,8 +8524,13 @@ Model::Options ModelAccess::options(const Model& model) {
   return model.impl_->options;
 }
 
+Model ModelAccess::load_for_pcie(const std::string& model_path, const Model::Options& opt) {
+  // PCIe supports the string sampler and infers color conversion from a schema-1 object.
+  return Model(model_path, opt, /*native_preprocess_options=*/false);
+}
+
 Model ModelAccess::clone_with_options(const Model& model, const Model::Options& opt) {
-  return Model(model.impl_->source_path, opt);
+  return Model(model.impl_->source_path, opt, model.impl_->native_preprocess_options);
 }
 
 bool ModelAccess::uses_direct_mla_public_output_boundary(const Model& model) {

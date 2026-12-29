@@ -46,7 +46,7 @@ struct PreprocessMetaTemplate {
 
   std::string color_in;  ///< Input color space label (e.g. `RGB`, `BGR`).
   std::string color_out; ///< Output color space label after preprocess.
-  /// Axis permutation applied by preprocess `layout_convert`, if any.
+  /// Recorded axis permutation, if any.
   std::vector<int> axis_perm;
 
   bool normalize = false;  ///< True if preprocess applies normalization.

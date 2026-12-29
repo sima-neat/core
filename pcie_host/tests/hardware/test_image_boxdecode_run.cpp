@@ -501,7 +501,7 @@ int main(int argc, char** argv) {
 
     pcie::ModelOptions model_options;
     model_options.preprocess.kind = pcie::InputKind::Image;
-    model_options.preprocess.normalize.enable = pcie::AutoFlag::On;
+    model_options.preprocess.normalize.preset = pcie::NormalizePreset::COCO_YOLO;
 
     if (args.opencv_overload) {
 #if !defined(SIMA_PCIE_HAS_OPENCV_OVERLOAD)
@@ -561,8 +561,6 @@ int main(int argc, char** argv) {
     std::cout << "  enabled=true mode=letterbox target=core-inferred\n";
 
     model_options.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
-    model_options.preprocess.resize.enable = pcie::AutoFlag::On;
-    model_options.preprocess.resize.mode = pcie::ResizeMode::Letterbox;
     model_options.decode_type = args.decode_type;
     model_options.score_threshold = args.score_threshold;
     model_options.nms_iou_threshold = args.nms_iou_threshold;
