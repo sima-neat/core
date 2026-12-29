@@ -3,7 +3,8 @@
     "policy": "snap"
   },
   "llima": {
-    "policy": "snap"
+    "branch": "release-0.6",
+    "spec": "a5aa79a33322"
   },
   "sdk": {
     "channel": "develop"
