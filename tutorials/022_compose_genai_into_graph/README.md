@@ -39,7 +39,7 @@ Build the graph into a `Run`, push an image sample to the `image` input, then pu
 
 ### Pull tokens and completion metadata {#step-pull-results}
 
-Pull from `tokens` until a `done` sample arrives. The `done` sample is a bundle with fields such as generated token count and finish reason.
+Pull from `tokens` until a `done` sample arrives, then pull the last tokens still waiting in `tokens`. The `done` sample is a bundle with fields such as generated token count and finish reason.
 
 ## Run
 

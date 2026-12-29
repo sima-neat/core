@@ -133,6 +133,8 @@ All source images in a ROI-list call must have matching width, height, OpenCV ty
 
 For Python, pass `image_format=pyneat.PixelFormat.BGR` for `cv2.imread` images, `RGB` for RGB arrays, or `GRAY8` for HW grayscale arrays. CHW tensors are rejected by `pyneat.stages.preproc`; convert them to HWC before calling the stage.
 
+EV74 firmware from release 0.7 checks each new ROI list before it runs. If the list changes on every call, each call adds one short exchange with the firmware. Repeating the last list does not.
+
 ## Output semantics
 
 `stages::Preproc(images, model, rois)` returns:
@@ -178,12 +180,8 @@ Before blaming inference output, verify:
 
 ## Tests covering this behavior
 
-The repo includes fast coverage for the user-facing path and functional ROI behavior:
-
-- `preproc_roi_batch_functional_test`
-- `preproc_roi_user_smoke_test`
-
-These cover multiple images, multiple ROIs, out-of-frame padding, resize/letterbox behavior, normalized outputs, and dense/tessellated BF16/INT8 routes.
+- `preproc_roi_user_smoke_test` runs an end-to-end smoke subset for the user-facing ROI path.
+- `preproc_roi_batch_functional_test` runs the long end-to-end functional matrix: multiple images and ROIs, out-of-frame padding, resize/letterbox behavior, normalized outputs, and dense/tessellated BF16/INT8 routes.
 
 ## See also
 

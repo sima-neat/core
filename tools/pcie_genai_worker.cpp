@@ -48,17 +48,14 @@ local::GenerationRequest request_from_json(const wire::Json& j, wire::PcieFilePr
       throw std::runtime_error("Media transfer size mismatch");
     return path;
   };
-  auto images = [&](const wire::Json& list, local::ImageList& target) {
-    for (const auto& descriptor : list) {
-      auto path = media(descriptor);
-      auto bgr = cv::imread(path.string(), cv::IMREAD_COLOR);
-      if (bgr.empty())
-        throw std::invalid_argument("Cannot decode image input");
-      local::ImageList converted(std::vector<cv::Mat>{bgr});
-      target.tensors().push_back(converted.tensors().front());
-    }
+  auto image = [&](const wire::Json& descriptor) {
+    auto bgr = cv::imread(media(descriptor).string(), cv::IMREAD_COLOR);
+    if (bgr.empty())
+      throw std::invalid_argument("Cannot decode image input");
+    return local::ImageList{bgr}.tensors().front();
   };
-  images(j.at("images"), out.images);
+  for (const auto& descriptor : j.at("images"))
+    out.images.tensors().push_back(image(descriptor));
   if (j.contains("audio_file"))
     out.audio_file = media(j.at("audio_file"));
   for (const auto& m : j.at("messages")) {
@@ -70,7 +67,16 @@ local::GenerationRequest request_from_json(const wire::Json& j, wire::PcieFilePr
       message.tool_call_id = m.at("tool_call_id").get<std::string>();
     if (m.contains("name"))
       message.name = m.at("name").get<std::string>();
-    images(m.at("images"), message.images);
+    for (const auto& descriptor : m.at("images"))
+      message.images.tensors().push_back(image(descriptor));
+    for (const auto& part : m.at("parts")) {
+      if (part.contains("text"))
+        message.parts.emplace_back(part.at("text").get<std::string>());
+      else if (part.contains("image"))
+        message.parts.emplace_back(image(part.at("image")));
+      else
+        message.parts.emplace_back(media(part.at("audio")));
+    }
     out.messages.push_back(std::move(message));
   }
   return out;
@@ -121,10 +127,11 @@ int main(int argc, char** argv) {
             local::internal::provider_model_context(target_root, target_files, draft_files));
         {
           std::lock_guard lock(mutex);
-          capabilities = {{"task", model.accepts_audio() ? "asr" : "vision_language"},
-                          {"text", model.accepts_text()},
-                          {"image", model.accepts_image()},
-                          {"audio", model.accepts_audio()}};
+          capabilities = {
+              {"task", model.task() == local::GenAITask::ASR ? "asr" : "vision_language"},
+              {"text", model.accepts_text()},
+              {"image", model.accepts_image()},
+              {"audio", model.accepts_audio()}};
         }
         while (!stop) {
           wire::Json job;

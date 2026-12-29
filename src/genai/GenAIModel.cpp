@@ -69,7 +69,7 @@ bool GenAIModel::accepts_image() const {
 }
 
 bool GenAIModel::accepts_audio() const {
-  return impl_->info.accepts_audio;
+  return std::visit([](const auto& model) { return model.accepts_audio(); }, impl_->model);
 }
 
 bool GenAIModel::supports_thinking() const {

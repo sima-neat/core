@@ -11,10 +11,17 @@ playbooks, and whether newer artifacts are available.
 In the SDK, the status output also includes Insight host-port mappings from
 `$HOME/.insight-config/neat-port-map.json`.
 
-Missing PyNeat or Insight installations do not prevent status reporting. If a
-version probe fails, the component shows `unknown` and `neat`
-writes the provider diagnostic to standard error. JSON output keeps the existing
-schema and reports unavailable versions as `null`.
+Missing PyNeat or Insight installations do not prevent status reporting. On a
+DevKit, status checks whether PyNeat imports in the selected Python environment.
+Each status call that checks the import starts Python and imports PyNeat, so do
+not poll `neat` or `neat --json` in a tight loop.
+When package metadata is readable, text output shows its version even if
+the import fails (`import failed` with a short reason) or exceeds the 15-second
+probe deadline (`import timed out`).
+A cached SDK wheel or a pip-only PyNeat probe can report a version without
+verifying the import. Insight and PCIe status read package metadata without
+importing native modules. Failed Python package version queries write a
+diagnostic to standard error.
 
 Split installations report `simaai-runner` and `simaai-scheduler`. On the DevKit, versions come
 from the installed package database; in the SDK, they come from the cached DEB control metadata.
@@ -36,7 +43,7 @@ Neat Environment
 
 Components
   Neat core              %%release.core%% channel=release latest=%%release.core%%
-  PyNeat                 %%release.core%%
+  PyNeat                 %%release.core%% import not verified
   neat-runtime           %%release.core%%
   neat-gst-plugins       %%release.core%%
   neat-insight           %%release.insight%% channel=release status=Running venv=/opt/neat-insight/venv
@@ -64,14 +71,40 @@ For automation and tool integrations, use JSON output:
 neat --json
 </ShellCommand>
 
+The `sima.neat.status.v1` schema identifier is unchanged. For SDK and DevKit
+status, `components.pyneat` and `components.insight` use `versionState` to
+distinguish `installed`, `missing`, and `unknown` (unreadable version).
+For PyNeat, `importFailed` and `importTimedOut` keep `version` set to `null`
+and report the package version separately in `metadataVersion`. This field does
+not indicate a usable installation. With `metadataOnly`, `version` comes
+from package metadata and the import was not checked. Use `versionState` to
+tell whether the import succeeded. Unavailable versions are `null`.
+For Core and Insight, `updateAvailable` is `null` when either tag is unavailable.
+For Insight, `venv` is `null` if the directory does not exist.
+
 ## Update Installed Components
 
 To update the Neat Library runtime, `neat-insight`, and installed `sima-cli`
-playbooks from the detected channel, run:
+playbooks, run:
 
 <ShellCommand prompt="sdk|devkit">
 neat update
 </ShellCommand>
+
+If Insight is missing, the plan shows an install with its target and channel.
+Insight uses `--channel` if supplied, its installed channel if known, or
+`main` otherwise, shown as `channel=main (assumed)`. This fallback does not
+follow the Core channel.
+
+The update plan compares tags on its own terms. For a Core or Insight
+installation without a tag, it offers the latest build of the channel it shows,
+unless `--tag` names another build, even though status reports no update for
+that component. The update runs only after you confirm it or pass `--yes`.
+
+Use `--offline` and `--json` only with status. Use `--yes` (or `-y`),
+`--channel`, `--tag`, and component selectors only with update. Use at most
+one of `--core-only` and `--insight-only`. A `--tag` other than `latest`
+requires one of the selectors.
 
 To update only the Neat Library runtime, without inspecting or updating Insight
 or playbooks, run:

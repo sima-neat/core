@@ -99,7 +99,7 @@ opt.top_k = 100
 :::
 
 :::tip 修復
-請提供一張與模型輸入大小相等或更大的原始影像（例如，對於 YOLOv8，至少為 640×640），或者將 `neat-ev74-firmware` 更新為包含升頻採樣核心的建置版本。
+請提供一張與模型輸入大小相等或更大的原始影像（例如，對於 YOLOv8，至少為 640×640），或者安裝最新的完整 Core 套件組，其 EV74 韌體支援升頻採樣。請勿只更新韌體。
 （此訊息來自 EV74 預處理外掛程式/韌體。）
 :::
 
@@ -358,11 +358,29 @@ case simaai::neat::PullStatus::Error:
 ### 23. 量化 INT8 模型上的影像輸入 Model 回傳很少、沒有或品質不佳的偵測結果
 
 :::info 原因
-若未指定預設或明確的統計值，Core 會回報 `preprocess.normalize=Auto resolved Off`，並量化 0–255 的原始像素值。
+正規化與模型訓練時的預處理不一致。`preprocess.normalize.enable` 為 `Auto` 時，影像輸入會先除以 255，再使用 `normalize.mean` 與 `normalize.stddev`（除非您或預設設定，否則為 0 與 1）。設為 `Off` 時，該階段會量化原始 0–255 像素值。使用固定來源運算時，兩種情況下都由 `preprocess.rescale_factor` 決定像素尺度。
 :::
 
 :::tip 修正
-對於使用 `[0,1]` 輸入訓練的偵測器，請設定 `preprocess.normalize.has_explicit_stats = true`，並保留預設的平均值及標準差。對於使用 `0–255` 原始像素訓練的模型，請保留預設的正規化設定。
+請讀取 `resolved_preprocess_plan().effective.normalize`，並與模型訓練時的預處理比較。若模型以原始 `0–255` 像素訓練，請將 `preprocess.normalize.enable` 設為 `Off`；若使用 `preprocess.transforms`，請將 `Normalize` 轉換的 `enable` 設為 `Off`；使用固定來源運算時，請將 `preprocess.rescale_factor` 設為 `1`。若需要其他統計值，請設定 `normalize.mean` 與 `normalize.stddev`，或選用預設。
+:::
+
+## 韌體與套件版本
+
+### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+
+:::info 原因
+EV74 韌體與 Neat Library 套件來自不同的版本，例如只更新了其中一項。在應用程式執行期間更換韌體，也可能出現此錯誤。`Reason` 行會提供詳細資訊。使用 0.6 版的套件時，訊息仍可能是 `The kernel execution failed.`，並附有 `runtime-field: firmware`。
+:::
+
+:::tip 修復
+停止應用程式。在 DevKit 上安裝完整的 Core 套件組，其中包含相符的韌體與套件：
+
+<ShellCommand prompt="devkit">
+sima-cli neat install core@v%%release.core%%
+</ShellCommand>
+
+然後重新啟動應用程式。請勿逐一安裝韌體或執行階段套件。若要離線安裝，請參閱[安裝或更新 Neat Library](/getting-started/neat-library/install-or-update/)。
 :::
 
 ## 來自另一個堆疊。
@@ -371,7 +389,7 @@ case simaai::neat::PullStatus::Error:
 - 「我該如何將工作固定到 CUDA 串流／OpenCL 佇列中？」——您不需要這樣做；透過非同步方式將生產者和消費者分開。 `push`/`pull` 並調整 `RunOptions` 相反。
 - **「為什麼吞吐量低於標示的 TOPS？」**——通常是由於主機負載、佇列資源不足、輸出反壓或捨棄策略所導致，而非加速器本身的問題。請參閱 [執行圖。](/develop-apps/development-workflow/pipeline)。
 
-## 當您遇到問題時：診斷。
+## 當您遇到問題時：診斷。 {#when-youre-stuck-diagnostics}
 
 在猜測之前，請先查看以下內容。
 
@@ -424,16 +442,16 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 
 ## 錯誤碼
 
-`NeatError`（以及 `GraphReport::error_code`/ `PullError::code`）會回報一個 `domain.reason` 錯誤碼。框架明確定義了這些錯誤碼——啟用該錯誤碼，然後閱讀訊息以獲取詳細資訊。
+`NeatError`（以及 `GraphReport::error_code`/ `PullError::code`）會回報一個 `domain.reason` 錯誤碼。下表列出常見的錯誤碼——依錯誤碼分支處理，並閱讀訊息以取得詳細資訊。
 
 | 程式碼 | 觸發條件 |
 |---|---|
-| 無法開啟檔案或裝置路徑 `io.open` | — 檔案遺失、權限不足，或缺少核心裝置（例如 `/dev/rpmsg*`）。|
+| `io.open` | Neat 無法開啟檔案、裝置或遠端資源——例如缺少核心裝置（例如 `/dev/rpmsg*`）。部分檔案遺失與權限失敗會改為回報 `io.file_not_found` 或 `io.permission_denied`。|
 | `io.parse` | JSON/設定檔解析錯誤——通常是 MPK 合約或各階段設定檔出現問題。|
 | `misconfig.pipeline_shape` | 管線的幾何形狀或最終名稱的完整性有誤——例如，匯流點數量不正確、存在迴圈、缺少終端 `Output`，或元素名稱重複。|
 | `misconfig.caps` | 在開始串流之前，一個大寫字母覆寫或相鄰節點合約未能通過框架驗證。|
 | `misconfig.media_caps` | 在相鄰的媒體階段之間，執行階段 GStreamer 的協商失敗。|
-| `misconfig.input_shape` | 輸入的張量違反了模型的規範（秩、空間維度、通道數量）。|
+| `misconfig.input_shape` | 缺少輸入、輸入數量錯誤，或輸入的形狀、版面配置或資料類型不相容。|
 | `misconfig.runtime_abi_mismatch` | 框架/執行階段外掛程式 ABI 不匹配——通常是混合了 `pyneat` 和執行階段成品。|
 | `build.plugin_missing` | 缺少必要的 GStreamer 元素或程式碼解碼器外掛程式。|
 | `build.property_invalid` | 一個 GStreamer 元素屬性名稱或值無效。 |

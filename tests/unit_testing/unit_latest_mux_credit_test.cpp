@@ -534,8 +534,20 @@ void test_graph_scoped_encoded_output_queue_overflow_policy() {
 
   simaai::neat::runtime::GraphSinkQueue latest_queue(1);
   simaai::neat::OutputOptions latest = simaai::neat::OutputOptions::Latest();
-  simaai::neat::Sample stale;
-  stale.frame_id = 10;
+  namespace credits = simaai::neat::pipeline_internal;
+  auto lane = credits::make_realtime_frame_credit_lane(1);
+  const auto ns = credits::next_realtime_frame_credit_namespace();
+  const auto with_credit = [&](int id) {
+    auto sample = make_gst_sample_backed_sample(std::nullopt);
+    sample.frame_id = id;
+    sample.stream_id = "latest";
+    require(lane->gate->try_acquire() &&
+                credits::register_realtime_frame_credit(ns, sample.stream_id, id, lane),
+            "register Latest credit");
+    credits::attach_realtime_frame_credit_to_sample(sample, {ns, sample.stream_id, id});
+    return sample;
+  };
+  auto stale = with_credit(10);
   simaai::neat::Sample newest;
   newest.frame_id = 11;
   require(
@@ -546,15 +558,29 @@ void test_graph_scoped_encoded_output_queue_overflow_policy() {
                                                               std::move(newest)) ==
               simaai::neat::runtime::FusedEncodedOutputEnqueueResult::ReplacedOldest,
           "Latest encoded Output should replace its oldest AU without blocking");
-  require(latest_queue.pop(retained, 0) && retained.sample.frame_id == 11,
+  require(lane->gate->inflight() == 0 && latest_queue.stats().pop_count == 0,
+          "replacement must return the discarded credit without a consumer pop");
+  std::chrono::steady_clock::time_point stamp;
+  require(latest_queue.pop_with_restore_reservation(retained, stamp, 0) &&
+              retained.sample.frame_id == 11,
           "Latest overflow must retain the newest AU");
 
+  require(
+      simaai::neat::runtime::enqueue_fused_encoded_output(latest_queue, latest, with_credit(12)) ==
+              simaai::neat::runtime::FusedEncodedOutputEnqueueResult::DroppedIncoming &&
+          lane->gate->inflight() == 0,
+      "reservation refusal must release the incoming credit");
+  require(latest_queue.release_restore_reservation(stamp), "commit retained frame");
   latest_queue.close();
-  simaai::neat::Sample closed;
+  auto closed = with_credit(13);
   require(simaai::neat::runtime::enqueue_fused_encoded_output(latest_queue, latest,
                                                               std::move(closed)) ==
               simaai::neat::runtime::FusedEncodedOutputEnqueueResult::Closed,
           "encoded Output enqueue should distinguish a closed graph sink");
+
+  require(latest_queue.latest_drop_count() == 2 && lane->gate->inflight() == 1,
+          "close is not a policy drop and leaves credit release to the caller");
+  credits::release_all_registered_realtime_frame_credits(ns, "closed-output");
 
   constexpr int kProducerCount = 8;
   constexpr int kFramesPerProducer = 2000;
@@ -591,6 +617,8 @@ void test_graph_scoped_encoded_output_queue_overflow_policy() {
   }
   require(failures.load(std::memory_order_relaxed) == 0,
           "concurrent Latest encoded producers must never observe a transient overflow");
+  require(concurrent_latest_queue.latest_drop_count() == kProducerCount * kFramesPerProducer - 1,
+          "every concurrent replacement must count exactly once");
   require(concurrent_latest_queue.size() == 1U,
           "concurrent Latest encoded producers must retain exactly one newest AU");
 }

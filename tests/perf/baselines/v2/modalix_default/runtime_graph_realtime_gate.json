@@ -1,0 +1,17 @@
+{
+  "scenario_id": "runtime_graph_realtime_gate",
+  "model_id": "synthetic_fp32_to_bf16_cast",
+  "pipeline_id": "four_named_inputs_four_dsp_cast_outputs_shared_loan_gate",
+  "run_mode": "realtime_shared_gate_2x",
+  "iterations": 400,
+  "metrics_thresholds": {
+    "throughput_min": 90.0,
+    "p50_max": 770.0,
+    "p95_max": 825.0,
+    "startup_max": 1000.0,
+    "rss_peak_kb_max": 160000.0,
+    "input_drop_count_max": 140.0,
+    "output_drop_count_max": 0.0,
+    "regression_tolerance_percent": 10.0
+  }
+}

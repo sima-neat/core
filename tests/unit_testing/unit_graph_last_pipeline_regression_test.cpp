@@ -9,6 +9,7 @@
 #include "graphs/Fragments.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
+#include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -19,7 +20,9 @@ namespace {
 using simaai::neat::Graph;
 using simaai::neat::ImageSpec;
 using simaai::neat::Run;
+using simaai::neat::RunMode;
 using simaai::neat::RunOptions;
+using simaai::neat::Sample;
 using simaai::neat::Tensor;
 using simaai::neat::TensorList;
 namespace nodes = simaai::neat::nodes;
@@ -104,10 +107,31 @@ void multi_segment_build_reports_empty() {
           "multi-segment build: last_pipeline() should be empty, got: " + app.last_pipeline());
 }
 
+// Graph::run on named endpoints returns the output, and a sync Run refuses push by name.
+void named_sync_run_returns_output() {
+  Graph g;
+  g.add(nodes::Input("in"));
+  g.add(nodes::Output("out"));
+
+  Sample sample = simaai::neat::sample_from_tensors(TensorList{seed_tensor()});
+  sample.payload_tag = "RGB";
+  require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor first");
+  require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor second");
+  require(g.run(sample).size() == 1U, "named sync run: sample");
+
+  Run run = g.build_seeded_internal(TensorList{seed_tensor()}, RunMode::Sync, RunOptions{});
+  require(sima_test::throws_with([&] { (void)run.push("in", TensorList{seed_tensor()}); },
+                                 "not allowed in sync mode"),
+          "named sync push");
+  require(run.run(TensorList{seed_tensor()}, 1000).size() == 1U, "named sync build: tensor");
+  run.stop();
+}
+
 } // namespace
 
 RUN_TEST("unit_graph_last_pipeline_regression_test", ([] {
            source_build_publishes_launch_string();
            seedless_named_build_clears_stale_value();
            multi_segment_build_reports_empty();
+           named_sync_run_returns_output();
          }));

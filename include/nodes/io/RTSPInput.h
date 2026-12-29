@@ -5,8 +5,8 @@
  *
  * Wraps `rtspsrc`. Place at the head of a Graph that consumes a network camera
  * or other RTSP stream; downstream stages typically chain RTP depayload and an
- * H.264 decoder. Because it carries `InputRole::Source`, the Graph is driven
- * with `Run::run()` (no `push()`).
+ * H.264 decoder. Build without application input and read from the returned Run
+ * with `Run::pull()`. The RTSP source supplies its own input; do not push into it.
  */
 #pragma once
 #include "builder/Node.h"
@@ -20,8 +20,8 @@ namespace simaai::neat {
  * @brief RTSP source Node — pulls a stream from an RTSP URL.
  *
  * Pair with `H264Depacketize` (and optionally `H264CapsFixup`) plus a decoder to
- * obtain raw frames. The Graph uses `Graph::run()` since this Node is a
- * source and no samples are pushed by the application.
+ * obtain raw frames. Use `Graph::build()` without a seed, then `Run::pull()` to
+ * read samples from an output.
  *
  * @ingroup nodes_io
  */

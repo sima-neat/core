@@ -1,4 +1,7 @@
+#include "genai/GenAIModel.h"
 #include "genai/GenAIServer.h"
+#include "genai_direct_serve_test_utils.h"
+#include "genai_http_stream_test_utils.h"
 #include "genai_test_utils.h"
 #include "test_utils.h"
 
@@ -8,26 +11,50 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
+
+namespace {
+std::atomic<int> g_watched_port{-1};
+std::atomic<bool> g_watched_port_opened{false};
+} // namespace
+
+// The server's listen() calls resolve to this definition first, so a test can see that a port
+// was opened even when no connection was ever accepted.
+extern "C" int listen(int fd, int backlog) noexcept {
+  sockaddr_in addr{};
+  socklen_t len = sizeof(addr);
+  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 &&
+      addr.sin_family == AF_INET && ntohs(addr.sin_port) == g_watched_port.load())
+    g_watched_port_opened = true;
+  return static_cast<int>(::syscall(SYS_listen, fd, backlog));
+}
 
 namespace {
 
@@ -279,6 +306,49 @@ Json parse_error_response(const httplib::Result& result, int expected_status,
   return body.at("error");
 }
 
+// A model context rejection carries one code on every text route: a 400 error object, one SSE
+// error event before [DONE], or one final NDJSON object.
+void require_context_error(const httplib::Result& result, const std::string& route, bool stream,
+                           const std::string& label) {
+  require(static_cast<bool>(result),
+          label + ": request failed" + (result ? "" : ": " + httplib::to_string(result.error())));
+  const std::string seen = "HTTP " + std::to_string(result->status) + ": " + result->body;
+  require(result->status == (stream ? 200 : 400),
+          label + ": expected the model context error, got " + seen);
+  constexpr const char* kCode = "context_length_exceeded";
+  const std::string& text = result->body;
+  if (!stream) {
+    const auto body = Json::parse(text, nullptr, false);
+    const bool ok = !body.is_discarded() && body.contains("error") &&
+                    body.at("error").is_object() &&
+                    body.at("error").value("type", Json()) == "invalid_request_error" &&
+                    body.at("error").value("code", Json()) == kCode;
+    require(ok, label + ": expected error.code " + std::string(kCode) + ", got " + seen);
+  } else if (route.starts_with("/api/")) {
+    const auto body = text.ends_with('\n') && text.find('\n') + 1 == text.size()
+                          ? Json::parse(text, nullptr, false)
+                          : Json(nullptr);
+    const bool ok = body.is_object() && body.value("error", Json()).is_string() &&
+                    body.value("done", Json()) == true && body.value("code", Json()) == kCode;
+    require(ok, label + ": expected one NDJSON error with code " + std::string(kCode) + ", got " +
+                    seen);
+  } else {
+    constexpr std::string_view kPrefix = "data: ";
+    constexpr std::string_view kDone = "\n\ndata: [DONE]\n\n";
+    const bool framed = text.starts_with(kPrefix) && text.ends_with(kDone) &&
+                        text.find("\n\n") + kDone.size() == text.size();
+    const auto body =
+        framed
+            ? Json::parse(text.substr(kPrefix.size(), text.size() - kPrefix.size() - kDone.size()),
+                          nullptr, false)
+            : Json(nullptr);
+    const bool ok = body.is_object() && body.value("error", Json()).is_object() &&
+                    body.at("error").value("code", Json()) == kCode;
+    require(ok, label + ": expected one SSE error with code " + std::string(kCode) +
+                    " and [DONE], got " + seen);
+  }
+}
+
 Json post_chat(int port, const Json& request, const std::string& label) {
   auto client = make_client(port);
   return parse_response(client.Post("/v1/chat/completions", request.dump(), "application/json"),
@@ -498,6 +568,352 @@ void reject_invalid_tool_options(int port) {
   }
 }
 
+constexpr const char* kTextRoutes[] = {"/v1/chat/completions", "/v1/completions", "/api/chat",
+                                       "/api/generate"};
+
+Json text_request(std::string_view route, bool stream) {
+  Json body = {{"model", "llm"}, {"stream", stream}, {"max_tokens", 1}};
+  if (route.find("chat") != route.npos) {
+    body["messages"] = {{{"role", "user"}, {"content", "What is the capital of Germany?"}}};
+  } else {
+    body["prompt"] = "What is the capital of Germany?";
+  }
+  return body;
+}
+
+void require_text_success(httplib::Client& client, const std::string& route, const Json& body) {
+  const auto response = client.Post(route, body.dump(), "application/json");
+  const std::string label = route + " valid request";
+  require(response && response->status == 200, label + " did not succeed");
+  if (body.at("stream") == true) {
+    std::istringstream lines(response->body);
+    int terminal = 0;
+    bool natural_finish = false;
+    const bool openai = route.starts_with("/v1/");
+    for (std::string line; std::getline(lines, line);) {
+      if (line.empty())
+        continue;
+      if (line == "data: [DONE]") {
+        ++terminal;
+        continue;
+      }
+      require(terminal == 0, label + " sent data after the terminal event");
+      require(!openai || line.starts_with("data: "), label + " expected SSE");
+      const auto chunk = Json::parse(openai ? line.substr(6) : line);
+      require(!chunk.contains("error"), label + " returned " + line);
+      if (openai) {
+        natural_finish |= !chunk.at("choices").at(0).at("finish_reason").is_null();
+      } else if (chunk.at("done") == true) {
+        ++terminal;
+        natural_finish = chunk.at("done_reason") != "interrupted";
+      }
+    }
+    require(terminal == 1 && natural_finish, label + " expected one natural completion");
+  } else {
+    const auto result = Json::parse(response->body);
+    require(result.at("model") == "llm" && !result.contains("error"), label + " returned an error");
+  }
+}
+
+// done_reason and eval_count of an Ollama reply: the body, or the final line of a stream.
+std::pair<std::string, int> ollama_finish(httplib::Client& client, const std::string& route,
+                                          const Json& body) {
+  const auto response = client.Post(route, body.dump(), "application/json");
+  require(response && response->status == 200, route + " did not succeed: " + body.dump());
+  Json last;
+  std::istringstream lines(response->body);
+  for (std::string line; std::getline(lines, line);)
+    if (!line.empty())
+      last = Json::parse(line);
+  require(last.is_object() && last.value("done", false),
+          route + " did not finish: " + response->body);
+  return {last.value("done_reason", std::string{}), last.value("eval_count", 0)};
+}
+
+void check_request_validation(int port) {
+  auto client = make_client(port);
+  for (const std::string route : kTextRoutes) {
+    const bool chat = route.find("chat") != route.npos;
+    const bool ollama = route.starts_with("/api/");
+    for (const bool stream : {false, true}) {
+      const auto valid = text_request(route, stream);
+      auto reject = [&](const std::string& body, const std::string& message, int status = 400) {
+        const auto response = client.Post(route, body, "application/json");
+        const std::string label =
+            route + (stream ? " streaming" : " synchronous") + ": " + Json(body).dump();
+        const auto error = parse_error_response(response, status, label);
+        require(response->get_header_value("Content-Type").starts_with("application/json"),
+                label + ": invalid input must not start a stream");
+        require(error.at("type") == "invalid_request_error", label + ": wrong error type");
+        require_contains(error.at("message").get<std::string>(), message, label);
+        require_text_success(client, route, valid);
+      };
+      auto replace = [&](const char* field, const Json& value, const char* message) {
+        auto bad = valid;
+        bad[field] = value;
+        reject(bad.dump(), message);
+      };
+
+      reject("{bad json", "Malformed JSON request body");
+      reject("", "Malformed JSON request body");
+      constexpr char kMalformedSuffix[] = "\0junk";
+      reject(valid.dump() + std::string(kMalformedSuffix, sizeof(kMalformedSuffix) - 1),
+             "Malformed JSON request body");
+      auto escaped_nul = valid;
+      escaped_nul["unused"] = std::string(1, '\0');
+      require_text_success(client, route, escaped_nul);
+      reject("[]", "JSON object");
+      replace("model", 42, "model");
+      auto unknown = valid;
+      unknown["model"] = "not-registered";
+      reject(unknown.dump(), "Unknown model: not-registered", 404);
+
+      auto missing = valid;
+      missing.erase(chat ? "messages" : "prompt");
+      reject(missing.dump(), chat ? "messages array" : "prompt");
+      if (chat) {
+        replace("messages", nullptr, "messages array");
+        replace("messages", Json::array(), "messages");
+        replace("messages", Json::array({"hi"}), "object");
+        auto bad_message = [&](const Json& message, const char* field) {
+          replace("messages", Json::array({message}), field);
+        };
+        bad_message({{"role", 2}, {"content", "hello"}}, "role");
+        bad_message({{"content", nullptr}}, "messages");
+        bad_message({{"content", ""}}, "messages");
+        bad_message({{"content", Json::array({{{"type", "text"}, {"text", ""}}})}}, "messages");
+        // An empty final user turn is refused instead of answering the turn before it.
+        for (const Json& empty : {Json(""), Json::array({{{"type", "text"}, {"text", ""}}})}) {
+          const Json empty_turn = {{"role", "user"}, {"content", empty}};
+          auto final_empty = valid;
+          final_empty["messages"].push_back(empty_turn);
+          reject(final_empty.dump(), "empty user message");
+          auto earlier_empty = valid;
+          earlier_empty["messages"].insert(earlier_empty["messages"].begin(), empty_turn);
+          require_text_success(client, route, earlier_empty);
+        }
+        bad_message({{"content", 42}}, "content");
+        auto bad_part = [&](const Json& part, const char* field) {
+          bad_message({{"content", Json::array({part})}}, field);
+        };
+        bad_part(42, "object");
+        bad_part({{"type", 1}}, "type");
+        bad_part({{"type", "text"}, {"text", 2}}, "text");
+        bad_part({{"type", "input_audio"}, {"input_audio", {{"data", "YWJj"}, {"format", 2}}}},
+                 "input_audio");
+        bad_part({{"type", "input_audio"}, {"input_audio", {{"data", 2}, {"format", "wav"}}}},
+                 "input_audio");
+        bad_part({{"type", "image_url"}}, "image_url");
+        bad_part({{"type", "image_url"}, {"image_url", {{"url", 2}}}}, "image_url");
+
+        auto tool_history = valid;
+        const Json arguments = ollama ? Json{{"city", "Berlin"}} : Json(R"({"city":"Berlin"})");
+        tool_history["messages"].push_back(
+            {{"role", "assistant"},
+             {"content", nullptr},
+             {"tool_calls",
+              Json::array({{{"id", "call_weather"},
+                            {"type", "function"},
+                            {"function", {{"name", "get_weather"}, {"arguments", arguments}}}}})}});
+        tool_history["messages"].push_back(
+            {{"role", "tool"}, {"tool_call_id", "call_weather"}, {"content", "Sunny"}});
+        tool_history["tools"] = weather_and_time_tools();
+        require_text_success(client, route, tool_history);
+      } else {
+        replace("prompt", 42, "prompt");
+        replace("prompt", Json::array({"hello", 42}), "prompt");
+        if (!ollama) {
+          auto multiple = valid;
+          multiple["prompt"] = Json::array({"Say hello.", "Use one word."});
+          require_text_success(client, route, multiple);
+        }
+      }
+
+      const auto bad_limits = Json::array({-5, 64.0, "64", true, 65536, 70000, 4294967296ULL,
+                                           4294967297ULL, 18446744073709551615ULL});
+      for (const auto& limit : bad_limits) {
+        replace("max_tokens", limit, "max_tokens");
+        // Even a shadowed alias must be checked.
+        replace("max_completion_tokens", limit, "max_completion_tokens");
+        if (ollama)
+          replace("options", {{"num_predict", limit}}, "options.num_predict");
+      }
+      for (const int sentinel : {-1, -2}) {
+        replace("max_tokens", sentinel, "max_tokens");
+        replace("max_completion_tokens", sentinel, "max_completion_tokens");
+      }
+      if (ollama) {
+        replace("options", "invalid", "options");
+        replace("options", {{"num_predict", -3}}, "options.num_predict");
+        // Ollama's num_predict -1 and -2 and null options set no limit: without max_tokens they
+        // finish like a request without any limit, not after one token.
+        auto unlimited = valid;
+        unlimited.erase("max_tokens");
+        const auto control = ollama_finish(client, route, unlimited);
+        require(control.second > 1, route + ": the control without a limit gave one token");
+        for (const Json& options :
+             {Json(nullptr), Json{{"num_predict", -1}}, Json{{"num_predict", -2}}}) {
+          auto accepted = unlimited;
+          accepted["options"] = options;
+          const auto finish = ollama_finish(client, route, accepted);
+          require(finish.first == control.first && finish.second > 1,
+                  route + " options " + options.dump() + ": expected no limit like the control (" +
+                      control.first + "), got " + finish.first + " after " +
+                      std::to_string(finish.second) + " tokens");
+        }
+      }
+
+      auto boundary = valid;
+      boundary["max_completion_tokens"] = 65535;
+      if (ollama)
+        boundary["options"] = {{"num_predict", 65535}};
+      require_text_success(client, route, boundary);
+      boundary["max_tokens"] = nullptr;
+      boundary["max_completion_tokens"] = 1;
+      require_text_success(client, route, boundary);
+      if (ollama) {
+        boundary["max_completion_tokens"] = nullptr;
+        boundary["options"]["num_predict"] = 1;
+        require_text_success(client, route, boundary);
+        boundary["max_tokens"] = 1;
+        boundary["options"]["num_predict"] = nullptr;
+        require_text_success(client, route, boundary);
+      }
+
+      auto zero = valid;
+      zero["max_tokens"] = 0;
+      zero["max_completion_tokens"] = 65535;
+      if (chat)
+        zero["messages"][0]["content"] = "Say hello, then stop.";
+      else
+        zero["prompt"] = "Say hello, then stop.";
+      require_text_success(client, route, zero);
+
+      // The maximum itself passes HTTP validation; the smaller fixture context rejects it later.
+      auto context = valid;
+      context["max_tokens"] = 65535;
+      require_context_error(client.Post(route, context.dump(), "application/json"), route, stream,
+                            route + ": maximum token limit must reach the model context check");
+      require_text_success(client, route, valid);
+    }
+  }
+}
+
+Json long_text_request(const std::string& route, const std::string& model = "llm") {
+  auto request = text_request(route, true);
+  request["model"] = model;
+  request["max_tokens"] = 1024;
+  const char* prompt = "Write the numbers from 1 to 2000 separated by commas. Do not stop early.";
+  if (request.contains("prompt"))
+    request["prompt"] = prompt;
+  else
+    request["messages"][0]["content"] = prompt;
+  return request;
+}
+
+void check_disconnected_streams(int port) {
+  auto client = make_client(port);
+  for (const std::string route : kTextRoutes) {
+    // Compare with a complete reply on the same fixture, not a fixed device-speed assumption.
+    const auto body = long_text_request(route).dump();
+    const auto start = std::chrono::steady_clock::now();
+    const auto reference = simaai::neat::test::read_text_stream(port, route, body, [] {});
+    const auto full_time = std::chrono::steady_clock::now() - start;
+    require(reference.first_text && reference.body.size() > 4096,
+            route + ": long control did not generate enough text to test abandonment");
+    const bool openai = route.starts_with("/v1/");
+    require(reference.body.find("request_cancelled") == std::string::npos &&
+                reference.body.find("\"error\":") == std::string::npos &&
+                (openai ? reference.body.ends_with("data: [DONE]\n\n")
+                        : reference.body.find("\"done\":true") != std::string::npos),
+            route + ": the connected control did not finish naturally");
+
+    const auto disconnected = simaai::neat::test::read_text_stream(port, route, body, [] {}, true);
+    require(disconnected.body.find("data: [DONE]") == std::string::npos &&
+                disconnected.body.find("\"done\":true") == std::string::npos,
+            route + ": reset happened after the terminal event");
+    const auto followup_start = std::chrono::steady_clock::now();
+    require_text_success(client, route, text_request(route, false));
+    const auto followup_time = std::chrono::steady_clock::now() - followup_start;
+    require(followup_time < full_time * 3 / 4,
+            route + ": next request waited for the abandoned reply");
+    const auto stop = parse_response(client.Post("/stop", "", "application/json"), "/stop");
+    require(stop.at("cancelled_streams") == 0, route + ": orphaned active stream");
+  }
+}
+
+void check_stop_requests(int port) {
+  const std::string route = "/v1/chat/completions";
+  using namespace simaai::neat::test;
+  for (const bool select : {true, false}) {
+    std::promise<void> first;
+    auto ready = first.get_future();
+    auto reader = std::async(std::launch::async, [&] {
+      return read_text_stream(port, route, long_text_request(route).dump(),
+                              [&] { first.set_value(); });
+    });
+    require(ready.wait_for(kFirstChunkDeadline) == std::future_status::ready,
+            "/stop test did not receive generated text");
+    auto client = make_client(port);
+    constexpr char kNulStopBody[] = "{\"model\":\"llm\"}\0junk";
+    for (const auto& bad : std::initializer_list<std::string>{
+             "{bad json", "[]", R"({"model":2})", R"({"model":null})",
+             std::string(kNulStopBody, sizeof(kNulStopBody) - 1)}) {
+      const auto error = parse_error_response(client.Post("/stop", bad, "application/json"), 400,
+                                              "/stop: " + Json(bad).dump());
+      require(error.at("type") == "invalid_request_error", "/stop returned the wrong error type");
+    }
+    parse_error_response(client.Post("/stop", R"({"model":"unknown"})", "application/json"), 404,
+                         "/stop");
+    if (select) {
+      // Both query and multipart selectors take precedence over a JSON selector.
+      const auto query = parse_response(
+          client.Post("/stop?model=vlm", R"({"model":"llm"})", "application/json"), "/stop query");
+      require(query.at("model") == "vlm" && query.at("cancelled_streams") == 0,
+              "/stop did not honor the query selector");
+      const httplib::MultipartFormDataItems form = {{"model", "vlm", "", ""}};
+      const auto file = parse_response(client.Post("/stop", form), "/stop form");
+      require(file.at("model") == "vlm" && file.at("cancelled_streams") == 0,
+              "/stop did not honor the multipart selector");
+    }
+    const auto result =
+        parse_response(client.Post("/stop", select ? R"({"model":"llm","unused":"\u0000"})" : "",
+                                   "application/json"),
+                       "/stop");
+    require(result.at("model") == (select ? "llm" : "*") && result.at("cancelled_streams") == 1,
+            "valid /stop must still find the active stream after malformed requests");
+    require_cancelled_openai_stream(reader.get());
+  }
+}
+
+void stop_during_stream(int port, simaai::neat::genai::GenAIServer& server,
+                        const std::string& route) {
+  using namespace simaai::neat::test;
+  std::promise<void> first;
+  auto ready = first.get_future();
+  auto reader = std::async(std::launch::async, [&] {
+    return read_text_stream(port, route, long_text_request(route).dump(),
+                            [&] { first.set_value(); });
+  });
+  const bool got_text = ready.wait_for(kFirstChunkDeadline) == std::future_status::ready;
+  server.stop();
+  require(got_text, "server stop test did not receive generated text");
+  const auto capture = reader.get();
+  if (!route.starts_with("/api/")) {
+    require_cancelled_openai_stream(capture);
+    return;
+  }
+  // An Ollama-compatible stream ends with exactly one final line, which says interrupted.
+  const auto done = capture.body.find("\"done\":true");
+  const auto last = capture.body.rfind('\n', capture.body.size() - 2);
+  const auto final_line = Json::parse(capture.body.substr(last == std::string::npos ? 0 : last));
+  require(capture.first_text && done != std::string::npos &&
+              capture.body.find("\"done\":true", done + 1) == std::string::npos &&
+              final_line.value("done", false) &&
+              final_line.value("done_reason", "") == "interrupted",
+          route + ": stop() must end the stream with one interrupted final line: " + capture.body);
+}
+
 void request_multi_turn(int port) {
   // The server must accept a history with an assistant turn and answer it like any request.
   // This checks that the request is accepted and answered, not what the model remembers.
@@ -612,18 +1028,9 @@ void check_context_limits(int port, const fs::path& model_dir) {
                     {"max_tokens", 1},
                     {"stream", stream},
                     {"messages", Json::array({{{"role", "user"}, {"content", oversized}}})}};
-    const auto rejected = client.Post("/v1/chat/completions", request.dump(), "application/json");
-    require(rejected != nullptr, "context-limit request failed");
-    require(rejected->status == (stream ? 200 : 400), "wrong context-limit HTTP status");
-    if (stream) {
-      require_contains(rejected->body, "\"code\":\"context_length_exceeded\"",
-                       "stream omitted context-limit error");
-      require_contains(rejected->body, "data: [DONE]", "context error did not finish stream");
-    } else {
-      const auto error = Json::parse(rejected->body).at("error");
-      require(error.at("code") == "context_length_exceeded", "wrong context-limit code");
-      require(error.at("type") == "invalid_request_error", "wrong context-limit error type");
-    }
+    require_context_error(client.Post("/v1/chat/completions", request.dump(), "application/json"),
+                          "/v1/chat/completions", stream,
+                          std::string("oversized prompt") + (stream ? " stream" : ""));
 
     request["messages"][0]["content"] = "What is the capital of Germany?";
     const auto limited = client.Post("/v1/chat/completions", request.dump(), "application/json");
@@ -761,6 +1168,12 @@ void request_image_completion(int port, const fs::path& image_path) {
   const std::string text = body.at("choices").at(0).at("message").at("content").get<std::string>();
   std::cout << "GENAI_SERVER_VLM text=" << text << "\n";
   require(!trim_text(text).empty(), "server image chat expected non-empty generated text");
+
+  auto media_only = request;
+  media_only["messages"][0]["content"].erase(0);
+  media_only["max_tokens"] = 1;
+  (void)parse_response(client.Post("/v1/chat/completions", media_only.dump(), "application/json"),
+                       "POST /v1/chat/completions media-only turn");
 }
 
 // The expected transcripts are what the default ASR model produces. A model chosen through
@@ -792,6 +1205,172 @@ void request_audio(int port, const fs::path& audio_path, const std::string& endp
           "server audio no_speech_prob should be within [0, 1]");
   require(std::isfinite(body.at("avg_logprob").get<double>()),
           "server audio avg_logprob should be finite");
+}
+
+std::set<fs::path> audio_uploads() {
+  std::set<fs::path> uploads;
+  for (const auto& entry : fs::directory_iterator(fs::temp_directory_path())) {
+    if (entry.path().filename().string().starts_with("sima-neat-openai-audio-"))
+      uploads.insert(entry.path());
+  }
+  return uploads;
+}
+
+void check_asr_stream(int port, const fs::path& audio_path) {
+  const std::string route = "/v1/audio/transcriptions?model=asr&stream=true";
+  const std::string boundary = "NeatAsrStreamBoundary";
+  const auto wav = read_file(audio_path);
+  const std::string body =
+      "--" + boundary +
+      "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.wav\""
+      "\r\nContent-Type: audio/wav\r\n\r\n" +
+      wav + "\r\n--" + boundary + "--\r\n";
+  const auto before = audio_uploads();
+  const auto content_type = "multipart/form-data; boundary=" + boundary;
+  const auto require_upload_removed = [&] {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (audio_uploads() != before && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    require(audio_uploads() == before, "ASR provider retained the uploaded file");
+  };
+  for (const bool reset : {false, true}) {
+    const auto capture =
+        simaai::neat::test::read_text_stream(port, route, body, [] {}, reset, content_type);
+    require(capture.first_text, "ASR stream did not produce any text: " + capture.body);
+    if (!reset) {
+      require(capture.body.ends_with("data: [DONE]\n\n") &&
+                  capture.body.find("data: [DONE]") == capture.body.rfind("data: [DONE]"),
+              "ASR stream must finish with a single [DONE]");
+      require_contains(capture.body, "\"object\":\"audio.transcription.done\"",
+                       "ASR stream omitted its terminal object");
+    }
+    require_upload_removed();
+  }
+
+  // A /stop while the client stays connected ends the stream with one interrupted done object.
+  for (const std::string result : {"transcription", "translation"}) {
+    const std::string stop_route = "/v1/audio/" + result + "s?model=asr&stream=true";
+    std::promise<void> first;
+    auto ready = first.get_future();
+    auto reader = std::async(std::launch::async, [&] {
+      return simaai::neat::test::read_text_stream(
+          port, stop_route, body, [&] { first.set_value(); }, false, content_type);
+    });
+    require(ready.wait_for(simaai::neat::test::kFirstChunkDeadline) == std::future_status::ready,
+            stop_route + ": no audio text before /stop");
+    auto client = make_client(port);
+    const auto stopped =
+        parse_response(client.Post("/stop", R"({"model":"asr"})", "application/json"), "/stop");
+    require(stopped.at("cancelled_streams") == 1, stop_route + ": /stop found no active stream");
+    const auto capture = reader.get();
+    std::vector<Json> events;
+    for (std::size_t start = 0, end = 0;
+         (end = capture.body.find('\n', start)) != std::string::npos; start = end + 1) {
+      const std::string_view line(capture.body.data() + start, end - start);
+      if (line.starts_with("data: {"))
+        events.push_back(Json::parse(line.substr(6)));
+    }
+    const std::string done_object = "audio." + result + ".done";
+    const auto is_done = [&](const Json& event) {
+      return event.value("object", "") == done_object;
+    };
+    require(std::count_if(events.begin(), events.end(), is_done) == 1 && is_done(events.back()) &&
+                events.back().value("finish_reason", "") == "interrupted" &&
+                capture.body.ends_with("data: [DONE]\n\n") &&
+                capture.body.find("data: [DONE]") == capture.body.rfind("data: [DONE]"),
+            stop_route + ": /stop must end the stream with one interrupted " + done_object +
+                " and one [DONE]: " + capture.body);
+    require_upload_removed();
+  }
+}
+
+bool serves_models(int port) {
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(1, 0);
+  client.set_read_timeout(5, 0);
+  const auto result = client.Get("/v1/models");
+  return result && result->status == 200;
+}
+
+// stop() while start() or serve() warms up must end that startup. A direct stream holds the
+// model, so the warm-up waits behind it until the test cancels the stream.
+void check_stop_during_warmup(const std::shared_ptr<simaai::neat::genai::GenAIModel>& model,
+                              bool background) {
+  using namespace std::chrono_literals;
+  const char* api = background ? "start()" : "serve()";
+  const int port = choose_free_port();
+  g_watched_port_opened = false;
+  g_watched_port = port;
+  simaai::neat::genai::GenAIServer server({"127.0.0.1", static_cast<std::uint16_t>(port)});
+  server.add_model("llm", model);
+  simaai::neat::genai::GenerationRequest request;
+  request.prompt = "Write the numbers from 1 to 2000 separated by commas. Do not stop early.";
+  request.max_new_tokens = 1024;
+  auto stream = model->stream(request);
+  bool generating = false;
+  for (auto sample = stream.next(); sample && !sample->is_final; sample = stream.next()) {
+    generating = !sample->text.empty();
+    if (generating)
+      break;
+  }
+  require(generating, std::string(api) + ": the direct stream produced no text");
+
+  // Warm-up takes one more owner of each registered model while it waits.
+  const auto baseline = model.use_count();
+  auto starting = std::async(std::launch::async, [&] {
+    if (background)
+      server.start();
+    else
+      server.serve();
+  });
+  const auto deadline = std::chrono::steady_clock::now() + 60s;
+  while (model.use_count() <= baseline && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(5ms);
+  const bool warming = model.use_count() > baseline;
+  server.stop();
+  stream.cancel();
+  std::optional<simaai::neat::genai::TokenSample> last;
+  for (auto sample = stream.next(); sample; sample = stream.next())
+    last = std::move(sample);
+
+  // Own the startup until it ends: a listener that escaped the stop is stopped once reachable.
+  bool escaped = false;
+  while (starting.wait_for(20ms) != std::future_status::ready) {
+    if (!escaped && serves_models(port)) {
+      escaped = true;
+      server.stop();
+    }
+  }
+  std::string error;
+  try {
+    starting.get();
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  if (background && error.empty()) {
+    escaped = serves_models(port);
+    server.stop();
+  }
+  g_watched_port = -1;
+
+  require(warming, std::string(api) + " did not reach the warm-up behind the direct stream");
+  require(last && last->is_final && last->finish_reason == "interrupted",
+          std::string(api) + ": the direct stream was not interrupted");
+  if (background) {
+    require_contains(error, "GenAIServer::start: stopped during warm-up",
+                     "start() must report a stop during warm-up");
+  } else {
+    require(error.empty(), "serve() stopped during warm-up threw: " + error);
+  }
+  require(!g_watched_port_opened,
+          std::string(api) + " opened the port after stop() during warm-up");
+  require(!escaped, std::string(api) + " listened after stop() during warm-up");
+  require(server.model_names().empty(), std::string(api) + " kept models after the stop");
+  require(!serves_models(port), std::string(api) + " left the port served");
+  server.add_model("llm", model);
+  server.start();
+  require(serves_models(port), std::string(api) + ": restart after the stop did not serve");
+  server.stop();
 }
 
 } // namespace
@@ -868,7 +1447,46 @@ int main(int argc, char** argv) {
     request_audio(port, german_audio_path, "/v1/audio/translations", "translate",
                   kExpectedTranslation, "de", default_asr_model);
 
+    std::vector<std::string> failures;
+    auto regression = [&](const char* name, auto run) {
+      try {
+        run();
+        std::cout << "GENAI_SERVER_REGRESSION " << name << " PASS\n";
+      } catch (const std::exception& e) {
+        failures.emplace_back(std::string{name} + ": " + e.what());
+      }
+    };
+    regression("request-validation", [&] { check_request_validation(port); });
+    regression("disconnected-streams", [&] { check_disconnected_streams(port); });
+    regression("stop-route", [&] { check_stop_requests(port); });
+    regression("asr-stream", [&] { check_asr_stream(port, audio_path); });
+    regression("background-stop", [&] {
+      stop_during_stream(port, server, "/v1/completions");
+      require(server.model_names().empty(), "background stop did not release its model registry");
+    });
     server.stop();
+    regression("restart", [&] {
+      server.add_model(text_model_dir, "llm", text_model_options);
+      server.start();
+      request_text_completion(port, default_text_model);
+      stop_during_stream(port, server, "/api/chat");
+    });
+    // One text model for the remaining servers, so the warm-up cases can hold it.
+    const auto text_model =
+        std::make_shared<simaai::neat::genai::GenAIModel>(text_model_dir, text_model_options);
+    regression("direct-serve-stop", [&] {
+      server.add_model("llm", text_model);
+      simaai::neat::test::with_direct_genai_server(server, port, std::chrono::seconds(30), [&] {
+        stop_during_stream(port, server, "/v1/chat/completions");
+      });
+      require(server.model_names().empty(), "direct serve did not release models after draining");
+    });
+    regression("start-warmup-stop", [&] { check_stop_during_warmup(text_model, true); });
+    regression("serve-warmup-stop", [&] { check_stop_during_warmup(text_model, false); });
+    for (const auto& failure : failures)
+      std::cerr << "[ERR] " << failure << "\n";
+    if (!failures.empty())
+      return 1;
     std::cout << "[OK] genai_server_http_test passed\n";
     return 0;
   } catch (const SkipTest& e) {

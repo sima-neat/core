@@ -6,6 +6,7 @@
 #include <gstsimaaitensorbuffer_meta.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -263,6 +264,7 @@ void geometry(bool crop = false) {
 // Placement is derived from published pads (or the Preproc policy before the
 // first frame), never from tensor shapes. One odd pixel is centering remainder.
 void letterbox_placement() {
+  constexpr auto Letterbox = simaai::neat::ResizeMode::Letterbox;
   simaai::neat::PreprocessRuntimeMeta facts;
   facts.resize_mode = "letterbox";
   facts.original_width = 1280;
@@ -270,53 +272,52 @@ void letterbox_placement() {
   facts.scaled_width = 1024;
   facts.scaled_height = 576;
   facts.pad_top = facts.pad_bottom = 224;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "centered letterbox reported as off-center");
   facts.pad_top = 0;
   facts.pad_bottom = 448;
-  require(core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "SAM top-left letterbox (pad_bottom 448) was not detected");
   facts.pad_top = 1;
   facts.pad_bottom = 0;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "one-pixel centering remainder must stay centered");
   facts.pad_top = facts.pad_bottom = 0;
   facts.pad_left = 0;
   facts.pad_right = 2;
-  require(core::boxdecode_letterbox_is_off_center(&facts, nullptr),
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
           "horizontal off-center placement was not detected");
+  // Pads without a resize mode are read with the decoder's.
+  facts.resize_mode.clear();
+  require(core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
+          "off-center pads without a resize mode under a Letterbox decoder were not detected");
+  require(
+      !core::boxdecode_letterbox_is_off_center(&facts, simaai::neat::ResizeMode::Stretch, nullptr),
+      "pads without a resize mode under a Stretch decoder reported as off-center");
   facts.resize_mode = "stretch";
-  require(!core::boxdecode_letterbox_is_off_center(&facts, nullptr), "stretch has no placement");
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, nullptr),
+          "stretch has no placement");
   core::ProcessCvuStagePayload policy;
   policy.aspect_ratio = 1;
   for (const char* padding : {"TOPLEFT", "topleft", "TopRight", "BOTTOMLEFT", "bottomright"}) {
     policy.padding_type = padding;
-    require(core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+    require(core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
             "Preproc corner placement was not detected");
   }
   for (const char* padding : {"CENTER", "NONE", ""}) {
     policy.padding_type = padding;
-    require(!core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+    require(!core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
             "centered or crop Preproc policy reported as off-center");
   }
   policy.padding_type = "TOPLEFT";
   policy.aspect_ratio = 0;
-  require(!core::boxdecode_letterbox_is_off_center(nullptr, &policy),
+  require(!core::boxdecode_letterbox_is_off_center(nullptr, Letterbox, &policy),
           "a stretch Preproc policy has no placement");
   policy.aspect_ratio = 1;
   facts.resize_mode = "letterbox";
   facts.pad_left = facts.pad_right = 0;
-  require(!core::boxdecode_letterbox_is_off_center(&facts, &policy),
+  require(!core::boxdecode_letterbox_is_off_center(&facts, Letterbox, &policy),
           "published facts must take precedence over the Preproc policy");
-  using simaai::neat::BoxDecodeType;
-  for (const auto type : {BoxDecodeType::YoloV8, BoxDecodeType::YoloV26, BoxDecodeType::Detr,
-                          BoxDecodeType::DetrFocal, BoxDecodeType::Ssd})
-    require(core::boxdecode_supports_detection_transform(type),
-            "detection profile lost its explicit transform");
-  for (const auto type : {BoxDecodeType::YoloV8Seg, BoxDecodeType::YoloV8Pose,
-                          BoxDecodeType::RcnnStage1, BoxDecodeType::SuperPoint})
-    require(!core::boxdecode_supports_detection_transform(type),
-            "auxiliary or proposal payload implicitly admitted an explicit transform");
 }
 // Segment Anything geometry comes only from published preprocess facts: a
 // top-left letterbox (MobileSAM) or a stretch (EdgeTAM, EfficientSAM,
@@ -665,6 +666,11 @@ void published_frame_geometry() {
                     G_TYPE_INT, 0, "preproc_scaled_height", G_TYPE_INT, 0, nullptr);
   require(take(resolve_boxed(executor.preparer(), one)) == projected,
           "legacy letterbox metadata with resized_* before padding was not read as its canvas");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  const auto missing = resolve_boxed(executor.preparer(), one);
+  const auto* error = std::get_if<rt::Error>(&missing);
+  require(error && error->message.find("required resize-mode metadata") != std::string::npos,
+          "the admitted resize mode replaced required frame metadata");
 }
 // Compact facts of a 1280x720 frame stretched into 640x640 from the issue's ROI.
 simaai::gst::TensorBufferPreprocessFacts stretched_roi_facts() {
@@ -795,8 +801,10 @@ void frame_metadata_formats() {
     real.color_in = real.color_out = "RGB";
     const auto confirmed = take(same(seeded_resolve, real, "a confirmed identity differs"));
     real.affine = {};
-    require(take(same(seeded_resolve, real, "a dimensions-only frame differs")) != confirmed,
-            "a real identity transform was read as dimensions-only metadata");
+    require(confirmed != base, "a confirmed top-left identity reused the cold seed");
+    require(std::holds_alternative<rt::Error>(
+                same(seeded_resolve, real, "missing top-left affine differs per format")),
+            "off-center dimensions alone were treated as a usable transform");
   }
   // A published transform that is not axis-aligned is malformed in both.
   facts = stretched_roi_facts();
@@ -868,6 +876,54 @@ void frame_metadata_formats() {
   require(std::holds_alternative<rt::Error>(
               same(guard, facts, "an empty ROI list decodes differently per format")),
           "a full-frame-only profile decoded an empty ROI list");
+  // A 641x640 Crop then a stage that does not scale: compact primary is that stage's own input.
+  // Detection decodes the identity in both formats; the full-frame guard reads them as develop
+  // does.
+  {
+    core::BoxDecodeGeometryOptions mandatory{640, 640, 641, 640, simaai::neat::ResizeMode::Stretch};
+    mandatory.complete_geometry = mandatory.require_frame_transform = true;
+    auto [mandatory_recipe, mandatory_resolve] = resolver(mandatory);
+    simaai::gst::TensorBufferPreprocessFacts chained;
+    chained.original_width = 641;
+    chained.original_height = 640;
+    chained.resized_width = chained.resized_height = 640;
+    chained.primary = {0, 0, 640, 640};
+    chained.placed = {0, 0, 640, 640};
+    chained.affine = {1., 0., 0., 0., 1., 0.};
+    chained.source_stride = 1923;
+    chained.resize_mode = "stretch";
+    chained.color_in = chained.color_out = "RGB";
+    require(
+        std::holds_alternative<rt::PreparedSelection>(same(
+            mandatory_resolve, chained, "a chained Crop identity decodes differently per format")),
+        "a chained Crop identity was refused");
+    core::BoxDecodeGeometryOptions whole_only = guarded;
+    whole_only.resize = simaai::neat::ResizeMode::Stretch;
+    auto [whole_only_recipe, whole_only_resolve] = resolver(whole_only);
+    auto stretched = chained;
+    stretched.original_width = 1280;
+    stretched.original_height = 720;
+    stretched.affine = {2., 0., 0., 0., 1.125, 0.};
+    stretched.source_stride = 3840;
+    auto compact = compact_buffer(stretched), legacy = serialized_buffer(stretched);
+    const std::array<GstBuffer*, 1> from_compact{compact.get()}, from_legacy{legacy.get()};
+    require(
+        std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), from_compact)),
+        "compact facts of a chained frame lost their exact source rectangle");
+    require(std::holds_alternative<rt::PreparedSelection>(
+                whole_only_resolve(executor.preparer(), from_legacy)),
+            "GstSimaMeta of a chained whole frame was refused");
+    // The same rectangles from a Preproc that keeps the top-left window without scaling.
+    auto window = stretched;
+    window.affine = {1., 0., 0., 0., 1., 0.};
+    auto carrier = compact_buffer(window);
+    const std::array<GstBuffer*, 1> carriers{carrier.get()};
+    require(std::holds_alternative<rt::PreparedSelection>(
+                mandatory_resolve(executor.preparer(), carriers)),
+            "the identity of an unscaled window was refused");
+    require(std::holds_alternative<rt::Error>(whole_only_resolve(executor.preparer(), carriers)),
+            "a full-frame-only profile decoded an unscaled window as the whole frame");
+  }
   // A whole frame, then a window the 1.5-pixel tolerance cannot tell from it: the published source
   // rectangle decides where Preproc supplies one.
   facts = {};
@@ -883,6 +939,24 @@ void frame_metadata_formats() {
   require(std::holds_alternative<rt::PreparedSelection>(
               same(guard, facts, "a whole frame decodes differently per format")),
           "a whole frame was refused by a full-frame-only profile");
+  // Full source coverage does not imply centered placement: the fallback would shift y by 280.
+  facts.placed = {0, 0, 640, 360};
+  facts.affine = {2., 0., 0., 0., 2., 0.};
+  auto result = same(guard, facts, "top-left placement differs per format");
+  const auto* error = std::get_if<rt::Error>(&result);
+  require(error && error->code == rt::ErrorCode::InvalidRequest &&
+              error->field == "boxdecode.geometry" &&
+              error->message.find("off-center letterbox") != std::string::npos &&
+              error->message.find(guarded.profile) != std::string::npos,
+          "whole-frame guard accepted a top-left letterbox after a centered frame");
+  detection.resize = simaai::neat::ResizeMode::Letterbox;
+  auto [placed_recipe, placed] = resolver(detection);
+  require(take(same(placed, facts, "top-left affine differs per format")) != base,
+          "off-center placement ignored its affine");
+  facts.affine = {};
+  require(std::holds_alternative<rt::Error>(
+              same(placed, facts, "absent placement transform differs per format")),
+          "off-center placement accepted without its affine");
   facts.primary = {2, 0, 1278, 720};
   facts.has_roi = true;
   facts.placed = {0, 139, 640, 361};
@@ -950,7 +1024,7 @@ void frame_geometry_precedence() {
 }
 void full_frame_only_geometry() {
   probe::OperationProbe executor;
-  const auto checked = executable(true);
+  const auto checked = executable();
   require(!executor.prepare(checked), "real A65 preparation failed");
   const auto base = executor.operation();
   core::KernelStageRecipe recipe;
@@ -985,11 +1059,34 @@ void full_frame_only_geometry() {
   gst_structure_set(meta, "preproc_scaled_height", G_TYPE_INT, 360, "preproc_pad_top", G_TYPE_INT,
                     140, "preproc_pad_bottom", G_TYPE_INT, 140, nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "a whole letterboxed frame was refused");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  require(take(resolve(executor.preparer(), one)) == base,
+          "a centered frame needed a redundant resize mode");
+  gst_structure_set(meta, "preproc_resize_mode", G_TYPE_STRING, "letterbox", nullptr);
+  gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 0, "preproc_pad_bottom", G_TYPE_INT, 280,
+                    "preproc_affine_m12", G_TYPE_DOUBLE, 0., nullptr);
+  require(refused("off-center letterbox"), "top-left placement used a transform-free executable");
+  gst_structure_remove_field(meta, "preproc_resize_mode");
+  require(refused("off-center letterbox"),
+          "a Letterbox override let a top-left frame use centered decoding");
+  gst_structure_set(meta, "preproc_pad_top", G_TYPE_INT, 140, "preproc_pad_bottom", G_TYPE_INT, 140,
+                    nullptr);
   // Preprocess rounds the placed extent; a pixel of drift is still the whole frame.
   gst_structure_set(meta, "preproc_affine_m12", G_TYPE_DOUBLE, -282., nullptr);
   require(take(resolve(executor.preparer(), one)) == base, "rounding of the placed extent refused");
   set_published_frame(meta, "letterbox", 0., 0., 0., 0., false);
   require(take(resolve(executor.preparer(), one)) == base, "dimensions-only ingress was refused");
+  // Published pads place the image even without extents.
+  for (const char* field : {"preproc_resized_width", "preproc_resized_height",
+                            "preproc_scaled_width", "preproc_scaled_height"})
+    gst_structure_remove_field(meta, field);
+  gst_structure_set(meta, "preproc_pad_bottom", G_TYPE_INT, 280, nullptr);
+  require(refused("off-center letterbox"), "top padding without extents used centered decoding");
+  // Bookkeeping without preprocessing facts describes no frame.
+  gst_structure_remove_all_fields(meta);
+  gst_structure_set(meta, "buffer-id", G_TYPE_INT64, gint64(0), "frame-id", G_TYPE_INT64, gint64(3),
+                    "stream-id", G_TYPE_STRING, "0", nullptr);
+  require(take(resolve(executor.preparer(), one)) == base, "bookkeeping was read as a frame");
   // Dimensions-only facts serialize a default identity affine; a whole 1280x720 frame resized into
   // the 640x640 canvas must still decode.
   set_published_frame(meta, "letterbox", 1., 1., 0., 0.);
@@ -1010,12 +1107,66 @@ void full_frame_only_geometry() {
                     G_TYPE_INT, 4, nullptr);
   require(refused("ROI, a crop or a window"), "an ROI list decoded in full-frame coordinates");
 }
+// Frames letterboxed into 1024x1024: the rows a centered letterbox (rounds up) and the Model's
+// top-left letterbox (rounds to nearest) place.
+void oriented_uniform_scale() {
+  struct Frame {
+    int width, height, centered, top_left;
+  };
+  for (const Frame frame : {Frame{640, 480, 768, 768}, Frame{640, 427, 684, 683},
+                            Frame{1366, 768, 576, 576}, Frame{4000, 100, 26, 26}})
+    for (const bool centered : {true, false}) {
+      const std::int64_t rows = centered ? frame.centered : frame.top_left;
+      const std::int64_t top = centered ? (1024 - rows) / 2 : 0;
+      const double x = frame.width / 1024., y = double(frame.height) / double(rows);
+      const std::array<double, 6> published{x, 0., 0., 0., y, -double(top) * y};
+      const auto uniform = core::boxdecode_uniform_affine(published, frame.width, frame.height,
+                                                          {0, top, 1024, rows});
+      require(uniform && (*uniform)[0] == x && (*uniform)[4] == x && (*uniform)[2] == 0.,
+              "a rounded letterbox did not take the scale of its full side");
+      require(x != y || *uniform == published, "an exact letterbox changed");
+      // ColorConvert or Normalization after the letterbox publishes the canvas as placed.
+      const auto chained =
+          core::boxdecode_uniform_affine(published, frame.width, frame.height, {0, 0, 1024, 1024});
+      require(chained && (*chained)[0] == x && std::abs((*chained)[5] - (*uniform)[5]) < 1e-9,
+              "a letterbox behind another image stage was refused or moved");
+      const auto moved = [&](double row) {
+        return std::abs((row * x + (*uniform)[5]) - (row * y + published[5]));
+      };
+      require(moved(double(top) + double(rows) / 2) < 1e-9 && moved(double(top)) <= x / 2 &&
+                  moved(double(top + rows)) <= x / 2,
+              "the uniform affine moved the image by more than half a model pixel");
+    }
+  const std::array<std::int64_t, 4> canvas{0, 0, 1024, 1024};
+  const auto uniform = [](double x, double y, const std::array<std::int64_t, 4>& placed) {
+    return core::boxdecode_uniform_affine({x, 0., 0., 0., y, 0.}, 4096, 4096, placed);
+  };
+  // 640x427 cropped to 1024x1024: 427 fills 1024 rows, 1534.8 columns round to 1535.
+  const double column = 640. / 1535, row = 427. / 1024;
+  const auto crop =
+      core::boxdecode_uniform_affine({column, 0., 255 * column, 0., row, 0.}, 640, 427, canvas);
+  require(crop && (*crop)[0] == (*crop)[4] &&
+              std::abs((*crop)[2] + 512 * (*crop)[0] - 767 * column) < 1e-9,
+          "a rounded crop was refused or moved");
+  // 1024x1025 is 1023.001 columns, rounded up to a square: only the Y scale explains it.
+  const auto square = uniform(1., 1025 / 1024., canvas);
+  require(square && (*square)[0] == 1025 / 1024., "a letterbox rounded up to a square was refused");
+  require(!uniform(1., 1023 / 1024., canvas), "a whole pixel of anisotropy was admitted");
+  require(!uniform(640 / 1024., 427 / 1024., canvas), "a stretch was admitted");
+  // 640x427 is 683.2 rows.
+  for (const std::int64_t rows : {682, 685})
+    require(!uniform(.625, 427. / double(rows), {0, 0, 1024, rows}),
+            "a resize more than a pixel from the letterbox's was admitted");
+  require(!uniform(.625, .624, {0, 0, 0, 0}), "an unknown placement was admitted");
+}
 } // namespace
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
   try {
     letterbox_placement();
     std::cout << "BoxDecode letterbox placement passed\n";
+    oriented_uniform_scale();
+    std::cout << "BoxDecode oriented letterbox scale passed\n";
     sam_geometry();
     std::cout << "BoxDecode Segment Anything geometry passed\n";
     sam_fixed_image();

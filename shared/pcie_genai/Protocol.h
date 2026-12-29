@@ -7,8 +7,8 @@
 
 namespace simaai::neat::pcie::genai::wire {
 using Json = simaai::neat::genai::Json;
-// Revision 3 carries reasoning_effort; older workers must not silently ignore it.
-inline constexpr int version = 3;
+// Revision 4 preserves ordered chat parts. Older workers would silently drop them.
+inline constexpr int version = 4;
 inline constexpr std::size_t event_window = 32;
 inline constexpr std::size_t max_message_bytes = 256 * 1024;
 inline constexpr auto heartbeat_interval = std::chrono::seconds(1);

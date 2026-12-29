@@ -5,7 +5,7 @@
  *
  * Provides a `cv::Mat` to `Tensor` adapter, available only when the framework
  * is built with OpenCV support (`SIMA_WITH_OPENCV`). Returned tensors can
- * either reference the Mat's data (zero-copy, read-only) or take ownership of
+ * either reference the Mat's data (zero-copy) or take ownership of
  * the bytes; see the function-level docs for which mode is selected.
  *
  * @see TensorAdapters.h for the GStreamer-side adapter.
@@ -18,12 +18,12 @@
 namespace simaai::neat {
 
 /**
- * @brief Wrap or copy a `cv::Mat` as a `Tensor`.
+ * @brief Wrap a `cv::Mat` as a borrowed CPU `Tensor` view.
  *
- * @param mat       Source matrix (continuous data layout assumed; otherwise copied).
- * @param fmt       Pixel format describing @p mat's channel order and semantic.
- * @param read_only If true, the returned tensor references @p mat's data (caller
- *                  must keep @p mat alive); if false, the tensor owns a copy.
+ * The layout and lifetime rules of `from_cv_mat_view` apply.
+ * @param mat       Source matrix; row stride is preserved.
+ * @param fmt       Pixel format describing the existing bytes in @p mat.
+ * @param read_only If true, disallow writes through the view. Neither value copies the data.
  * @return Tensor with shape and dtype derived from @p mat.
  * @deprecated Use the TensorMemory overload. The two-argument overload uses DSP placement.
  *             Pass TensorMemory::CPU explicitly for CPU placement.
@@ -35,15 +35,18 @@ from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_only);
 /**
  * @brief Wrap a `cv::Mat` as a zero-copy CPU tensor view.
  *
- * The returned tensor references the Mat buffer and preserves ROI row stride.
- * Keep the source Mat/storage alive through the returned tensor lifetime. Use
- * the TensorMemory overload of `from_cv_mat` when an owned CPU copy or device
- * placement is intended.
+ * For explicit NV12, pass a 2D `CV_8UC1` Mat with even width: H rows of Y followed by
+ * H/2 rows of interleaved UV at the same byte stride, with even H. The Tensor shape is
+ * `{H, W}` and the planes preserve the Mat row stride. No color conversion is performed.
+ * The view retains the refcounted Mat allocation. Caller-owned external bytes must outlive
+ * the view and any outstanding consumers.
  */
 Tensor from_cv_mat_view(const cv::Mat& mat,
                         ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
                         bool read_only = true);
 
+/// Copy into an owned Tensor (DSP by default). Explicit stacked NV12 is described by
+/// `from_cv_mat_view`; the copy packs both planes without row padding.
 Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
                    TensorMemory memory = TensorMemory::DSP);
 Tensor from_cv_mat(const cv::Mat& mat, TensorMemory memory);

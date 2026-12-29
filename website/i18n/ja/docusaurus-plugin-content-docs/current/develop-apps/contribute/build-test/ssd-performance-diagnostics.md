@@ -22,9 +22,43 @@ description: 受け入れ契約を変更せずに性能の証拠を保持する
 
 リポジトリの週次ベースラインは、ステージの 1,000 サンプルとステージ p99 の絶対上限を要求します。バックエンドの p99 は診断用に報告され、上限はありません。一般的なスループットの許容幅は、このコンポーネント上限を緩和しません。診断中も上限、フィクスチャ、ウォームアップ、反復回数、期限を変更しないでください。
 
+## ワークロードとメモリ上限を確認する
+
+`yolov8s_boxdecode` は、Core テスト extras に含まれる画像 `tests/images/people.jpg` (640x427) を読み込みます。この画像または `SIMA_YOLO_TAR` のモデルアーカイブが存在しないか読み取れない場合、スキップせずに失敗します。何もダウンロードしません。この画像を使う前の結果は、より大きなダウンロード画像によるものなので、新しい結果と比較しないでください。
+
+ベースラインと結果を比較するのは性能マトリクスだけです。
+
+- ピーク RSS などの一般的な上限には 10% の許容幅があるため、270,000 KB のピーク RSS 上限は 297,000 KB を超えた場合にのみ失敗します。
+- 0.85 ms のステージ p99 上限には許容幅がありません。
+- CTest エントリー `yolov8s_boxdecode_perf_smoke` は、テストが実行され、出力が完全であることを確認します。上限とは比較しません。
+
+`rss_peak_kb` はプロセス全体のピークメモリで、モデルの読み込み、グラフの準備、レイテンシ収集、共有ライブラリを含みます。どの割り当てがメモリを使っているかは示さず、アクセラレーターメモリも含みません。
+
+このシナリオは週次で、`--include-long` マトリクスの最後のシナリオとして実行されます。CI はマトリクス経由でのみ実行します。CTest エントリーには `long` ラベルが付いているため CI の性能ステップでは実行されません。ローカルでの確認には自分で実行してください。すべてのプルリクエストで実行しないのは、テスト用 DevKit でステージ p99 が実行ごとに大きく変動し、上限に対する余裕を保てなかったためです。
+
+結果は、Platform ビルド、モデルアーカイブ、画像、Core ビルド、ストレージ設定が同じ場合にのみ比較してください。テストは、ビルドに使った Core ランタイムに対してのみ実行してください。CI のマトリクスは `SIMA_MPK_EXTRACT_ROOT` と `SIMA_GST_REGISTRY_DIR` を設定せず、CI の性能 CTest ステップは両方を新しいディレクトリに設定します。自分でテストを実行するときは、マトリクスに合わせるには両方を設定解除し、CTest ステップに合わせるには両方を新しい空のディレクトリに export してください。マトリクスのジョブログには、既定のモデル保存ディレクトリ、`/tmp` のレジストリキャッシュ、インストール済み画像の SHA-256 が記録されます。
+
+実行中のメモリ使用量の変化を確認するには、DevKit 上でインストール済みのテストを実行し、プロセスの外部からサンプリングします。
+
+```bash
+: "${CORE_TESTS:?set the installed target test directory}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+"$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
+pid=$!
+while kill -0 "$pid" 2> /dev/null; do
+  date +%s.%N
+  grep -E '^(VmRSS|VmHWM|RssAnon|RssFile|RssShmem):' "/proc/$pid/status"
+  cat "/proc/$pid/smaps_rollup"
+  sleep 0.5
+done > boxdecode-memory.log 2> /dev/null
+wait "$pid"
+```
+
+サンプリングでは短いピークを見逃すことがあり、どの割り当てがメモリを使っているかはわかりません。それには割り当てプロファイラーを使用してください。`SIMA_PERF_ITERS` と `SIMA_YOLOV8S_PERF_WARMUP` は、診断目的に限り反復回数とウォームアップ回数を変更します。これらを変更した結果はベースラインとの比較に使えません。
+
 ## 既存の証拠を保持する
 
-性能マトリクスは、成功、出力不正、スキップ、スーパーバイザー失敗を含む各シナリオ試行の stdout と stderr を完全に保存します。各結果の `run_meta.artifacts` は、次を含む一意の `scenario-logs/` ディレクトリを指します。
+性能マトリクスは、成功、失敗、出力不正、スーパーバイザー失敗を含む各シナリオ試行の stdout と stderr を完全に保存します。現在のシナリオは成功か失敗のどちらかです。結果スキーマは、以前のマトリクス実行が保存した `SKIP` 結果を引き続き読み取ります。各結果の `run_meta.artifacts` は、次を含む一意の `scenario-logs/` ディレクトリを指します。
 
 - `stdout.log` と `stderr.log`: 末尾だけでなく、取得したストリーム全体。
 - `invocation.json`: コマンド、作業ディレクトリ、反復回数、期限、2 つのトレース制御環境値。環境全体は出力しません。
@@ -45,7 +79,7 @@ description: 受け入れ契約を変更せずに性能の証拠を保持する
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"

@@ -59,6 +59,66 @@ bool throws_with(const std::function<void()>& fn, const std::string& needle) {
   return false;
 }
 
+// top_k is a row cap: strict mode must still accept a valid buffer with more rows.
+void check_strict_top_k_caps_rows() {
+  using namespace simaai::neat;
+
+  const std::vector<RawBox> many = {
+      RawBox{.x = 10, .y = 5, .w = 20, .h = 10, .score = 0.9f, .cls = 2},
+      RawBox{.x = 4, .y = 6, .w = 8, .h = 10, .score = 0.8f, .cls = 3},
+      RawBox{.x = 7, .y = 8, .w = 9, .h = 11, .score = 0.7f, .cls = 4},
+      RawBox{.x = 1, .y = 2, .w = 3, .h = 4, .score = 0.6f, .cls = 5},
+  };
+  const Tensor many_tensor = make_bbox_tensor(make_bbox_payload(3, many), "BBOX");
+  const auto values = [](const Tensor& t) {
+    const std::vector<uint8_t> bytes = t.copy_payload_bytes();
+    std::vector<float> out(bytes.size() / sizeof(float));
+    std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
+    return out;
+  };
+  const auto full = values(decode_bbox(TensorList{many_tensor}, 0, 0, 0, true).front());
+  require(full.size() == 3 * 6, "strict decode_bbox should return all three rows");
+  for (int top_k : {1, 2}) {
+    const auto capped = decode_bbox(TensorList{many_tensor}, 0, 0, top_k, true).front();
+    require(capped.shape == std::vector<int64_t>({top_k, kDecodedBoxColumns}),
+            "strict decode_bbox top_k should cap the rows");
+    require(values(capped) == std::vector<float>(full.begin(), full.begin() + top_k * 6),
+            "strict decode_bbox top_k should keep the leading rows");
+  }
+
+  // The low-level expected_topk is the capacity bound that strict mode enforces.
+  const auto many_payload = make_bbox_payload(3, many);
+  require(throws_with([&]() { (void)decode_bbox_tensor(many_tensor, 0, 0, 1, true); },
+                      "bbox header exceeds expected topk"),
+          "strict decode_bbox_tensor should reject a count above expected_topk");
+  require(throws_with([&]() { (void)parse_bbox_bytes(many_payload, 0, 0, 1, true); },
+                      "bbox header exceeds expected topk"),
+          "strict parse_bbox_bytes should reject a count above expected_topk");
+
+  // A count above the payload record count is rejected in strict mode,
+  // with or without a row cap, and clamped otherwise.
+  const Tensor short_tensor = make_bbox_tensor(
+      make_bbox_payload(5, std::vector<RawBox>(many.begin(), many.begin() + 2)), "BBOX");
+  for (int top_k : {0, 1}) {
+    require(throws_with([&]() { (void)decode_bbox(TensorList{short_tensor}, 0, 0, top_k, true); },
+                        "bbox header exceeds payload count"),
+            "strict decode_bbox should reject a count above the payload");
+  }
+  require(values(decode_bbox(TensorList{short_tensor}, 0, 0, 0, false).front()).size() == 2 * 6,
+          "non-strict decode_bbox should clamp the count to the payload");
+  require(values(decode_bbox(TensorList{short_tensor}, 0, 0, 1, false).front()).size() == 1 * 6,
+          "non-strict decode_bbox should apply top_k after clamping");
+
+  // top_k caps wire slots before the zero-area drop.
+  std::vector<RawBox> zero_area = many;
+  zero_area[1].w = 0;
+  const Tensor zero_tensor = make_bbox_tensor(make_bbox_payload(3, zero_area), "BBOX");
+  require(values(decode_bbox(TensorList{zero_tensor}, 0, 0, 2, false).front()).size() == 1 * 6,
+          "non-strict top_k should cap wire slots before dropping zero-area boxes");
+  require(values(decode_bbox(TensorList{zero_tensor}, 0, 0, 2, true).front()).size() == 2 * 6,
+          "strict top_k should keep zero-area boxes within the cap");
+}
+
 } // namespace
 
 RUN_TEST("unit_detection_types_bbox_test", ([] {
@@ -92,6 +152,8 @@ RUN_TEST("unit_detection_types_bbox_test", ([] {
            require(decoded.boxes.size() == 2, "decode_bbox_tensor should return two boxes");
            require(decoded.raw.size() == payload.size(),
                    "decode_bbox_tensor raw payload size mismatch");
+
+           check_strict_top_k_caps_rows();
 
            require(throws_with(
                        [&]() {

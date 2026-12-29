@@ -11,9 +11,30 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 호환성에 영향을 주는 변경 {#v070-breaking}
 
+- 이제 모델 또는 그래프 옵션이나 `SIMA_PROCESSCVU_RUN_TARGET`에 인식할 수 없는 ProcessCVU 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. 잘못된 값을 `AUTO`, `CPU` 또는 `DSP`로 바꾸십시오.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- `dtype`을 명시하지 않으면 이제 `Tensor.from_list`에서 정수를 `Int32`로 변환하는 동안 오버플로가 발생할 때 `ValueError`가 발생합니다. 표시된 인덱스를 확인하여 값을 수정하거나 값을 정확히 유지할 수 있는 지원 데이터 유형을 선택하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- `Run::push`와 `Run::try_push`는 명시적인 입력, 입력 경계 및 실행 수명 주기 오류에 대해 이제 `NeatError`를 발생시킵니다. 이전 `[runtime.pull]` 접두사와 비교하는 대신 `misconfig.input_shape`, `misconfig.pipeline_shape` 또는 새 코드 `runtime.push`를 사용하십시오. 백프레셔, 입력 종료 시 false를 반환하는 동작 및 풀 동작은 바뀌지 않습니다.
+- `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 `NeatError` 코드를 사용합니다. 예를 들어 `close_input()` 이후 제출이 거부되고 더 구체적인 원인이 없으면 `runtime.push`를 사용합니다. Python에서 이 오류는 `RuntimeError`만 잡는 대신 `pyneat.NeatError`를 잡고 `error_code`에 따라 분기하십시오. 출력 대기와 시간 초과는 바뀌지 않습니다.
+- 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
+- C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
+- 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
+
+### EV74 펌웨어 {#v070-ev74-firmware}
+
+- Neat Library와 EV74 펌웨어를 함께 업데이트하세요. 전체 Core 번들을 설치하면 됩니다. 이제 Neat Library는 EV74 요청의 레이아웃을 펌웨어에서 읽습니다. [Neat Library 설치 또는 업데이트](/getting-started/neat-library/install-or-update/)를 참조하세요.
+- Neat Library 0.6은 0.7 펌웨어를 거부합니다. 0.6으로 되돌리려면 해당 릴리스의 전체 Core 번들을 설치하세요.
+- 당분간 Neat Library 0.7은 버전이 바뀌지 않은 연산에 한해 0.6 펌웨어도 사용할 수 있습니다. `Preproc`은 변경되었으므로 0.7 펌웨어가 필요합니다.
+- DevKit에서는 이제 EV74 스테이지가 있는 모델이나 그래프를 준비할 때 EV74에 접근합니다. `Graph::validate()`도 마찬가지입니다. 애플리케이션에는 `/dev/cvu` 및 `/dev/dma_heap/linux,cma`에 대한 접근 권한과 일치하는 펌웨어가 필요합니다. EV74가 없는 컴퓨터에는 필요하지 않습니다.
+- Neat가 일치하지 않는 펌웨어를 발견하면 커널 오류가 이제 `infra.accelerator_execution_failed` 대신 `misconfig.kernel_unsupported`로 보고되며, 전체 Core 번들을 설치하라고 안내합니다. [문제 해결](/reference/troubleshooting#firmware-mismatch)을 참조하세요.
+
+### 그래프 출력 이름 {#v070-graph-outputs}
+
+- 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
+- 연결된 그래프를 저장하면 자동으로 생성된 출력 이름이 명시적인 이름으로 기록됩니다. 불러온 후에는 `Graph::outputs()`가 이 이름을 노드 순서대로 나열합니다. 나중에 결합할 프래그먼트는 저장하기 전에 이름이 중복되지 않도록 지정하세요.
 
 ### 출력 배치 {#v070-output-placement}
 
@@ -33,9 +54,11 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat에서 모델 전처리의 양자화 및 타일 형상 재정의 옵션은 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 패키지의 값을 사용하세요.
 - C++과 PyNeat에서 모델 전처리 옵션 `layout_convert`과 `transforms`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델에 필요한 레이아웃으로 입력을 제공하세요. 크기 조정, 색상 변환, 정규화는 각각 직접 설정하세요.
-- 모델의 `color_convert.enable` 및 `normalize.enable`은 0.7에서 지원 중단 예정이며 1.0에서 제거됩니다. 색상 형식과 정규화 통계를 직접 지정하거나 프리셋을 사용하세요. 네이티브 Core와 PCIe에서 [기본 레터박스 크기 조정](/reference/nodes/preproc)을 요청하려면 `resize.enable = On`을 설정하세요.
+- 색상 형식을 직접 지정하세요. `color_convert.enable`은 0.7에서 사용 중단되며 1.0에서 제거됩니다. [기본 레터박스 처리](/reference/nodes/preproc)에는 `resize.enable = On`을 지정하세요. 표준 이미지 경로에서 원시 픽셀 값을 사용하려면 `normalize.enable = Off`를 유지하세요. 프리셋과 함께 사용자 통계값을 유지하려면 `normalize.has_explicit_stats = true`로 설정하세요.
+- `preprocess.kind = Auto`일 때 `resize.mode` 또는 `resize.pad_value`가 기본값과 다르면 이제 이미지 입력과 크기 조정을 요청합니다. 0.7에서 `Tensor`를 명시하면 단독으로 지정한 늘이기 또는 패딩 설정은 경고 후 무시됩니다. 1.0 전에 제거하세요.
 - 모델 옵션 `preprocess.resize.width` 및 `preprocess.resize.height`는 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다.
 - 네이티브 모델 옵션 `preprocess.resize.scaling_type`은 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. 리샘플링에는 형식이 지정된 `preprocess.resize.interpolation`을 사용합니다. 기존 `NO_SCALING`은 0.7에서도 동작합니다. PCIe 호스트 모델에서는 `resize.scaling_type`을 사용합니다.
+- C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
 
 ## 0.6.2 {#v062}
 

@@ -68,7 +68,7 @@ The available controls cover:
 
 - stretch/letterbox/crop mode, padding, and scaling type;
 - input/output color format;
-- normalization preset or explicit three-channel mean and standard deviation;
+- normalization with a preset or explicit three-channel statistics. For raw pixels, set `normalize.enable = pcie::AutoFlag::Off` and omit the preset and statistics.
 - optional maximum dynamic input dimensions.
 
 The public enums expose values used across several fields, but not every combination is supported:

@@ -15,12 +15,14 @@ def test_preprocess_deprecation_at_assignment():
     p.resize.enable = pcie.AutoFlag.On
     assert p.resize.enable == pcie.AutoFlag.On
     p.resize.scaling_type = "NEAREST"
+    for flag in (pcie.AutoFlag.Auto, pcie.AutoFlag.On, pcie.AutoFlag.Off):
+      p.normalize.enable = flag
+      assert p.normalize.enable == flag
     assert not seen
     for owner, field, value, option in [
       (p.resize, "width", 224, "resize.width"),
       (p.resize, "height", 224, "resize.height"),
       (p.color_convert, "enable", pcie.AutoFlag.On, "color_convert.enable"),
-      (p.normalize, "enable", pcie.AutoFlag.Off, "normalize.enable"),
     ]:
       seen.clear()
       line = sys._getframe().f_lineno + 1

@@ -63,7 +63,6 @@ MLA 컴파일러가 생성할 수 없는 연산의 경우, 프레임워크는 TV
 
 ## 추가 자료
 
-- "프로세서 백엔드" — 디자인 심층 분석의 §21 및 §22를 참조하십시오.
 - "CVU 커널 및 그래프 카탈로그" — [CVU 커널](/develop-apps/advanced-concepts/cvu_kernels)를 참조하십시오.
 - "메모리 모델" — [메모리 모델](/develop-apps/advanced-concepts/memory_model)을 참조하십시오.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 라우트 계획을 출력합니다.

@@ -151,7 +151,7 @@ std::uint64_t edge_port_key(NodeId id, PortId port) {
 
 bool is_simple_linear_plan(const ExecutionGraphPlan& plan) {
   return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
-         plan.edges.empty() && plan.named_inputs.empty() && plan.named_outputs.empty();
+         plan.edges.empty();
 }
 
 std::size_t runtime_node_count(const ExecutionGraphPlan& plan) {
@@ -377,6 +377,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     sess_opt.verbose.progress = false;
 
     std::vector<std::shared_ptr<simaai::neat::Node>> nodes = seg.nodes;
+    auto input_allocation = seg.stream_options.input_memory_target;
     const bool forwarded_placement =
         forwards_storage(seg) &&
         graph_build_internal::terminal_output_placement(seg.nodes) == OutputPlacement::DSP;
@@ -417,7 +418,9 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
 
     if (seg.boundary.needs_input && !seg.boundary.source_like &&
         !simaai::neat::graph::has_input_appsrc(seg.nodes)) {
-      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(injected_boundary_input_options(seg)));
+      auto ingress = injected_boundary_ingress(seg);
+      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+      input_allocation = ingress.allocation;
       injected_input = true;
     }
 
@@ -456,6 +459,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     if (const auto found = compatible_producers.find(seg.id); found != compatible_producers.end())
       runtime->seg.stream_options.compatible_output_names = found->second;
     runtime->seg.nodes = runtime->nodes;
+    runtime->seg.stream_options.input_memory_target = input_allocation;
     runtime->seg.route_options = runtime->route_options;
     runtime->seg.run_options = runtime->run_options;
     runtime->seg.materialized_node_attribution =
@@ -937,12 +941,7 @@ void start_stage_workers(const std::shared_ptr<RunCore>& core) {
         st.telemetry.mailbox_pop_calls.fetch_add(1, std::memory_order_relaxed);
         atomic_add_max(st.telemetry.mailbox_pop_wait_ns, st.telemetry.mailbox_pop_wait_max_ns,
                        elapsed_ns_since(pop_start));
-        if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-          const TraceGraphMessageArgs args =
-              make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-          trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-          trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-        }
+        trace_graph_message_receive(execution, queued.edge_index, queued.sample);
         StageMsg msg{.in_port = queued.in_port, .sample = std::move(queued.sample)};
         if (msg.in_port == kInvalidPort && st.input_ports.size() == 1) {
           msg.in_port = st.input_ports[0];
@@ -1244,7 +1243,9 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
           pipe.transport.telemetry.pull_thread_pull_miss.fetch_add(1, std::memory_order_relaxed);
           emit_diag(pull_status == PullStatus::Timeout ? "empty" : "closed");
           if (pull_status == PullStatus::Error) {
-            core->graph_request_stop(std::move(pull_error));
+            // Stopping the child ends its loan wait with an error that is no stage failure.
+            if (!pipe.run_core->stop_started.load() || !pipe.run_core->last_error().empty())
+              core->graph_request_stop(std::move(pull_error));
             return;
           }
           if (pull_status == PullStatus::Closed) {
@@ -1390,12 +1391,7 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
         continue;
       }
       auto& execution = core->graph_execution();
-      if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-        const TraceGraphMessageArgs args =
-            make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-        trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-        trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-      }
+      trace_graph_message_receive(execution, queued.edge_index, queued.sample);
       Sample sample = std::move(queued.sample);
       const auto realtime_credits = pipeline_internal::realtime_frame_credits_for_sample(sample);
       bool realtime_credits_released = false;
@@ -1521,10 +1517,50 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
   });
 }
 
-// A segment that ends in its own sink (VideoSender's udpsink) has no pull thread, and the pull
-// is where segment bus errors surface. Without this watch an element error there pauses the
-// segment's streaming thread, its appsrc fills, and the graph stalls without reporting it. The
-// watch reuses the unused pull_thread slot, so graph stop joins it like a pull thread.
+// Calls check() every 20 ms until it throws an element error, or until the call that follows
+// last_check() turning true (it is read before each call).
+void poll_for_element_error(const std::function<void()>& check,
+                            const std::function<bool()>& last_check,
+                            const std::function<void(const NeatError&)>& on_error) {
+  while (true) {
+    const bool last = last_check();
+    try {
+      check();
+    } catch (const NeatError& e) {
+      on_error(e);
+      break;
+    }
+    if (last) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+// Pops source's pipeline bus, so only for pipelines whose bus nobody else reads. Returns at once
+// if stopping() is already true.
+void watch_pipeline_bus(const RunCore* source, const char* where,
+                        const std::function<bool()>& stopping,
+                        const std::function<bool()>& last_check,
+                        const std::function<void(const NeatError&)>& on_error) {
+  // stop() releases the pipeline under the stream's teardown lock, so only a reference taken
+  // under that lock is safe to poll.
+  GstElement* pipeline = source ? source->pipeline.stream.acquire_pipeline_ref() : nullptr;
+  if (!pipeline) {
+    return;
+  }
+  if (stopping()) {
+    gst_object_unref(pipeline);
+    return;
+  }
+  const auto diag = source->pipeline.stream.diag_ctx();
+  poll_for_element_error([&] { pipeline_internal::throw_if_bus_error(pipeline, diag, where); },
+                         last_check, on_error);
+  gst_object_unref(pipeline);
+}
+
+// A segment ending in its own sink has no pull thread to surface bus errors; the watch reuses
+// the unused pull_thread slot so graph stop joins it.
 void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::size_t i) {
   auto& pipe = *core->graph_execution().pipelines[i];
   pipe.transport.pull_thread = std::thread([core, i]() {
@@ -1545,32 +1581,44 @@ void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::siz
       });
       run_core = pipe.run_core;
     }
-    // Child stop() runs before graph_signal_stop() and releases the pipeline under its
-    // teardown lock, so only a reference taken under that lock is safe to poll.
-    GstElement* pipeline = run_core ? run_core->pipeline.stream.acquire_pipeline_ref() : nullptr;
-    if (!pipeline) {
+    const auto last_check = [&] {
+      return core->graph_stop_requested() ||
+             pipe.transport.push_done.load(std::memory_order_acquire);
+    };
+    const auto on_error = [&](const NeatError& e) { core->graph_request_stop(e); };
+    // A source-built segment is observed, not popped. An input-fed one keeps the popping watch,
+    // which also reports a queue that stalled without posting an error.
+    if (const auto errors = run_core ? run_core->pipeline.bus_errors : nullptr) {
+      const auto diag = run_core->pipeline.stream.diag_ctx();
+      poll_for_element_error([&] { errors->throw_if_error(diag, "GraphRun: sink segment"); },
+                             last_check, on_error);
+      errors->close();
       return;
     }
-    if (core->graph_stop_requested()) {
-      gst_object_unref(pipeline);
-      return;
-    }
-    const auto diag = run_core->pipeline.stream.diag_ctx();
-    while (true) {
-      const bool last_check =
-          core->graph_stop_requested() || pipe.transport.push_done.load(std::memory_order_acquire);
-      try {
-        pipeline_internal::throw_if_bus_error(pipeline, diag, "GraphRun: sink segment");
-      } catch (const NeatError& e) {
-        core->graph_request_stop(e);
-        break;
-      }
-      if (last_check) {
-        break;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    gst_object_unref(pipeline);
+    watch_pipeline_bus(
+        run_core.get(), "GraphRun: sink segment", [&] { return core->graph_stop_requested(); },
+        last_check, on_error);
+  });
+}
+
+// A pipeline with neither appsrc nor appsink has no worker reading its bus after build(). The
+// watch takes no stream or teardown lock, so it ends within one poll of stop_requested.
+void start_sink_pipeline_bus_watch(const std::shared_ptr<RunCore>& core) {
+  const auto errors = core->pipeline.bus_errors;
+  if (!errors) {
+    return;
+  }
+  const auto diag = core->pipeline.stream.diag_ctx();
+  core->pipeline.bus_watch_done.store(false);
+  core->pipeline.bus_watch_thread = std::thread([core, errors, diag] {
+    poll_for_element_error([&] { errors->throw_if_error(diag, "Run: sink pipeline"); },
+                           [&] { return core->stop_requested.load(); },
+                           [&](const NeatError& e) {
+                             core->set_terminal_error(e);
+                             core->stop_requested.store(true);
+                           });
+    errors->close();
+    core->pipeline.bus_watch_done.store(true);
   });
 }
 
@@ -1581,7 +1629,8 @@ void start_pipeline_threads(const std::shared_ptr<RunCore>& core) {
     build_source_pipeline_if_needed(core, rt);
     if (rt.transport.has_output) {
       start_pipeline_pull_thread(core, i);
-    } else if (rt.transport.has_input && !rt.seg.boundary.direct_graph_source) {
+    } else if ((rt.transport.has_input && !rt.seg.boundary.direct_graph_source) ||
+               rt.seg.boundary.source_like) {
       start_sink_segment_bus_watch(core, i);
     }
     if (rt.transport.has_input) {
@@ -1740,12 +1789,19 @@ GraphRuntimeOptions graph_runtime_options_from_run_options(const RunOptions& opt
 std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOptions opt) {
   gst_init_once();
 
-  if (is_simple_linear_plan(plan)) {
+  // Run::run feeds a graph-backed Run through push(), which a sync Run refuses, so a sync
+  // single-segment plan starts as a pipeline segment even when its endpoints are named.
+  const bool named = !plan.named_inputs.empty() || !plan.named_outputs.empty();
+  if (is_simple_linear_plan(plan) && (opt.mode == RunMode::Sync || !named)) {
     if (!plan.node_labels.empty())
       opt.source_monitor.label = plan.node_labels.front();
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);
     auto core = RunCore::start_pipeline_segment(plan.pipeline_segments.front(), std::move(opt));
     core->graph_export_plan_ = std::move(export_plan);
+    // Graph children are watched by their graph, so only a top-level Run starts this watch.
+    if (!core->pipeline.supports_push && !core->pipeline.supports_pull) {
+      start_sink_pipeline_bus_watch(core);
+    }
     return core;
   }
 

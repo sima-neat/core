@@ -14,6 +14,7 @@
 #include "perf_metrics_common.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -284,7 +285,7 @@ inline simaai::neat::Graph make_decode_graph(const CodecPerfConfig& config,
   input.do_timestamp = live_input;
   input.block = true;
   input.pool_max_buffers = std::max(2, max_buffers);
-  input.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   graph.add(simaai::neat::nodes::Input(input));
 
   if (config.decode_type == simaai::neat::SimaDecodeType::H264) {

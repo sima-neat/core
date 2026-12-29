@@ -1,0 +1,37 @@
+name: Translation Drift
+
+# Non-blocking report of translations that fell behind their English pages on
+# develop. Freshness comes from Git history; see
+# scripts/ci/check_translation_freshness.py.
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - "docs/**"
+      - "website/i18n/**"
+      - "tutorials/**/README.md"
+      - "pcie_host/tutorials/**/README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translation-drift
+  cancel-in-progress: true
+
+jobs:
+  report:
+    name: Report Stale Translations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Report stale translations
+        run: python3 scripts/ci/check_translation_freshness.py drift

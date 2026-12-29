@@ -97,6 +97,22 @@ inline bool is_system_memory(GstMemory* memory) {
          g_strcmp0(G_OBJECT_TYPE_NAME(memory->allocator), "GstAllocatorSysmem") == 0;
 }
 
+inline void require_owned_carrier_extent(const simaai::neat::Tensor& tensor, std::size_t extent,
+                                         const std::string& context) {
+  require(tensor.storage && tensor.storage->size_bytes == extent &&
+              tensor.storage->kind == simaai::neat::StorageKind::GstSample &&
+              tensor.storage->holder,
+          context + ": wrong Owned storage kind or extent");
+  auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
+  const int index = tensor.route.memory_index;
+  require(buffer && index >= 0 && static_cast<guint>(index) < gst_buffer_n_memory(buffer) &&
+              static_cast<std::size_t>(index) < tensor.storage->sima_segments.size(),
+          context + ": missing Owned carrier or segment");
+  require(gst_memory_get_sizes(gst_buffer_peek_memory(buffer, index), nullptr, nullptr) == extent &&
+              tensor.storage->sima_segments[index].size_bytes == extent,
+          context + ": wrong live memory or published segment extent");
+}
+
 // StorageKind describes the carrier, not whether it borrows a producer pool.
 // Check the public Owned policy separately from actual backing independence.
 inline GstBuffer* require_owned_output(const simaai::neat::Sample& sample,
@@ -370,10 +386,11 @@ public:
                      });
     require(it != state_->observations.end(), context + ": no matching terminal producer frame");
     (void)require_owned_output(sample, context);
+    const auto tensors = simaai::neat::tensors_from_sample(sample, true);
     // Compare each selected physical payload; enclosing-envelope equality would
     // require copying unselected siblings and forbid valid separate carriers.
     std::vector<std::pair<GstBuffer*, guint>> inspected;
-    for (const auto& tensor : simaai::neat::tensors_from_sample(sample, true)) {
+    for (const auto& tensor : tensors) {
       auto* holder = static_cast<GstSample*>(tensor.storage->holder.get());
       auto* buffer = gst_sample_get_buffer(holder);
       const bool whole = tensor.route.memory_index < 0;
@@ -391,8 +408,47 @@ public:
                 context + ": Owned selected memory read failed");
         const std::vector<std::uint8_t> actual(mapping.data, mapping.data + mapping.size);
         gst_memory_unmap(memory, &mapping);
-        require(std::find(it->bytes.begin(), it->bytes.end(), actual) != it->bytes.end(),
-                context + ": selected independent carrier differs from current producer bytes");
+        const auto& semantics = tensor.semantic;
+        const bool numerical_payload =
+            simaai::neat::sample_payload_type(sample) == simaai::neat::PayloadType::Tensor;
+        // ResNet publishes a dtype-only tag. Compare all 1,000 scores with the
+        // producer, not its allocator padding. Other layout tags stay opaque here.
+        const bool plain_fp32 = tensor.dtype == simaai::neat::TensorDType::Float32 &&
+                                semantics.tess && semantics.tess->format == "EVXX_FLOAT32" &&
+                                semantics.tess->axes.empty() &&
+                                semantics.tess->slice_shape.empty() && !tensor.has_tiled_storage();
+        if (tensors.size() == 1 && (it->bytes.size() == 1 || plain_fp32) && begin + 1 == end &&
+            tensor.is_dense() && numerical_payload && !tensor.shape.empty() && !semantics.image &&
+            !semantics.encoded && !semantics.byte_stream && !semantics.text &&
+            !semantics.detection && (!semantics.tess || plain_fp32)) {
+          const auto element = simaai::neat::pipeline_internal::dtype_bytes(tensor.dtype);
+          const auto span =
+              checked_owned_test_span(tensor.shape, tensor.strides_bytes, element, context);
+          const auto offset = static_cast<std::size_t>(tensor.byte_offset);
+          const auto tight = checked_owned_test_span(tensor.shape, {}, element, context);
+          // The producer can also carry an unselected input. Match the entire
+          // checked view to exactly one snapshot, not just its first memory.
+          const auto matches = [&](const auto& producer) {
+            if (offset > producer.size() || span > producer.size() - offset)
+              return false;
+            const auto extent = !tensor.strides_bytes.empty() && tight <= producer.size() - offset
+                                    ? std::max(span, tight)
+                                    : span;
+            if (actual.size() != std::max<std::size_t>(1, offset + extent))
+              return false;
+            for (std::size_t i = 0; i < actual.size(); ++i) {
+              if (actual[i] != (i >= offset && i - offset < span ? producer[i] : 0))
+                return false;
+            }
+            return true;
+          };
+          require(std::count_if(it->bytes.begin(), it->bytes.end(), matches) == 1,
+                  context + ": numerical extent or bytes do not identify one producer memory");
+          require_owned_carrier_extent(tensor, actual.size(), context);
+        } else {
+          require(std::find(it->bytes.begin(), it->bytes.end(), actual) != it->bytes.end(),
+                  context + ": selected independent carrier differs from current producer bytes");
+        }
       }
     }
     it->matched = true;

@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "gst/GstHelpers.h"
 #include "test_utils.h"
@@ -148,7 +149,7 @@ int run_child(int socket) {
     input_options.is_live = true;
     input_options.do_timestamp = true;
     input_options.block = false;
-    input_options.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    input_options.memory_policy = sima_test::legacy_input_policy::Cma;
     input_options.pool_min_buffers = 4;
     input_options.pool_max_buffers = 4;
     input_options.buffer_name = "decoder";
@@ -165,7 +166,6 @@ int run_child(int socket) {
     preproc_options.output_dtype = "EVXX_INT8";
     preproc_options.scaling_type = "BILINEAR";
     preproc_options.padding_type = "CENTER";
-    preproc_options.next_cpu = "APU";
     preproc_options.upstream_name = "decoder";
     preproc_options.num_buffers = input_options.pool_min_buffers;
     preproc_options.set_slice_shape({32, 128, 3});

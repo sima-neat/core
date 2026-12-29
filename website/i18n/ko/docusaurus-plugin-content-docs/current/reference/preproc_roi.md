@@ -133,6 +133,8 @@ ROI 목록 호출에 사용되는 모든 소스 이미지에는 일치하는 너
 
 Python의 경우, `cv2.imread` 이미지에는 `image_format=pyneat.PixelFormat.BGR`를, RGB 배열에는 `RGB`를, HW 흑백 배열에는 `GRAY8`를 전달합니다. CHW 텐서는 `pyneat.stages.preproc`에서 거부되므로, 스테이지를 호출하기 전에 HWC로 변환해야 합니다.
 
+릴리스 0.7부터 EV74 펌웨어는 새 ROI 목록을 실행하기 전에 확인합니다. 호출할 때마다 목록이 바뀌면 호출마다 펌웨어와의 짧은 통신이 한 번 추가됩니다. 직전 목록을 반복하면 추가되지 않습니다.
+
 ## 출력 의미
 
 `stages::Preproc(images, model, rois)`는 다음 값을 반환합니다.
@@ -178,12 +180,8 @@ std::vector<PreprocessRoi> rois = {
 
 ## 이 동작을 검증하는 테스트
 
-이 저장소에는 사용자 인터페이스 경로와 기능적 ROI 동작에 대한 빠른 테스트 커버리지가 포함되어 있습니다.
-
-- `preproc_roi_batch_functional_test`
-- `preproc_roi_user_smoke_test`
-
-이 기능은 여러 이미지, 여러 관심 영역(ROI), 프레임 외부 패딩, 크기 조정/레터박스 동작, 정규화된 출력, 그리고 고밀도/테셀레이션된 BF16/INT8 처리 방식을 지원합니다.
+- `preproc_roi_user_smoke_test`는 사용자용 ROI 경로의 종단 간 시나리오 중 일부를 스모크 테스트로 실행합니다.
+- `preproc_roi_batch_functional_test`는 장시간 종단 간 기능 테스트 전체를 실행합니다. 여러 이미지와 ROI, 프레임 밖 패딩, 크기 조정과 레터박스, 정규화된 출력, 밀집 및 테셀레이션 BF16/INT8 경로를 검증합니다.
 
 ## 참조:
 

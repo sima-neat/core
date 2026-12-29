@@ -1,6 +1,6 @@
 ---
 title: "EV74 Visual Frontend Nodes"
-description: "Public Graph contracts for FeatureHistogram, GriderFast, TrackDescriptor, and TrackKLT"
+description: "Public Graph contracts for FeatureHistogram, GriderFast, TrackDescriptor, TrackKLT, and MetoakDepth"
 sidebar_position: 8
 ---
 
@@ -16,10 +16,11 @@ The quality options preserve existing source usage and default output positions,
 | `nodes::GriderFast` / `pyneat.nodes.grider_fast` | Grid-distributed FAST corners |
 | `nodes::TrackDescriptor` / `pyneat.nodes.track_descriptor` | FAST corners and BRIEF descriptors |
 | `nodes::TrackKLT` / `pyneat.nodes.track_klt` | Pyramidal KLT tracking and optional current-frame feature detection |
+| `nodes::MetoakDepth` (C++ only) | Computes RGB, depth, and XYZ from six named tensors; no camera capture |
 
 ## Tensor contracts
 
-All image tensors have logical shape `[B,H,W]`, where `B` is `batch_size`. Do not flatten the batch into image height. Device-backed inputs may use separate allocations or valid shared-storage views; no CPU-copy workaround is required.
+For the four batched nodes in the table below, image tensors have logical shape `[B,H,W]`, where `B` is `batch_size`. Do not flatten the batch into image height. Device-backed inputs may use separate allocations or valid shared-storage views; no CPU-copy workaround is required. See the Metoak depth contract below for its batch-one inputs without a leading batch dimension.
 
 | Node | Inputs | Default public outputs |
 | --- | --- | --- |
@@ -77,7 +78,6 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
   input.width = input.max_width = width;
   input.height = input.max_height = height;
   input.depth = input.max_depth = 1;
-  input.memory_policy = InputMemoryPolicy::Ev74;
   input.buffer_name = "prev_image";
   input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                         "storage=(string)tensorbuffer";
@@ -164,7 +164,7 @@ Each registration executes its complete per-kernel matrix. GriderFast covers gri
 
 ## Metoak depth (C++)
 
-`nodes::MetoakDepth` restores the existing `MetoakDepthOptions` API. It consumes
+`nodes::MetoakDepth` takes `MetoakDepthOptions`. It consumes
 six named tensors and publishes RGB, depth and XYZ together. This node performs
 EV74 computation, not camera capture; synthetic tensors work without a camera.
 
@@ -199,7 +199,6 @@ depth.height = 360;
 graph.add(nodes::MetoakDepth(depth));
 ```
 
-The existing `debug`, `num_buffers` and `element_name` fields remain available.
+Options include `debug`, `num_buffers` and `element_name`.
 `num_buffers = 0` uses the graph's default capacity; a positive value selects
-this stage's execution capacity. C++ is the restored public surface; this change
-does not add a Python Metoak factory.
+this stage's execution capacity. There is no Python Metoak factory.

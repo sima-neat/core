@@ -8,7 +8,17 @@ sidebar_position: 5
 
 SDKでは、ステータス出力に、`$HOME/.insight-config/neat-port-map.json` から取得した Insight のホストとポートのマッピングも含まれます。
 
-PyNeat または Insight がインストールされていなくても、ステータスは報告できます。バージョンの照会に失敗した場合、コンポーネントには `unknown` が表示され、`neat` はプロバイダーの診断を標準エラーに出力します。JSON 出力は既存のスキーマを維持し、取得できないバージョンを `null` として報告します。
+PyNeat や Insight がインストールされていなくても、ステータスを確認できます。
+DevKit では、選択された Python 環境で PyNeat をインポートできるか確認します。
+インポートを確認するステータスの呼び出しは毎回 Python を起動して PyNeat を
+インポートするため、`neat` や `neat --json` を短い間隔で繰り返し呼び出さないでください。
+パッケージのメタデータを読み取れた場合は、インポートに失敗したとき（`import failed` と
+簡潔な理由）や、確認が 15 秒の制限時間を超えたとき（`import timed out`）にも、
+テキスト出力にバージョンを表示します。SDK にキャッシュされたホイールや pip のみを
+使用する PyNeat の照会では、インポートを確認せずにバージョンを表示することが
+あります。Insight と PCIe のステータスは、ネイティブモジュールをインポートせず、
+パッケージのメタデータを読み取ります。Python のパッケージバージョンの照会に
+失敗した場合、診断メッセージを標準エラーに出力します。
 
 分割構成のインストールでは `simaai-runner` と `simaai-scheduler` を表示します。DevKit のバージョンはインストール済みパッケージデータベースから、SDK のバージョンはキャッシュされた DEB の制御メタデータから取得します。従来の `neat-runtime` と `neat-gst-plugins` の行は、それらが存在する場合、または分割コンポーネントが検出されない場合に表示します。JSON には `components.runner` と `components.scheduler` を追加し、既存の `runtime` と `gstPlugins` キーを維持します。存在しないバージョンは引き続き `null` です。
 
@@ -26,7 +36,7 @@ Neat Environment
 
 Components
   Neat core              %%release.core%% channel=release latest=%%release.core%%
-  PyNeat                 %%release.core%%
+  PyNeat                 %%release.core%% import not verified
   neat-runtime           %%release.core%%
   neat-gst-plugins       %%release.core%%
   neat-insight           %%release.insight%% channel=release status=Running venv=/opt/neat-insight/venv
@@ -54,13 +64,41 @@ Exposed Ports
 neat --json
 </ShellCommand>
 
+スキーマ識別子 `sima.neat.status.v1` は変わりません。SDK と DevKit のステータスでは、
+`components.pyneat` と `components.insight` の
+`versionState` は `installed`、`missing`、`unknown`（バージョンを取得できない）を
+区別します。PyNeat が `importFailed` または `importTimedOut` の場合は、`version` を
+`null` のままにし、パッケージのバージョンを別のフィールド `metadataVersion` に表示します。
+このフィールドは、インストールが利用可能であることを示すものではありません。
+`metadataOnly` の場合、`version` はパッケージのメタデータから取得した値で、インポートは
+確認されていません。インポートの成否は `versionState` で判断してください。
+取得できないバージョンは `null` です。Core と Insight の `updateAvailable` は、いずれかの
+タグを取得できない場合に `null` となります。Insight では、ディレクトリが存在しない場合は
+`venv` が `null` になります。
+
 ## インストールされているコンポーネントを更新
 
-検出されたチャンネルから、Neat Libraryのランタイム、`neat-insight`、およびインストール済みの`sima-cli`のプレイブックを更新するには、次を実行します。
+Neat Library のランタイム、`neat-insight`、インストール済みの `sima-cli` の
+プレイブックを更新するには、次を実行します。
 
 <ShellCommand prompt="sdk|devkit">
 neat update
 </ShellCommand>
+
+Insight がインストールされていない場合、計画にはインストールする対象と
+チャンネルが表示されます。`--channel` を指定した場合はそのチャンネルを使います。
+指定しない場合は既存の Insight のチャンネルを使い、不明なら `main` を使って
+`channel=main (assumed)` と表示します。この既定値は Core のチャンネルには従いません。
+
+更新プランは独自にタグを比較します。タグのない Core または Insight には、
+ステータスで更新なしと表示される場合でも、プランに表示されたチャンネルの
+最新ビルドを提示します。`--tag` を指定した場合は、そのビルドを提示します。
+更新は、確認に応答するか `--yes` を指定した場合にのみ実行されます。
+
+`--offline` と `--json` はステータス確認専用です。`--yes`（または `-y`）、
+`--channel`、`--tag`、コンポーネント選択オプションは更新専用です。
+`--core-only` と `--insight-only` は同時に指定できません。`--tag` に `latest`
+以外を指定する場合は、どちらか一方の選択オプションが必要です。
 
 Insight やプレイブックの確認・更新を行わず、Neat Library ランタイムだけを更新するには、次を実行します。
 

@@ -16,9 +16,6 @@ inline constexpr char resize_scaling_type_deprecation[] =
 inline constexpr char color_convert_enable_deprecation[] =
     "preprocess.color_convert.enable is deprecated in 0.7 and will be removed in 1.0. Set the "
     "input and output color formats.";
-inline constexpr char normalize_enable_deprecation[] =
-    "preprocess.normalize.enable is deprecated in 0.7 and will be removed in 1.0. Set "
-    "normalization statistics or a preset.";
 inline constexpr char layout_convert_deprecation[] =
     "preprocess.layout_convert is deprecated in 0.7 and will be removed in 1.0. Supply the layout "
     "required by the model.";

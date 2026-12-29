@@ -25,6 +25,7 @@
 #include "pipeline/FormatSpec.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -170,8 +171,7 @@ bool gst_enforce_names_enabled() {
   return session_build_input_debug_flags().gst_enforce_names;
 }
 
-TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const InputOptions& opt,
-                                 const char* where) {
+void require_nonempty_images(const std::vector<cv::Mat>& inputs, const char* where) {
   if (inputs.empty()) {
     throw std::runtime_error(std::string(where) + ": empty image list");
   }
@@ -181,13 +181,17 @@ TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const Input
                                std::to_string(i));
     }
   }
+}
+
+TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const InputOptions& opt,
+                                 const char* where, pipeline_internal::InputMemoryTarget target) {
   TensorList out;
   out.reserve(inputs.size());
   const InputOptions normalized = pipeline_internal::normalize_shape_bounds(opt);
   for (const auto& input : inputs)
     validate_public_input(input, normalized, InputStreamOptions{}, where);
   for (const auto& input : inputs) {
-    out.emplace_back(tensor_from_cv_mat(input, normalized, where));
+    out.emplace_back(tensor_from_cv_mat(input, normalized, where, target));
   }
   return out;
 }
@@ -206,12 +210,6 @@ connected_default_input_segment_or_throw(const runtime::ExecutionGraphPlan& plan
     throw std::runtime_error(tag + ": graph default input does not resolve to a pipeline segment");
   }
   return plan.pipeline_segments[segment];
-}
-
-std::optional<InputOptions>
-connected_default_ingress_input(const runtime::PipelineSegmentPlan& segment,
-                                std::size_t index = 0) {
-  return runtime::pipeline_segment_ingress_input(segment, index);
 }
 
 pipeline_internal::InputRouteProcessorPtr
@@ -244,9 +242,11 @@ TensorList tensor_list_from_mats_for_connected_default(const std::vector<cv::Mat
       throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
                                ": empty image input at index " + std::to_string(i));
     }
-    const InputOptions opt = connected_default_ingress_input(segment, i).value_or(InputOptions{});
-    out.emplace_back(
-        tensor_from_cv_mat(inputs[i], pipeline_internal::normalize_shape_bounds(opt), where));
+    const auto ingress =
+        runtime::pipeline_segment_ingress_input(segment, i).value_or(runtime::PipelineIngress{});
+    out.emplace_back(tensor_from_cv_mat(inputs[i],
+                                        pipeline_internal::normalize_shape_bounds(ingress.options),
+                                        where, ingress.allocation));
   }
   return out;
 }
@@ -266,8 +266,8 @@ Sample connected_seed_from_tensors(const runtime::ExecutionGraphPlan& plan,
   if (segment.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*segment.public_input_contract,
                                                      sample_from_tensors(inputs));
-  if (auto opt = connected_default_ingress_input(segment)) {
-    return pipeline_internal::sample_from_tensors_for_input(inputs, *opt);
+  if (auto ingress = runtime::pipeline_segment_ingress_input(segment)) {
+    return pipeline_internal::sample_from_tensors_for_input(inputs, ingress->options);
   }
   return sample_from_tensors(inputs);
 }
@@ -281,16 +281,16 @@ Sample connected_seed_from_images(const runtime::ExecutionGraphPlan& plan,
   if (auto route = connected_default_route_processor(segment, std::move(fallback_route))) {
     return route->seed_tensors(tensors, where);
   }
-  const std::optional<InputOptions> input_opt = connected_default_ingress_input(segment);
-  if (lower_copy(resolve_input_media_type(input_opt.value_or(InputOptions{}))) !=
-          "application/vnd.simaai.tensor" &&
+  const auto ingress = runtime::pipeline_segment_ingress_input(segment);
+  if ((!ingress ||
+       lower_copy(resolve_input_media_type(ingress->options)) != "application/vnd.simaai.tensor") &&
       tensors.size() != 1U) {
     throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
                              ": raw-image graph ingress supports exactly one cv::Mat per "
                              "inference item");
   }
-  if (input_opt.has_value()) {
-    return pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt);
+  if (ingress) {
+    return pipeline_internal::sample_from_tensors_for_input(tensors, ingress->options);
   }
   return sample_from_tensors(tensors);
 }
@@ -354,20 +354,6 @@ const char* run_input_kind_name(RunInputKind kind) {
   default:
     return "Unknown";
   }
-}
-
-const char* input_memory_policy_name(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Auto:
-    return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
-  case InputMemoryPolicy::Dms0:
-    return "dms0";
-  case InputMemoryPolicy::SystemMemory:
-    return "system";
-  }
-  return "auto";
 }
 
 std::string infer_first_effective_downstream_kind(const std::vector<std::shared_ptr<Node>>& nodes) {
@@ -1040,7 +1026,12 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
                                        OutputPlacement placement, const std::string& output_name) {
   InputStreamOptions stream_opt;
   stream_opt.output_placement = placement;
-  const int queue_depth = (opt.queue_depth > 0) ? opt.queue_depth : 0;
+  // An unset depth arrives only from the graph-level public-output loan gate. Synchronous runs
+  // size that window from the default preset because a synchronous graph keeps one sample in
+  // flight.
+  const RunPreset depth_preset = (mode == RunMode::Sync) ? RunOptions{}.preset : opt.preset;
+  const int queue_depth =
+      (opt.queue_depth < 0) ? preset_default_queue_depth(depth_preset) : opt.queue_depth;
   // Single source of truth for public-output memory kind (mode-aware Auto +
   // reversible env override). See resolve_output_memory().
   const OutputMemoryResolution output_mem =
@@ -1053,7 +1044,7 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
   stream_opt.copy_output = !output_mem.zero_copy;
   stream_opt.preserve_framework_output = output_mem.preserve_framework;
   if (output_mem.zero_copy || output_mem.preserve_framework) {
-    stream_opt.holder_loan_sample_window = std::max(3, queue_depth + 2);
+    stream_opt.holder_loan_sample_window = std::clamp(queue_depth, 1, INT_MAX - 2) + 2;
     stream_opt.holder_loan_credits = stream_opt.holder_loan_sample_window;
     stream_opt.holder_loan_credits_auto = true;
   } else {
@@ -1088,13 +1079,12 @@ void finalize_public_zero_copy_holder_loan_credits(InputStreamOptions& stream_op
       !stream_opt.public_output_contract) {
     return;
   }
-  const int sample_window = std::max(1, stream_opt.holder_loan_sample_window);
   int arity = 1;
   if (stream_opt.output_override.has_value()) {
     arity = estimate_public_zero_copy_holder_arity(*stream_opt.output_override);
   }
   stream_opt.holder_loan_per_sample_arity = std::max(1, arity);
-  stream_opt.holder_loan_credits = sample_window * stream_opt.holder_loan_per_sample_arity;
+  stream_opt.update_holder_loan_credits();
 }
 
 void validate_shape_limits_or_throw(const InputStreamOptions::ResolvedShapeLimits& limits,
@@ -1403,9 +1393,17 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
                    "CPU visibility.\n");
     });
   }
-  if (opt.queue_depth < 0) {
-    session_build_throw_session_error_simple(error_codes::kOptionOutOfRange,
-                                             "RunOptions.queue_depth must be >= 0");
+  if (opt.queue_depth < -1) {
+    session_build_throw_session_error_simple(
+        error_codes::kOptionOutOfRange,
+        "RunOptions.queue_depth must be -1 (preset default) or >= 0, got " +
+            std::to_string(opt.queue_depth));
+  }
+  if (!opt.run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.run_export.indent, "RunOptions.run_export.indent");
+  } else if (!opt.graph_run_export.path.empty()) {
+    pipeline_internal::validate_json_indent(opt.graph_run_export.indent,
+                                            "RunOptions.graph_run_export.indent");
   }
   RunOptions out = opt;
   const RunOptions defaults{};
@@ -1414,7 +1412,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
     if (out.preset == defaults.preset) {
       out.preset = sync_defaults.preset;
     }
-    if (out.queue_depth == defaults.queue_depth) {
+    if (out.queue_depth < 0) {
       out.queue_depth = sync_defaults.queue_depth;
     }
     if (out.output_memory == defaults.output_memory) {
@@ -1430,7 +1428,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
       out.advanced.sync_num_buffers_override = sync_defaults.advanced.sync_num_buffers_override;
     }
   }
-  if (out.queue_depth == defaults.queue_depth) {
+  if (out.queue_depth < 0) {
     out.queue_depth = preset_default_queue_depth(out.preset);
   }
   out.overflow_policy = runtime::resolve_overflow_policy(out);
@@ -1906,6 +1904,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
       &br, &build_nodes, sess_opt, input_contract_from_input(sample), seed_spec,
       contract_compile_sample_from_input(sample), "Graph::build(input)");
   InputStreamOptions stream_opt = opt;
+  stream_opt.class_map_window = br.class_map_window;
   // Execution and output ownership are independent: a completed frame may
   // remain retained by the application after its execution slot is reusable.
   br.kernel_runner_capacity =
@@ -1998,10 +1997,10 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   InputOptions src_opt = session_build_resolve_appsrc_options(normalized_input_opt, name_transform);
   const std::string first_effective_downstream_kind =
       infer_first_effective_downstream_kind(build_nodes);
-  const InputMemoryPolicy requested_memory_policy = src_opt.memory_policy;
-  const auto memory = pipeline_internal::resolve_input_memory(src_opt, build_nodes);
-  const bool memory_policy_auto_applied = requested_memory_policy == InputMemoryPolicy::Auto;
-  src_opt.memory_policy = memory.allocation;
+  const auto requested = pipeline_internal::legacy_input_memory_target(src_opt);
+  const auto planned = stream_opt.input_memory_target;
+  const auto memory = pipeline_internal::resolve_input_memory(src_opt, build_nodes, planned);
+  stream_opt.input_memory_target = memory.allocation;
   if (src_opt.payload_type == PayloadType::Auto) {
     src_opt.payload_type = input_type_from_media_type(seed_spec.media_type);
   }
@@ -2100,13 +2099,14 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
 
   {
     std::ostringstream detail;
-    detail << "requested=" << input_memory_policy_name(requested_memory_policy)
-           << " transport=" << input_memory_policy_name(src_opt.memory_policy)
+    detail << "requested=" << pipeline_internal::input_memory_target_name(requested)
+           << " transport=" << pipeline_internal::input_memory_target_name(memory.allocation)
            << " first_downstream=" << first_effective_downstream_kind;
-    add_build_adaptation_action(adaptation, "appsrc_memory_policy", true, detail.str(),
-                                memory_policy_auto_applied
-                                    ? "auto policy resolved before appsrc build"
-                                    : "policy already explicit (not auto-overridden)");
+    using pipeline_internal::InputMemoryTarget;
+    const char* source = requested != InputMemoryTarget::Unspecified ? "legacy input override"
+                         : planned != InputMemoryTarget::Unspecified ? "planned input target"
+                                                                     : "downstream inference";
+    add_build_adaptation_action(adaptation, "appsrc_memory_policy", true, detail.str(), source);
   }
 
   if (br.diag) {
@@ -2389,7 +2389,9 @@ template <typename InputT, typename NodesVersionT, typename CachePtrT, typename 
 Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
                              NodesVersionT& nodes_version, std::string& last_pipeline,
                              CachePtrT& run_cache, const InputT& input, const RunOptions& opt,
-                             RunInputKind kind, BuildFn&& build_sync_runner) {
+                             RunInputKind kind, BuildFn&& build_sync_runner,
+                             pipeline_internal::InputMemoryTarget planned_allocation =
+                                 pipeline_internal::InputMemoryTarget::Unspecified) {
   gst_init_once();
 
   enforce_caps_behavior(nodes, "Graph::run(input)");
@@ -2399,8 +2401,16 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
   const Input* src_node = nullptr;
   require_input_appsrc(nodes, "Graph::run(input)", &src_node);
 
-  const SampleSpec spec = infer_input_spec(
-      pipeline_internal::normalize_shape_bounds(src_node->options()), input, "Graph::run(input)");
+  const auto input_options = pipeline_internal::normalize_shape_bounds(src_node->options());
+  const SampleSpec spec = [&] {
+    if constexpr (std::is_same_v<std::decay_t<InputT>, cv::Mat>) {
+      const auto memory =
+          pipeline_internal::resolve_input_memory(input_options, nodes, planned_allocation);
+      return infer_input_spec(input_options, input, "Graph::run(input)", memory.allocation);
+    } else {
+      return infer_input_spec(input_options, input, "Graph::run(input)");
+    }
+  }();
   const uint64_t version = nodes_version.load(std::memory_order_relaxed);
   const RunOptions run_opt = session_build_resolve_build_opt(RunMode::Sync, opt);
   const int timeout_ms = resolved_input_timeout_ms(run_opt);
@@ -2734,15 +2744,7 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
   pipeline_internal::ux::ProgressReporter progress(opt_.verbose, 4);
   progress.step("Initializing runtime...");
   gst_init_once();
-  if (inputs.empty()) {
-    throw std::runtime_error("Graph::build(inputs): empty image list");
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw std::runtime_error("Graph::build(inputs): empty image input at index " +
-                               std::to_string(i));
-    }
-  }
+  require_nonempty_images(inputs, "Graph::build(inputs)");
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
     runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
@@ -2768,14 +2770,16 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
   const auto nodes = linear_nodes_snapshot("Graph::build(inputs)");
   const BuildInputContext ctx = session_build_prepare_build_input_context(nodes, opt_, mode, opt);
   progress.step("Preparing input stream...");
-  InputOptions src_opt =
+  const InputOptions src_opt =
       linear_seed_input_options(composition_view_for_internal_compile(), *ctx.src_node);
-  src_opt.memory_policy = pipeline_internal::resolve_input_memory(src_opt, nodes).allocation;
+  const auto memory = pipeline_internal::resolve_input_memory(
+      src_opt, nodes, composition_->vertices.front().input_allocation);
   if (!input_options_expect_tensor_media(src_opt) && inputs.size() != 1U) {
     throw std::runtime_error("Graph::build(inputs): raw-image ingress supports exactly one "
                              "cv::Mat per inference item");
   }
-  TensorList tensors = tensor_list_from_mats(inputs, src_opt, "Graph::build(inputs)");
+  TensorList tensors =
+      tensor_list_from_mats(inputs, src_opt, "Graph::build(inputs)", memory.allocation);
   Sample seed = input_route_processor_
                     ? input_route_processor_->process_tensors(tensors, "Graph::build(inputs)")
                     : pipeline_internal::sample_from_tensors_for_input(tensors, src_opt);
@@ -2912,18 +2916,24 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
 }
 
 TensorList Graph::run(const std::vector<cv::Mat>& inputs, const RunOptions& opt) {
-  (void)tensor_list_from_mats(inputs, InputOptions{}, "Graph::run(inputs)");
+  require_nonempty_images(inputs, "Graph::run(inputs)");
+  for (const auto& input : inputs)
+    validate_public_input(input, InputOptions{}, InputStreamOptions{}, "Graph::run(inputs)");
   if (composition_ && !composition_->is_linear()) {
     Run runner = build(opt);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
     const auto nodes = linear_nodes_snapshot("Graph::run(inputs)");
+    const auto planned_allocation = nodes.empty()
+                                        ? pipeline_internal::InputMemoryTarget::Unspecified
+                                        : composition_->vertices.front().input_allocation;
     Sample out = run_sync_cached_input(
         nodes, nodes_version_, last_pipeline_, run_cache_, inputs.front(), opt, RunInputKind::Mat,
         [this, &input = inputs.front()](const RunOptions& run_opt) {
           return build_seeded_internal(std::vector<cv::Mat>{input}, RunMode::Sync, run_opt);
-        });
+        },
+        planned_allocation);
     return tensors_from_sample(std::move(out), false);
   }
   Run runner = build_seeded_internal(inputs, RunMode::Sync, opt);
@@ -3009,8 +3019,7 @@ void session_build_tune_internal_zero_copy_holder_window(InputStreamOptions& str
       static_cast<int>(std::min<std::size_t>(edge_queue, static_cast<std::size_t>(INT_MAX)));
   stream_opt.holder_loan_sample_window =
       std::max(stream_opt.holder_loan_sample_window, std::max(1, edge_window));
-  stream_opt.holder_loan_credits =
-      stream_opt.holder_loan_sample_window * std::max(1, stream_opt.holder_loan_per_sample_arity);
+  stream_opt.update_holder_loan_credits();
 }
 
 void session_build_reserve_kernel_runner_outputs(BuildResult& build,

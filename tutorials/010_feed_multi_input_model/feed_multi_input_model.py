@@ -51,14 +51,13 @@ def main(argv: list[str]) -> int:
 
   # CORE LOGIC
   # STEP make-bundle
-  fields = [
-      pyneat.make_tensor_sample("left", make_fp32_tensor(args.width, args.height, 1.0)),
-      pyneat.make_tensor_sample("right", make_fp32_tensor(args.width, args.height, 2.0)),
-  ]
+  bundle = pyneat.Sample()
+  bundle.append(pyneat.make_tensor_sample("left", make_fp32_tensor(args.width, args.height, 1.0)))
+  bundle.append(pyneat.make_tensor_sample("right", make_fp32_tensor(args.width, args.height, 2.0)))
   # END STEP
 
   # STEP push-and-read
-  if not run.push(fields):
+  if not run.push([bundle]):
     raise RuntimeError(f"push failed: {run.last_error()}")
   out = run.pull(timeout_ms=1000)
   if out is None:
@@ -66,11 +65,20 @@ def main(argv: list[str]) -> int:
   # END STEP
   # END CORE LOGIC
 
-  if not out.fields and out.tensor is None and not out.tensors:
-    raise RuntimeError("graph output has no payload")
-  print(f"bundle_fields={len(out.fields)}")
-  for field in out.fields:
-    print(f"  port={field.port_name} has_tensor={field.tensor is not None}")
+  if out.kind != pyneat.SampleKind.Bundle:
+    raise RuntimeError("expected bundle output")
+  fields = out.fields
+  if len(fields) != 2:
+    raise RuntimeError("expected two bundle fields")
+  if {field.port_name for field in fields} != {"left", "right"}:
+    raise RuntimeError("expected bundle ports left and right")
+
+  print(f"bundle_fields={len(fields)}")
+  for field in fields:
+    has_tensor = field.kind == pyneat.SampleKind.TensorSet and bool(field.tensors)
+    if not has_tensor:
+      raise RuntimeError(f"expected tensor payload for port {field.port_name}")
+    print(f"  port={field.port_name} has_tensor={has_tensor}")
   return 0
 
 

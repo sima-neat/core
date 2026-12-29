@@ -161,11 +161,7 @@ std::string single_incoming_lowered_edge(const ExecutionGraphPlan& plan, graph::
 } // namespace
 
 MeasurePathTiming build_path_timing(const ExecutionGraphPlan& plan,
-                                    const pipeline_internal::LttngParseResult& parsed,
-                                    const std::vector<GraphSampleTimingEvent>& graph_entries,
-                                    const std::vector<GraphSampleTimingEvent>& graph_pulls) {
-  (void)graph_entries;
-  (void)graph_pulls;
+                                    const pipeline_internal::LttngParseResult& parsed) {
   MeasurePathTiming timing;
   timing.source = "lttng_message_events";
   timing.identity.primary_key = "run_id_hash + stream_id + message_id";

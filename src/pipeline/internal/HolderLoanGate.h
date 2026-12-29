@@ -17,18 +17,28 @@ public:
     credit_limit_.store(credit_limit, std::memory_order_relaxed);
   }
 
+  // Raises the limit to `credit_limit` and never lowers it, so pulls that grow the limit from
+  // several threads at once all end at the largest value any of them needed.
+  void raise_credit_limit(int credit_limit) noexcept {
+    int cur = credit_limit_.load(std::memory_order_relaxed);
+    while (cur < credit_limit &&
+           !credit_limit_.compare_exchange_weak(cur, credit_limit, std::memory_order_relaxed)) {
+    }
+  }
+
   bool enabled() const noexcept {
     return credit_limit_.load(std::memory_order_relaxed) > 0;
   }
 
-  bool try_acquire() noexcept {
+  // Takes `count` credits together or none, so one admission never holds part of its credits.
+  bool try_acquire(int count = 1) noexcept {
     const int limit = credit_limit_.load(std::memory_order_relaxed);
     if (limit <= 0) {
       return true;
     }
     int cur = inflight_.load(std::memory_order_relaxed);
-    while (cur < limit) {
-      if (inflight_.compare_exchange_weak(cur, cur + 1, std::memory_order_acq_rel,
+    while (count <= limit - cur) {
+      if (inflight_.compare_exchange_weak(cur, cur + count, std::memory_order_acq_rel,
                                           std::memory_order_relaxed)) {
         return true;
       }

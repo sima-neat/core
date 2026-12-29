@@ -10,6 +10,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "asset_utils.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -905,7 +906,7 @@ void run_encoded_sender_scenario(const std::string& name, const EncodedCodec& co
   input.caps_override = encoded_caps(codec);
   input.block = true;
   input.pool_max_buffers = 12;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
   simaai::neat::Graph graph(name);
   graph.add(simaai::neat::nodes::Input("encoded", std::move(input)));
@@ -1372,8 +1373,8 @@ void run_raw_scenario(const RawScenario& scenario, const RawFrame& input,
     require_selected_path(graph, scenario);
   }
 
-  Tensor seed =
-      tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::Ev74);
+  Tensor seed = tensor_from_frame(input, scenario.row_padding,
+                                  scenario.memory == sima_test::legacy_input_policy::Cma);
   const std::uint64_t seed_hash = fnv1a(seed);
   Sample seed_sample = simaai::neat::sample_from_tensors(simaai::neat::TensorList{seed});
   seed_sample.frame_id = 0;
@@ -1394,8 +1395,8 @@ void run_raw_scenario(const RawScenario& scenario, const RawFrame& input,
   // Graph::build uses the seed for contract discovery; submit every frame
   // explicitly through the public streaming API.
   for (int frame_index = 0; frame_index < kFramesPerScenario; ++frame_index) {
-    inputs.push_back(
-        tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::Ev74));
+    inputs.push_back(tensor_from_frame(input, scenario.row_padding,
+                                       scenario.memory == sima_test::legacy_input_policy::Cma));
     input_hashes.push_back(fnv1a(inputs.back()));
     const std::int64_t pts_ns = static_cast<std::int64_t>(frame_index) * 1000000000LL / kFps;
     // sample_from_tensors keeps a GstSample-backed tensor as the transport
@@ -1544,7 +1545,8 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
   input.is_live = true;
   input.do_timestamp = false;
   input.block = true;
-  input.memory_policy = dma ? InputMemoryPolicy::Auto : InputMemoryPolicy::SystemMemory;
+  input.memory_policy =
+      dma ? InputMemoryPolicy::Auto : sima_test::legacy_input_policy::SystemMemory;
   Graph graph("encoder-contract");
   graph.add(nodes::SimaEncode(options));
   RunOptions run_options;
@@ -1745,7 +1747,7 @@ void sender_contract(const EncodedCodec& codec, const std::vector<RawFrame>& fra
   input.height = g_geometry.height;
   input.fps_n = kFps;
   input.fps_d = 1;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   std::vector<Sample> samples;
   if (raw) {
     for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -2051,21 +2053,22 @@ int main(int argc, char** argv) {
     };
 
     const std::array<RawScenario, 9> scenarios{{
-        {"system_nv12_tight", FormatTag::NV12, InputMemoryPolicy::SystemMemory, 0, false,
-         Topology::Connected, true},
-        {"system_nv12_padded", FormatTag::NV12, InputMemoryPolicy::SystemMemory, 128, false,
-         Topology::Connected, false},
+        {"system_nv12_tight", FormatTag::NV12, sima_test::legacy_input_policy::SystemMemory, 0,
+         false, Topology::Connected, true},
+        {"system_nv12_padded", FormatTag::NV12, sima_test::legacy_input_policy::SystemMemory, 128,
+         false, Topology::Connected, false},
         {"auto_nv12", FormatTag::NV12, InputMemoryPolicy::Auto, 0, true, Topology::Fanout, false},
-        {"ev74_nv12", FormatTag::NV12, InputMemoryPolicy::Ev74, 0, true, Topology::Linear, false},
-        {"system_i420_tight", FormatTag::I420, InputMemoryPolicy::SystemMemory, 0, false,
-         Topology::Connected, false},
-        {"system_i420_padded", FormatTag::I420, InputMemoryPolicy::SystemMemory, 128, false,
-         Topology::Connected, false},
-        {"system_rgb", FormatTag::RGB, InputMemoryPolicy::SystemMemory, 0, false, Topology::Linear,
-         false},
-        {"system_bgr", FormatTag::BGR, InputMemoryPolicy::SystemMemory, 0, false, Topology::Linear,
-         false},
-        {"system_gray8", FormatTag::GRAY8, InputMemoryPolicy::SystemMemory, 0, false,
+        {"ev74_nv12", FormatTag::NV12, sima_test::legacy_input_policy::Cma, 0, true,
+         Topology::Linear, false},
+        {"system_i420_tight", FormatTag::I420, sima_test::legacy_input_policy::SystemMemory, 0,
+         false, Topology::Connected, false},
+        {"system_i420_padded", FormatTag::I420, sima_test::legacy_input_policy::SystemMemory, 128,
+         false, Topology::Connected, false},
+        {"system_rgb", FormatTag::RGB, sima_test::legacy_input_policy::SystemMemory, 0, false,
+         Topology::Linear, false},
+        {"system_bgr", FormatTag::BGR, sima_test::legacy_input_policy::SystemMemory, 0, false,
+         Topology::Linear, false},
+        {"system_gray8", FormatTag::GRAY8, sima_test::legacy_input_policy::SystemMemory, 0, false,
          Topology::Linear, false},
     }};
 

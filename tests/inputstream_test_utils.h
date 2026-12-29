@@ -1,6 +1,7 @@
 #pragma once
 
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "pipeline/Graph.h"
 #include "nodes/common/Output.h"
@@ -92,7 +93,7 @@ inline void run_inputstream_renegotiate_test(const InputstreamRenegotiateSpec& s
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = spec.format;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   p.add(nodes::Input(src_opt));
   if (!spec.gst_element.empty())
     p.custom(spec.gst_element);
@@ -177,7 +178,7 @@ inline void run_inputstream_format_change_test(const InputstreamFormatChangeSpec
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = simaai::neat::FormatTag::Auto;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   p.add(nodes::Input(src_opt));
   p.add(nodes::Output(OutputOptions::Latest()));
 

@@ -156,6 +156,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertIn(
             "run: bash scripts/ci/check_documentation_localization.sh", localization
         )
+        self.assertIn("doxygen docs/doxygen/Doxyfile", localization)
 
     def test_protected_branch_pushes_are_never_docs_only(self) -> None:
         detect = job_block("detect-changes")

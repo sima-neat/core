@@ -40,11 +40,16 @@ docker run --rm \
   neat-app:latest
 </ShellCommand>
 
+使用 **Rootless Docker** 時，請保留 `--user`，並在映像檔名稱前加入以下兩個選項：
+
+- `--mount type=bind,src=/sys,dst=/sys,readonly` 讓 Neat 以唯讀方式存取 `--network host` 可能會隱藏的 CPU 和平台資訊。
+- `--group-add 0` 允許存取由 DevKit 使用者的主要群組所擁有的裝置。此群組在容器內對應至群組 0。
+
 裝置映射提供 MLA（`/dev/mla`）及其堆積（`/dev/dma_heap/simaai,dms`）、CVU（`/dev/cvu`）與 CMA 堆積（`/dev/dma_heap/linux,cma`），以及視訊解碼器（`/dev/allegroDecodeIP`）與編碼器（`/dev/allegroIP`）。請選擇工作負載需要的裝置。
 
 Neat 會在 `/tmp` 解壓縮模型封存檔，因此該目錄必須可寫入。`--tmpfs /tmp:mode=1777` 提供可寫入的暫存儲存空間，`--env HOME=/tmp` 則提供可寫入的應用程式家目錄。此暫存空間中的檔案會隨容器移除。
 
-在已更新的平台上設定 Docker 存取權後，工作負載會以 DevKit 使用者的 UID 與 GID 執行。此範例不需要應用程式使用 `sudo`、`--privileged` 或解除安全限制的選項。安裝 Docker 與設定主機所需的管理員權限，與應用程式的裝置權限是不同的。
+在容器內，工作負載會以 DevKit 使用者的 UID 與 GID 執行。此範例不需要應用程式使用 `sudo`、`--privileged` 或解除安全限制的選項。安裝 Docker 與設定主機所需的管理員權限，與應用程式的裝置權限是不同的。
 
 DSP 工作負載同樣需要對應的裝置映射與相容的執行階段函式庫。容器化本身不決定加速器是否可用；所需設定取決於工作負載與平台執行階段。請遵循所選平台與 Neat Library 版本的範例必要條件。
 
