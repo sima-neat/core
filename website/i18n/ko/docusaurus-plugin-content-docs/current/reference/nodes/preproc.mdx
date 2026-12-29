@@ -191,9 +191,9 @@ Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으
 
 | 옵션 | 의미 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto`는 크기 조정 필드나 `COCO_YOLO` 프리셋이 요청할 때 크기를 조정합니다. 둘 다 없는 이미지 입력에서는 `Auto`가 각 프레임을 중앙 정렬 레터박스(패딩 값 `0`)로 모델 입력에 맞추며, 확정된 계획에도 이것이 반영됩니다. `On`은 기본 레터박스를 요청하며 `pad_value`로 패딩합니다. `Off`는 크기 조정을 하지 않으며, 프레임은 모델 입력 크기와 같아야 하고 다른 크기는 `misconfig.input_shape`로 거부됩니다. |
+| `opt.preprocess.resize.enable` | `Auto`는 크기 조정 필드나 `COCO_YOLO` 프리셋이 요청할 때 크기를 조정합니다. 둘 다 없는 이미지 경로에서는 `Auto`가 Model이 어차피 적용하는 맞춤, 즉 모델 입력에 맞춘 중앙 정렬 레터박스(패딩 값 `0`)를 보고합니다. `On`은 이 표의 설정으로 크기를 조정합니다. `Off`는 크기 조정을 하지 않습니다. Model은 어떤 노드나 소스가 공급하든 모델 입력 크기의 프레임만 허용합니다. 다른 크기의 빌드 시드나 푸시된 프레임은 `misconfig.input_shape`로 거부되며, 다른 크기를 내보내는 소스는 caps 협상에 실패합니다. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`또는 `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | 레터박스 채우기 값입니다. 모델에서는 기본값이 `114`이고, 독립형 `PreprocOptions`에서는 `0`입니다. 검은색 패딩으로 보정된 모델에는 프리셋을 설정하지 말고 `pad_value = 0`을 설정하세요. `COCO_YOLO` 프리셋은 항상 `114`를 사용합니다. |
+| `opt.preprocess.resize.pad_value` | 레터박스 채우기 값입니다. 모델에서는 기본값이 `114`이고, 독립형 `PreprocOptions`에서는 `0`입니다. 검은색 패딩으로 보정된 모델에는 프리셋을 설정하지 말고 `pad_value = 0`을 설정하세요. `COCO_YOLO` 프리셋은 항상 `114`를 사용합니다. `resize.enable = Auto`에서는 `mode = Letterbox`와 `pad_value = 114`가 기본값이며 아무것도 요청하지 않습니다. 추론된 레터박스는 `0`으로 패딩됩니다. `114`로 패딩하려면 `resize.enable = On`을 설정하세요. |
 | `opt.preprocess.resize.placement` | 레터박스 배치: `LetterboxPlacement::Center`(기본값) 또는 `LetterboxPlacement::TopLeft`. `ResizeMode::Letterbox`에서만 유효합니다. |
 | `opt.preprocess.resize.interpolation` | 크기 조정 보간 방식입니다. `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage` 또는 `BilinearAntialiased`를 선택합니다. |
 

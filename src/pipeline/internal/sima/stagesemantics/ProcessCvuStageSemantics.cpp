@@ -4,6 +4,7 @@
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuRuntimeConfigAdapterInternal.h"
 
 #include "model/internal/ModelPack.h"
+#include "model/internal/ModelRouteRetarget.h"
 
 #include "nodes/sima/Preproc.h"
 #include "pipeline/internal/contract/KernelPreparationError.h"
@@ -6135,6 +6136,10 @@ initialize_preproc_payload_from_options_local(const ::simaai::neat::PreprocOptio
       opt.graph_input_name.empty() ? std::string("input_image") : opt.graph_input_name;
   payload.preproc_single_output_handoff = opt.single_output_handoff;
   payload.model_managed_preproc = opt.model_managed_contract;
+  if (opt.model_lineage && opt.model_lineage->preproc_exact_input_shape.size() == 2U) {
+    payload.exact_input_height = opt.model_lineage->preproc_exact_input_shape[0];
+    payload.exact_input_width = opt.model_lineage->preproc_exact_input_shape[1];
+  }
   if (!opt.input_shape.empty()) {
     payload.input_shapes = {opt.input_shape};
   }

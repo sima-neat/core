@@ -47,7 +47,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 전처리 {#v070-preprocessing}
 
 - 이미지 입력을 받고 크기 조정 필드를 설정하지 않은 Model은 이제 전처리가 실제로 수행하는 크기 조정을 보고합니다. `preprocess.resize.enable = Auto`는 모델 입력에 맞춘 중앙 정렬 레터박스(패딩 값 `0`)로 결정됩니다. 모델 출력은 달라지지 않으며, 확정된 전처리 계획, 전처리 메타데이터, BoxDecode가 이 레터박스를 반영합니다. 이러한 Model에서 SSD 디코더를 사용하려면 `ResizeMode::Stretch`가 필요하며, `boxdecode_resize_mode = ResizeMode::Stretch`는 거부됩니다. [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio)을 참조하세요.
-- 이미지 입력에서 `preprocess.resize.enable = Off`는 이제 모델 입력 크기와 같은 프레임만 허용합니다. 다른 크기로 빌드하거나 푸시하면 조용히 레터박스 처리되지 않고 `misconfig.input_shape`로 실패합니다. 설정을 `Auto`로 두거나 `On`으로 설정하거나, 모델 크기의 프레임을 전송하세요.
+- 이미지 경로에서 `preprocess.resize.enable = Off`는 이제 어떤 노드나 소스가 Model에 공급하든 모델 입력 크기와 같은 프레임만 허용합니다. 다른 크기로 빌드하거나 푸시하면 조용히 레터박스 처리되지 않고 `misconfig.input_shape`로 실패합니다. 설정을 `Auto`로 두거나 `On`으로 설정하거나, 모델 크기의 프레임을 전송하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

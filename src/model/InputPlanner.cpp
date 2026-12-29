@@ -904,8 +904,8 @@ PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult out,
   // The route's Preproc stage fits a frame of any size into the model input even when no resize
   // was requested, so an untouched Auto declares that fit. An explicit Off is not a fit that
   // resolved Off: it restricts the stage to frames of the model input size.
-  const bool resize_fit_inferred = image_route && effective.enable != AutoFlag::Off &&
-                                   !resize_enabled && !explicit_off_resize;
+  const bool resize_fit_inferred =
+      image_route && effective.enable != AutoFlag::Off && !resize_enabled && !explicit_off_resize;
   if (resize_fit_inferred)
     resize_enabled = true;
   out.resize_fit_inferred = resize_fit_inferred;

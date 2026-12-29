@@ -2054,6 +2054,26 @@ void image_frontend_input_colorimetry() {
   }
 }
 
+// A Model whose resize was switched off admits one frame size, whatever produced the caps.
+void exact_frame_size_admission() {
+  auto cfg = config();
+  cfg->exact_input_width = 8;
+  cfg->exact_input_height = 8;
+  probe::Options options;
+  options.capture = preproc_capture();
+  auto adapter = take(PreprocProbe::create(cfg, options));
+  auto* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGB", "width",
+                                   G_TYPE_INT, 8, "height", G_TYPE_INT, 8, nullptr);
+  okay(adapter->accepts_caps(caps));
+  okay(adapter->check_caps(caps));
+  gst_structure_set(gst_caps_get_structure(caps, 0), "height", G_TYPE_INT, 4, nullptr);
+  for (const auto& error : {adapter->accepts_caps(caps), adapter->check_caps(caps)})
+    require(error && error->field == "input.caps" &&
+                error->message.find("resize.enable is Off") != std::string::npos,
+            "resize Off admitted a frame smaller than the model input");
+  gst_caps_unref(caps);
+}
+
 } // namespace
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
@@ -2081,6 +2101,7 @@ int main(int argc, char** argv) {
     default_geometry_and_padding();
     roi_geometry_ignores_color_order();
     borrowed_roi_indices();
+    exact_frame_size_admission();
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark-bind")
       benchmark_preparation();
     else if (argc != 1)

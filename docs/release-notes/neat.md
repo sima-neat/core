@@ -47,7 +47,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Preprocessing {#v070-preprocessing}
 
 - A Model that takes image input and sets no resize field now reports the resize its preprocessing performs: `preprocess.resize.enable = Auto` resolves to a centered letterbox into the model input, padded with `0`. Model outputs are unchanged; the resolved preprocess plan, preprocess metadata and BoxDecode now describe that letterbox. SSD decoders on such a Model need `ResizeMode::Stretch`, and `boxdecode_resize_mode = ResizeMode::Stretch` is refused there. See [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio).
-- `preprocess.resize.enable = Off` on image input now accepts only frames of the model input size. Builds and pushes with other sizes fail with `misconfig.input_shape` instead of being letterboxed silently. Leave the setting at `Auto`, set it `On`, or send model-sized frames.
+- `preprocess.resize.enable = Off` on an image route now accepts only frames of the model input size, whichever node or source feeds the Model. Builds and pushes with other sizes fail with `misconfig.input_shape` instead of being letterboxed silently. Leave the setting at `Auto`, set it `On`, or send model-sized frames.
 
 ### Deprecations {#v070-deprecations}
 

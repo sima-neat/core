@@ -1562,7 +1562,7 @@ bool user_explicit_off(const PreprocessOptions& request, bool transforms_overrid
 // nullopt when it fits frames of any size or the model input size is unknown.
 std::optional<std::pair<int, int>>
 required_image_frame_size(const internal::PreprocessPlannerResult& plan) {
-  if (!plan.requires_model_sized_frames || !route_uses_image_ingress(plan.session_route_plan))
+  if (!plan.requires_model_sized_frames)
     return std::nullopt;
   const auto& mla = plan.resolved_plan.mla_contract;
   if (mla.width <= 0 || mla.height <= 0)
@@ -4804,6 +4804,12 @@ struct Model::Impl {
     rp.mla_contract.max_height = mla_dims.height;
     rp.mla_contract.max_depth = mla_dims.depth;
 
+    if (preprocess_plan.resize_fit_inferred && (mla_dims.width <= 0 || mla_dims.height <= 0)) {
+      // Without a model input size there is no fit to declare; nothing was requested either.
+      preprocess_plan.resize_fit_inferred = false;
+      rp.effective.resize.enable = AutoFlag::Off;
+      rp.effective.resize.pad_value = ResizeSpec{}.pad_value;
+    }
     if (rp.enabled && rp.effective.resize.enable == AutoFlag::On &&
         (rp.effective.resize.width <= 0 || rp.effective.resize.height <= 0)) {
       if (mla_dims.width <= 0 || mla_dims.height <= 0) {
@@ -4902,24 +4908,6 @@ struct Model::Impl {
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "resize was explicitly disabled while MLA contract expects fixed spatial dimensions.",
           "Enable resizing or supply inputs at the model's required size.");
-    }
-
-    if (const auto frame = required_image_frame_size(preprocess_plan)) {
-      const int iw = rp.effective.input_max_width;
-      const int ih = rp.effective.input_max_height;
-      if ((iw > 0 && iw != frame->first) || (ih > 0 && ih != frame->second)) {
-        const std::string model_size =
-            std::to_string(frame->first) + "x" + std::to_string(frame->second);
-        emit_requirement_warning(
-            internal::RequiredPreprocessOp::Resize, internal::RequirementSource::MlaContract,
-            "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
-            "preprocess.input_max_width/height (" + std::to_string(iw) + "x" + std::to_string(ih) +
-                ") differs from the model input size " + model_size +
-                " while preprocess.resize.enable is Off; only " + model_size +
-                " frames are accepted.",
-            "Remove preprocess.input_max_width/height, or leave preprocess.resize.enable at Auto "
-            "to fit frames up to that size.");
-      }
     }
 
     emit_model_planner_messages(options.verbose, rp.warnings, preprocess_plan.route_diagnostics);
@@ -5357,9 +5345,6 @@ int default_dynamic_image_capacity_height() {
 
 int resolve_preproc_max_input_width(const internal::PreprocessPlannerResult& plan,
                                     const InputInfo* input) {
-  if (const auto frame = required_image_frame_size(plan)) {
-    return frame->first;
-  }
   if (is_model_managed_image_preproc(plan)) {
     const auto& effective = plan.resolved_plan.effective;
     if (effective.input_max_width > 0) {
@@ -5382,9 +5367,6 @@ int resolve_preproc_max_input_width(const internal::PreprocessPlannerResult& pla
 
 int resolve_preproc_max_input_height(const internal::PreprocessPlannerResult& plan,
                                      const InputInfo* input) {
-  if (const auto frame = required_image_frame_size(plan)) {
-    return frame->second;
-  }
   if (is_model_managed_image_preproc(plan)) {
     const auto& effective = plan.resolved_plan.effective;
     if (effective.input_max_height > 0) {

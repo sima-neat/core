@@ -47,7 +47,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 前處理 {#v070-preprocessing}
 
 - 接受影像輸入且未設定任何縮放欄位的 Model，現在會回報其前處理實際執行的縮放：`preprocess.resize.enable = Auto` 會解析為對齊模型輸入的置中 letterbox，並以 `0` 填補。模型輸出不變；解析後的前處理計畫、前處理中繼資料與 BoxDecode 現在都會描述這個 letterbox。此類 Model 上的 SSD 解碼器需要 `ResizeMode::Stretch`，且在此情況下 `boxdecode_resize_mode = ResizeMode::Stretch` 會被拒絕。請參閱 [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio)。
-- 對影像輸入設定 `preprocess.resize.enable = Off` 時，現在只接受與模型輸入大小相同的影格。以其他大小建置或推送時，會以 `misconfig.input_shape` 失敗，不再被無聲地套用 letterbox。請將設定維持在 `Auto`、設為 `On`，或傳送符合模型大小的影格。
+- 在影像路徑上設定 `preprocess.resize.enable = Off` 時，無論由哪個節點或來源供應 Model，現在都只接受與模型輸入大小相同的影格。以其他大小建置或推送時，會以 `misconfig.input_shape` 失敗，不再被無聲地套用 letterbox。請將設定維持在 `Auto`、設為 `On`，或傳送符合模型大小的影格。
 
 ### 棄用項目 {#v070-deprecations}
 

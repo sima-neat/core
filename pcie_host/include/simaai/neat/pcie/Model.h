@@ -105,7 +105,8 @@ struct ModelOptions {
       int height = 0;
       /// Resize geometry used when resize is active.
       ResizeMode mode = ResizeMode::Letterbox;
-      /// Padding value used by letterbox resize.
+      /// Padding value used by letterbox resize. A letterbox inferred by Auto pads with 0; set
+      /// enable = On to pad with 114.
       int pad_value = 114;
       /// Core resize scaling type.
       std::string scaling_type = "BILINEAR";

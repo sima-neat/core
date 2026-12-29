@@ -1117,6 +1117,14 @@ Result<GstVideoInfo> PreprocFrameAdapter::parse_caps(const GstCaps* caps) const 
       std::size_t(info.width) > policy_->envelope.width ||
       std::size_t(info.height) > policy_->envelope.height)
     return invalid("input.caps", "video caps exceed the prepared format/capacity envelope");
+  if (const auto& cfg = *policy_->prepared;
+      cfg.exact_input_width > 0 && cfg.exact_input_height > 0 &&
+      (info.width != cfg.exact_input_width || info.height != cfg.exact_input_height))
+    return invalid("input.caps",
+                   "preprocess.resize.enable is Off, so frames must match the model input size " +
+                       std::to_string(cfg.exact_input_width) + "x" +
+                       std::to_string(cfg.exact_input_height) + "; got " +
+                       std::to_string(info.width) + "x" + std::to_string(info.height));
   if (policy_->prepared->image_transform && !policy_->prepared->image_transform->dynamic_input() &&
       (std::size_t(info.width) != policy_->initial_geometry.width ||
        std::size_t(info.height) != policy_->initial_geometry.height))

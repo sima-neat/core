@@ -6,6 +6,7 @@
 #endif
 #include "model_archive_fixture_utils.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/groups/ModelGroups.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
@@ -19,8 +20,6 @@
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
-#include "nodes/common/Output.h"
-#include "nodes/io/Input.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
 #include <gstsimaaitensorbuffer_meta.h>
@@ -43,10 +42,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iterator>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -476,10 +473,6 @@ simaai::neat::Model::Options auto_preset_options(int width, int height) {
   return options;
 }
 
-std::optional<simaai::neat::Sample> frame_seed(int width, int height) {
-  return simaai::neat::sample_from_tensors({make_cpu_rgb_tensor(width, height)});
-}
-
 simaai::neat::Graph input_model_output_graph(const simaai::neat::Model& model) {
   simaai::neat::Graph graph;
   graph.add(simaai::neat::nodes::Input());
@@ -581,19 +574,12 @@ simaai::neat::Model::Options resize_off_options() {
   return options;
 }
 
-// Under resize Off the capacity is the user's input_max and the mismatch is advised.
-void check_resize_off_keeps_capacity_and_warns(const simaai::neat::Model& model) {
+// Resize Off restricts the frame size, not the configured capacity.
+void check_resize_off_keeps_capacity(const simaai::neat::Model& model) {
   const auto appsrc = model.input_appsrc_options(false);
   require(appsrc.max_width == 700 && appsrc.max_height == 577,
           "resize Off must keep the configured input capacity, got " +
               std::to_string(appsrc.max_width) + "x" + std::to_string(appsrc.max_height));
-  int advisories = 0;
-  for (const auto& warning : model.resolved_preprocess_plan().warnings)
-    if (warning.find("input_max") != std::string::npos &&
-        warning.find("640x480") != std::string::npos)
-      ++advisories;
-  require(advisories == 1, "input_max differing from the model input needs one advisory, got " +
-                               std::to_string(advisories));
 }
 
 void check_seeded_build_refuses_other_sizes(simaai::neat::Model& model) {
@@ -605,21 +591,61 @@ void check_seeded_build_refuses_other_sizes(simaai::neat::Model& model) {
   }
 }
 
-void require_graph_seed(const simaai::neat::Graph& graph, int width, int height, bool refused) {
-  const auto compile = [&] {
-    (void)simaai::neat::runtime::compile_public_graph(graph, {}, frame_seed(width, height));
-  };
-  if (refused)
-    require_neat_error(compile, "misconfig.input_shape", "640x480");
-  else
-    compile();
+// The Model's own Preproc refuses a seed of another size. With a stage between the Input and
+// the Model nothing else could: the Input contract then carries no frame size.
+void check_graph_seed_under_resize_off(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  sima_test::initialize_cold_contract_gstreamer();
+  for (const bool node_before_model : {false, true}) {
+    Graph graph;
+    graph.add(nodes::Input());
+    if (node_before_model)
+      graph.add(nodes::Queue());
+    graph.add(model);
+    graph.add(nodes::Output());
+    for (const auto& size : {std::pair<int, int>{700, 577}, std::pair<int, int>{320, 240}}) {
+      require_neat_error(
+          [&] { (void)graph.build(TensorList{make_cpu_rgb_tensor(size.first, size.second)}); },
+          "misconfig.input_shape", "640x480");
+    }
+  }
 }
 
-void check_graph_seed_under_resize_off(const simaai::neat::Model& model) {
-  sima_test::initialize_cold_contract_gstreamer();
-  const auto graph = input_model_output_graph(model);
-  require_graph_seed(graph, 320, 240, true);
-  require_graph_seed(graph, 640, 480, false);
+std::shared_ptr<simaai::neat::Preproc> model_preproc(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  InputOptions seed;
+  seed.payload_type = PayloadType::Image;
+  seed.format = FormatTag::RGB;
+  seed.width = 640;
+  seed.height = 480;
+  seed.depth = 3;
+  for (const auto& node :
+       internal::ModelAccess::build_preprocess_nodes_for_input(model, seed, false))
+    if (auto preproc = std::dynamic_pointer_cast<Preproc>(node))
+      return preproc;
+  throw std::runtime_error("model route must contain Preproc");
+}
+
+// A camera, RTSP or file source configures the Model's Preproc from its caps; no Input is there
+// to check the frame, so the stage itself refuses a size other than the model input.
+void check_preproc_boundary_under_resize_off(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  const auto preproc = model_preproc(model);
+  InputContract caps;
+  caps.media_type = "video/x-raw";
+  caps.format = "RGB";
+  caps.depth = 3;
+  std::string err;
+  for (const auto& size : {std::pair<int, int>{1280, 720}, std::pair<int, int>{320, 240}}) {
+    caps.width = size.first;
+    caps.height = size.second;
+    require_neat_error([&] { preproc->apply_input_contract(caps, &err); }, "misconfig.input_shape",
+                       "640x480");
+  }
+  caps.width = 640;
+  caps.height = 480;
+  preproc->apply_input_contract(caps, &err);
+  require(err.empty(), "a model-sized frame must configure the Preproc: " + err);
 }
 
 void check_push_under_resize_off(const simaai::neat::Model& model) {
@@ -650,11 +676,19 @@ void check_resize_off_on_other_image_routes(const std::string& tar_path) {
   Model transforms_off(tar_path, options);
   check_seeded_build_refuses_other_sizes(transforms_off);
 
-  // A disabled preprocess plan is not enforced and keeps fitting frames.
+  // In a disabled preprocess plan resize Auto resolves Off; that is not an explicit Off.
   options = image_options_with_capacity(700, 577);
   options.preprocess.enable = AutoFlag::Off;
   Model disabled(tar_path, options);
-  require_graph_seed(input_model_output_graph(disabled), 320, 240, false);
+  InputContract caps;
+  caps.media_type = "video/x-raw";
+  caps.format = "RGB";
+  caps.width = 320;
+  caps.height = 240;
+  caps.depth = 3;
+  std::string err;
+  model_preproc(disabled)->apply_input_contract(caps, &err);
+  require(err.empty(), "resize that only resolved Off must not restrict the frame size: " + err);
 }
 
 // An explicit Off must not leave room for frames that would be fitted silently.
@@ -662,9 +696,10 @@ void check_explicit_resize_off_refuses_other_sizes() {
   using namespace simaai::neat;
   const auto fixture = make_wide_fixture("image_route_resize_off");
   Model model(fixture.tar_path, resize_off_options());
-  check_resize_off_keeps_capacity_and_warns(model);
+  check_resize_off_keeps_capacity(model);
   check_seeded_build_refuses_other_sizes(model);
   check_graph_seed_under_resize_off(model);
+  check_preproc_boundary_under_resize_off(model);
   check_push_under_resize_off(model);
   check_resize_off_on_other_image_routes(fixture.tar_path);
 }
@@ -685,6 +720,14 @@ void check_resize_inference_leaves_other_routes_alone() {
               AutoFlag::Off,
           "default kind must not infer a resize");
 
+  // A pack whose own route starts with the image Preproc needs no option to be an image route.
+  const auto pack_route =
+      make_preproc_fixture("image_route_pack_owned", 640, nlohmann::json::array({0.0, 1.0}), true);
+  const auto pack_resize =
+      Model(pack_route.tar_path, Model::Options{}).resolved_preprocess_plan().effective.resize;
+  require(pack_resize.enable == AutoFlag::On && pack_resize.pad_value == 0 &&
+              pack_resize.width == 640 && pack_resize.height == 640,
+          "a pack-owned image route must declare its fit with default options");
   options = image_options_with_capacity(700, 577);
   options.preprocess.resize.enable = AutoFlag::On;
   Model enabled(fixture.tar_path, options);

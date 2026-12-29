@@ -2194,16 +2194,6 @@ void require_exact_frame_size(const char* where, int width, int height, int exac
           "set it On (padding preprocess.resize.pad_value, 114 by default) to fit other sizes.");
 }
 
-void require_exact_frame_size(const char* where, const SampleSpec& seed, int exact_width,
-                              int exact_height) {
-  if (seed.tensor_envelope_transport)
-    return;
-  const auto dims = seed.media_type == "application/vnd.simaai.tensor" && !seed.shape.empty()
-                        ? tensor_compat_dims_from_shape(seed.shape, seed.layout)
-                        : TensorCompatDims{seed.width, seed.height, seed.depth};
-  require_exact_frame_size(where, dims.width, dims.height, exact_width, exact_height);
-}
-
 namespace {
 void validate_public_geometry(const InputGeometry& geometry, const InputOptions& opt,
                               const InputStreamOptions& stream, const char* where,

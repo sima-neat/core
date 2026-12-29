@@ -47,7 +47,7 @@ SiMa.ai Neat Library のリリースノート。
 ### 前処理 {#v070-preprocessing}
 
 - 画像入力を受け取り、リサイズ関連のフィールドを何も設定していない Model は、前処理が実際に行うリサイズを報告するようになりました。`preprocess.resize.enable = Auto` は、モデル入力に合わせた中央配置のレターボックス（パディング値 `0`）に解決されます。モデルの出力は変わりません。解決済みの前処理プラン、前処理メタデータ、BoxDecode がこのレターボックスを反映します。このような Model で SSD デコーダーを使う場合は `ResizeMode::Stretch` が必要で、`boxdecode_resize_mode = ResizeMode::Stretch` は拒否されます。[Preproc](/reference/nodes/preproc#resize-and-aspect-ratio) を参照してください。
-- 画像入力で `preprocess.resize.enable = Off` を指定した場合、モデル入力と同じサイズのフレームのみを受け入れるようになりました。他のサイズでのビルドやプッシュは、暗黙にレターボックス処理されず `misconfig.input_shape` で失敗します。設定を `Auto` のままにするか `On` に設定するか、モデルと同じサイズのフレームを送信してください。
+- 画像ルートで `preprocess.resize.enable = Off` を指定した場合、どのノードやソースが Model に供給する場合でも、モデル入力と同じサイズのフレームのみを受け入れるようになりました。他のサイズでのビルドやプッシュは、暗黙にレターボックス処理されず `misconfig.input_shape` で失敗します。設定を `Auto` のままにするか `On` に設定するか、モデルと同じサイズのフレームを送信してください。
 
 ### 非推奨 {#v070-deprecations}
 

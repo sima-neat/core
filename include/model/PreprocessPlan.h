@@ -100,9 +100,10 @@ enum class LetterboxPlacement {
 /// Resize / letterbox / crop parameters.
 /// @ingroup model
 struct ResizeSpec {
-  /// Auto resizes when a resize field or the COCO_YOLO preset asks for it; on image input without
-  /// either it fits each frame into the model input with a centered letterbox padded with 0.
-  /// On resizes to the model input with these settings. Off accepts only model-sized frames.
+  /// Auto resizes when a resize field or the COCO_YOLO preset asks for it; on an image route
+  /// without either it reports the fit the Model applies anyway, a centered letterbox into the
+  /// model input padded with 0. On resizes to the model input with these settings. Off accepts
+  /// only model-sized frames, whichever node or source feeds the Model.
   AutoFlag enable = AutoFlag::Auto;
   /// @deprecated Since 0.7. Leave at zero to use the compiled model's input width.
   int width = 0;

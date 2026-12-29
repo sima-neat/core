@@ -190,9 +190,9 @@ Core はコンパイル済みモデルからリサイズ先の解像度を自動
 
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto` は、リサイズ関連のフィールドまたは `COCO_YOLO` プリセットが要求した場合にリサイズします。どちらもない画像入力では、`Auto` は各フレームを中央配置のレターボックス（パディング値 `0`）でモデル入力に合わせ、解決済みプランにもそれが反映されます。`On` は既定のレターボックスを要求し、`pad_value` でパディングします。`Off` はリサイズを行わず、フレームはモデル入力サイズと一致する必要があり、他のサイズは `misconfig.input_shape` で拒否されます。 |
+| `opt.preprocess.resize.enable` | `Auto` は、リサイズ関連のフィールドまたは `COCO_YOLO` プリセットが要求した場合にリサイズします。どちらもない画像ルートでは、`Auto` は Model がいずれにせよ適用するフィット、つまりモデル入力に合わせた中央配置のレターボックス（パディング値 `0`）を報告します。`On` はこの表の設定でリサイズします。`Off` はリサイズを行いません。Model は、どのノードやソースから供給される場合でも、モデル入力サイズのフレームのみを受け入れます。他のサイズのビルド用シードやプッシュされたフレームは `misconfig.input_shape` で拒否され、他のサイズを出力するソースは caps ネゴシエーションに失敗します。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | レターボックスの塗りつぶし値。モデルではデフォルトが `114`、単独の `PreprocOptions` では `0` です。黒のパディングでキャリブレーションされたモデルでは、プリセットを設定せずに `pad_value = 0` を設定してください。`COCO_YOLO` プリセットは常に `114` を使用します。|
+| `opt.preprocess.resize.pad_value` | レターボックスの塗りつぶし値。モデルではデフォルトが `114`、単独の `PreprocOptions` では `0` です。黒のパディングでキャリブレーションされたモデルでは、プリセットを設定せずに `pad_value = 0` を設定してください。`COCO_YOLO` プリセットは常に `114` を使用します。`resize.enable = Auto` の場合、`mode = Letterbox` と `pad_value = 114` は既定値であり、何も要求しません。推定されたレターボックスは `0` でパディングされます。`114` でパディングするには `resize.enable = On` を設定してください。 |
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |
 | `opt.preprocess.resize.interpolation` | リサイズの補間方式。`Nearest`、`Bilinear`、`Bicubic`、`BoxAverage`、`BilinearAntialiased` から選びます。 |
 

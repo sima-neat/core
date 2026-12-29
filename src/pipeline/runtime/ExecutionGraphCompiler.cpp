@@ -3495,9 +3495,6 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   if (seed.has_value()) {
     seed_spec =
         derive_sample_spec_or_throw(pipeline_internal::canonicalize_tensor_transport_sample(*seed));
-    if (view.linear && exact_frames.size() == 1U)
-      require_exact_frame_size("Graph::build", *seed_spec, exact_frames.front().second.first,
-                               exact_frames.front().second.second);
     if (view.linear && model_input_shapes.size() == 1U)
       project_model_input_spec(*seed_spec, model_input_shapes.front().second);
   }
