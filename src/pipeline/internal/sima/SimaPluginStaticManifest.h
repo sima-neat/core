@@ -597,6 +597,9 @@ struct PipelineElementSpec {
 struct ManifestBuildDiagnostics {
   std::vector<std::string> warnings;
   std::vector<std::string> errors;
+  // The first error's specific code; empty (or a first error without one) selects
+  // misconfig.pipeline_shape.
+  std::string error_code;
   /// First structured kernel error behind `errors`, if one of them has it.
   std::optional<::simaai::scheduler::client::Error> preparation_error;
 };

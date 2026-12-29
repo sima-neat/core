@@ -8,6 +8,7 @@
 #include "internal/GraphBuildInternal.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
+#include "pipeline/internal/RtpPayloaderTimeline.h"
 #include "pipeline/internal/TensorUtil.h"
 
 #include "gst/GstHelpers.h"
@@ -847,6 +848,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
+  pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
   session_build_dump_pipeline_element_properties(pipeline.get());
@@ -1209,6 +1211,8 @@ void append_manifest_diagnostics(BuildResult* dst, const BuildResult& src) {
   if (!dst) {
     return;
   }
+  if (dst->manifest_diagnostics.errors.empty())
+    dst->manifest_diagnostics.error_code = src.manifest_diagnostics.error_code;
   dst->manifest_diagnostics.errors.insert(dst->manifest_diagnostics.errors.end(),
                                           src.manifest_diagnostics.errors.begin(),
                                           src.manifest_diagnostics.errors.end());
@@ -3530,6 +3534,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
+  pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
   session_build_dump_pipeline_element_properties(pipeline.get());
@@ -3752,10 +3757,10 @@ void Graph::run() {
 }
 
 Run Graph::build(const RunOptions& opt) {
-  return build_source_internal_(opt);
+  return build_source_internal_(opt, /*seedless_build=*/true);
 }
 
-Run Graph::build_source_internal_(const RunOptions& opt) {
+Run Graph::build_source_internal_(const RunOptions& opt, bool seedless_build) {
   const pipeline_internal::ScopedBuildTiming timing("Graph::build", "kind=no_input");
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(opt_.verbose);
   pipeline_internal::ux::ProgressReporter progress(opt_.verbose, 4);
@@ -3767,7 +3772,8 @@ Run Graph::build_source_internal_(const RunOptions& opt) {
     for (const auto& vertex : composition_->vertices)
       enforce_still_image_source_mode(vertex.pipeline_node.get(), "Graph::build");
   }
-  runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+  runtime::ExecutionGraphPlan plan =
+      runtime::compile_public_graph(*this, opt, std::nullopt, seedless_build);
   if (plan.linear_compat) {
     progress.detail(std::string("mode=async nodes=") +
                     std::to_string(linear_nodes_snapshot("Graph::build").size()));

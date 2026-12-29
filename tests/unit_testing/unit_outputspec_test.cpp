@@ -237,6 +237,21 @@ int main() {
     require(simaai::neat::payload_type_from_media_type("image/jpeg") ==
                 simaai::neat::PayloadType::Encoded,
             "JPEG media type should map to Encoded payload_type");
+    require(simaai::neat::payload_type_from_media_type("video/x-h264") ==
+                simaai::neat::PayloadType::Encoded,
+            "H264 media type should map to Encoded payload_type");
+    require(simaai::neat::payload_type_from_media_type("video/x-raw") ==
+                simaai::neat::PayloadType::Image,
+            "raw video media type should map to Image payload_type");
+    require(simaai::neat::payload_type_from_media_type("application/vnd.simaai.tensor") ==
+                simaai::neat::PayloadType::Tensor,
+            "tensor media type should map to Tensor payload_type");
+    require(simaai::neat::media_type_from_payload_type(simaai::neat::PayloadType::Image) ==
+                "video/x-raw",
+            "Image payload_type should map to the raw video media type");
+    require(simaai::neat::media_type_from_payload_type(simaai::neat::PayloadType::Tensor) ==
+                "application/vnd.simaai.tensor",
+            "Tensor payload_type should map to the tensor media type");
 
     simaai::neat::InputOptions h264_caps_opt;
     h264_caps_opt.payload_type = simaai::neat::PayloadType::Auto;
