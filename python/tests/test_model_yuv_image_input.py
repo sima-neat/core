@@ -1,8 +1,8 @@
 """An image-input YOLOv8 Model gives the same detections for an NV12 or I420 frame as for RGB.
 
-Model.run takes NV12 and I420 tensors whose planes are described by hand. A second NV12 route is
-built with a synthetic stacked NV12 seed and then receives the real frame, both imported with
-Tensor.from_numpy(stacked, image_format=NV12). Needs SIMA_YOLO_TAR and tests/images/people.jpg.
+Model.run takes NV12 and I420 tensors whose planes are described by hand. For each format, a second
+route is built with a synthetic stacked seed and then receives the real frame, both imported with
+Tensor.from_numpy(stacked, image_format=...). Needs SIMA_YOLO_TAR and tests/images/people.jpg.
 """
 import cv2
 import numpy as np
@@ -87,31 +87,34 @@ def _rows(tensor):
   return _decoded(_yolov8_image_model().run([tensor], timeout_ms=30000))
 
 
-def _seeded_nv12_rows(rgb):
-  """Rows of the real NV12 frame pushed into a route built with a different, synthetic seed."""
-  stacked = _stacked_nv12(rgb)
+def _seeded_yuv_rows(rgb, pixel_format):
+  """Rows of the real frame pushed into a route built with a different, synthetic seed."""
+  if pixel_format == pyneat.PixelFormat.NV12:
+    stacked = _stacked_nv12(rgb)
+  else:
+    stacked = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420)
   seed = (np.arange(stacked.size) % 251).astype(np.uint8).reshape(stacked.shape)
   runner = _yolov8_image_model().build(
-      [pyneat.Tensor.from_numpy(seed, image_format=pyneat.PixelFormat.NV12)])
+      [pyneat.Tensor.from_numpy(seed, image_format=pixel_format)])
   try:
-    assert runner.push([pyneat.Tensor.from_numpy(stacked, image_format=pyneat.PixelFormat.NV12)])
+    assert runner.push([pyneat.Tensor.from_numpy(stacked, image_format=pixel_format)])
     sample = runner.pull(timeout_ms=30000)
-    assert sample is not None, "no output for the pushed NV12 frame"
+    assert sample is not None, f"no output for the pushed {pixel_format} frame"
     return _decoded(sample.tensors)
   finally:
     runner.close()
 
 
-@pytest.mark.parametrize("case", ["nv12-direct", "nv12-seeded", "i420-direct"])
+@pytest.mark.parametrize("case", ["nv12-direct", "nv12-seeded", "i420-direct", "i420-seeded"])
 def test_model_yuv_frame_matches_rgb_detections(case):
   image = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   rgb = cv2.resize(image, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_AREA)
 
   expected = _rows(_rgb_tensor(rgb))
-  if case == "nv12-seeded":
-    got = _seeded_nv12_rows(rgb)
+  pixel_format = pyneat.PixelFormat.NV12 if case.startswith("nv12") else pyneat.PixelFormat.I420
+  if case.endswith("seeded"):
+    got = _seeded_yuv_rows(rgb, pixel_format)
   else:
-    pixel_format = pyneat.PixelFormat.NV12 if case == "nv12-direct" else pyneat.PixelFormat.I420
     got = _rows(_yuv_tensor(rgb, pixel_format))
 
   assert len(expected) > 0

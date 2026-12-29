@@ -1295,6 +1295,48 @@ const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
   return nullptr;
 }
 
+const char* stacked_i420_layout_error(const simaai::neat::Tensor& tensor) {
+  if (tensor.is_composite() || tensor.has_tiled_storage())
+    return "expected a dense tensor without planes";
+  if (tensor.dtype != TensorDType::UInt8)
+    return "I420 needs UInt8 data";
+  if (tensor.layout != TensorLayout::Unknown && tensor.layout != TensorLayout::HW)
+    return "I420 needs the HW layout";
+  if (tensor.shape.size() != 2 || tensor.shape[0] <= 0 || tensor.shape[1] <= 0 ||
+      tensor.shape[0] % 3 != 0 || tensor.shape[1] % 2 != 0)
+    return "I420 needs H*3/2 rows by W columns with even H and W";
+  // Each stored row below Y holds two chroma rows. Padding between those pairs cannot in general
+  // be represented by one row stride per plane.
+  const auto& strides = tensor.strides_bytes;
+  if (!strides.empty() && strides != std::vector<int64_t>{tensor.shape[1], 1})
+    return "I420 needs tightly packed rows with byte strides [W, 1]";
+  return nullptr;
+}
+
+const char* describe_stacked_i420(simaai::neat::Tensor& tensor) {
+  if (const char* error = stacked_i420_layout_error(tensor))
+    return error;
+  if (!tensor.storage)
+    return "the tensor has no storage";
+  if (const char* error = dense_storage_bounds_error(tensor))
+    return error;
+  // The checked extent ends after the V plane, so these offsets cannot overflow.
+  const int64_t height = tensor.shape[0] / 3 * 2;
+  const int64_t width = tensor.shape[1];
+  const int64_t y_offset = tensor.byte_offset;
+  const int64_t u_offset = y_offset + height * width;
+  const int64_t v_offset = u_offset + (height / 2) * (width / 2);
+  tensor.shape = {height, width};
+  tensor.strides_bytes = {width, 1};
+  tensor.layout = TensorLayout::HW;
+  tensor.byte_offset = 0;
+  tensor.planes.reserve(3);
+  tensor.planes.push_back({PlaneRole::Y, {height, width}, {width, 1}, y_offset});
+  tensor.planes.push_back({PlaneRole::U, {height / 2, width / 2}, {width / 2, 1}, u_offset});
+  tensor.planes.push_back({PlaneRole::V, {height / 2, width / 2}, {width / 2, 1}, v_offset});
+  return nullptr;
+}
+
 // Internal shape-bounded consumers request an exact READ without changing the
 // public map/view contract. Capability affects maintenance cost, never the
 // observable logical extent. No geometry is cached across mutable Tensor views.

@@ -904,22 +904,36 @@ std::string int64_list_text(const std::vector<int64_t>& values) {
   return out + "]";
 }
 
-// Stacked NV12 is H rows of Y, then H/2 rows of interleaved UV. A refused tensor is
-// unchanged, so its shape and strides are formatted only on failure.
-void throw_stacked_nv12_refusal(const Tensor& tensor, const char* reason) {
-  simaai::neat::pipeline_internal::error_util::throw_session_error(
-      simaai::neat::error_codes::kInputShape,
-      std::string("Tensor import: image_format=NV12 cannot use this array; ") + reason +
-          "; got shape=" + int64_list_text(tensor.shape) +
-          ", strides_bytes=" + int64_list_text(tensor.strides_bytes),
-      {},
-      "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
-      "interleaved UV) with even H and W, and rows of contiguous bytes.");
+// The formats whose planes are derived from a stacked 2-D array at import.
+bool is_stacked_yuv420_format(const std::optional<ImageSpec::PixelFormat>& format) {
+  return format == ImageSpec::PixelFormat::NV12 || format == ImageSpec::PixelFormat::I420;
 }
 
-void describe_stacked_nv12_or_throw(Tensor& tensor) {
-  if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor))
-    throw_stacked_nv12_refusal(tensor, reason);
+// Stacked NV12 is H rows of Y, then H/2 rows of UV; stacked I420 is H rows of Y, then U, then V.
+// A refused tensor is unchanged, so its shape and strides are formatted only on failure.
+void throw_stacked_yuv420_refusal(const Tensor& tensor, ImageSpec::PixelFormat format,
+                                  const char* reason) {
+  const char* hint =
+      format == ImageSpec::PixelFormat::NV12
+          ? "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
+            "interleaved UV) with even H and W, and rows of contiguous bytes."
+          : "Pass a contiguous 2D uint8 array of H*3/2 rows by W columns with even H and W. Store "
+            "H rows of Y followed by the U plane and then the V plane, each with H/2 rows of W/2 "
+            "bytes. For other layouts, provide a tensor with explicit Y, U and V planes.";
+  simaai::neat::pipeline_internal::error_util::throw_session_error(
+      simaai::neat::error_codes::kInputShape,
+      std::string("Tensor import: image_format=") + pixel_format_name(format) +
+          " cannot use this array; " + reason + "; got shape=" + int64_list_text(tensor.shape) +
+          ", strides_bytes=" + int64_list_text(tensor.strides_bytes),
+      {}, hint);
+}
+
+void describe_stacked_yuv420_or_throw(Tensor& tensor, ImageSpec::PixelFormat format) {
+  namespace pi = simaai::neat::pipeline_internal;
+  const char* reason = format == ImageSpec::PixelFormat::NV12 ? pi::describe_stacked_nv12(tensor)
+                                                              : pi::describe_stacked_i420(tensor);
+  if (reason)
+    throw_stacked_yuv420_refusal(tensor, format, reason);
 }
 
 Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
@@ -1003,10 +1017,11 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   auto* base = static_cast<uint8_t*>(managed->dl_tensor.data);
   auto* data_ptr = base + byte_offset;
 
-  // An empty NV12 array gets the NV12 refusal before span_bytes refuses its dimensions.
-  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2 && !byte_format.has_value() &&
-      (out.shape[0] <= 0 || out.shape[1] <= 0)) {
-    describe_stacked_nv12_or_throw(out);
+  const bool stacked_yuv420 =
+      ndim == 2 && !byte_format.has_value() && is_stacked_yuv420_format(image_format);
+  // An empty stacked array gets the format's refusal before span_bytes refuses its dimensions.
+  if (stacked_yuv420 && (out.shape[0] <= 0 || out.shape[1] <= 0)) {
+    describe_stacked_yuv420_or_throw(out, *image_format);
   }
 
   std::size_t span = 0;
@@ -1038,8 +1053,8 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     out.semantic.byte_stream = spec;
     out.layout = TensorLayout::Unknown;
   }
-  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2) {
-    describe_stacked_nv12_or_throw(out);
+  if (stacked_yuv420) {
+    describe_stacked_yuv420_or_throw(out, *image_format);
   }
 
   bool chw_to_hwc_converted = false;
@@ -1202,7 +1217,7 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy,
           cause = "has a negative stride (a reversed view such as a[::-1])";
       }
     }
-    if (cause && image_format == ImageSpec::PixelFormat::NV12 &&
+    if (cause && is_stacked_yuv420_format(image_format) &&
         nb::cast<int64_t>(source.attr("ndim")) == 2 &&
         nb::cast<std::string>(source.attr("dtype").attr("str")) == "|u1") {
       // The packed copy below would hide a skipped byte, so check the caller's layout first. The
@@ -1216,9 +1231,13 @@ nb::object dlpack_capsule_from_object(nb::object source, bool copy,
       const int64_t pitch = view.strides_bytes[0];
       if (pitch < 0 && pitch != std::numeric_limits<int64_t>::min())
         view.strides_bytes[0] = -pitch;
-      if (const char* reason = simaai::neat::pipeline_internal::stacked_nv12_layout_error(view)) {
+      namespace pi = simaai::neat::pipeline_internal;
+      const char* reason = image_format == ImageSpec::PixelFormat::NV12
+                               ? pi::stacked_nv12_layout_error(view)
+                               : pi::stacked_i420_layout_error(view);
+      if (reason) {
         view.strides_bytes[0] = pitch;
-        throw_stacked_nv12_refusal(view, reason);
+        throw_stacked_yuv420_refusal(view, *image_format, reason);
       }
     }
     if (cause && !copy) {
@@ -1290,9 +1309,9 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
-      if (image_format == ImageSpec::PixelFormat::NV12 && tensor.is_dense() &&
-          tensor.shape.size() == 2 && !byte_format.has_value()) {
-        describe_stacked_nv12_or_throw(tensor);
+      if (is_stacked_yuv420_format(image_format) && tensor.is_dense() && tensor.shape.size() == 2 &&
+          !byte_format.has_value()) {
+        describe_stacked_yuv420_or_throw(tensor, *image_format);
       }
       tensor.semantic.image = ImageSpec{*image_format, ""};
     }
