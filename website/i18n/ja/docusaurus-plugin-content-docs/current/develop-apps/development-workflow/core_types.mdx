@@ -116,6 +116,10 @@ run.push("video", [sample])
 
 `caps_string` は、グラフに対して、バイト列が何を意味するかを伝えます。`port_name` は、サンプルをグラフの入力名に紐付けます。デコードされたピクセルがある場合は、このパスを使用しないでください。代わりに、画像テンソルまたは画像サンプルを作成してください。
 
+ソースの表示タイムスタンプは `pts_ns` で渡します。ソースにデコードタイムスタンプもある場合は `dts_ns` で渡します。フレームの順序が入れ替わる場合、この二つの値は異なることがあります。デコードタイムスタンプがない場合は、表示タイムスタンプをコピーせず、未設定のままにしてください。
+
+`Input` にサンプルをプッシュすると、指定したタイムスタンプは 0 も含めて保持されます。これは生フレームにもエンコード済みデータにも適用されます。タイムスタンプの自動設定が有効な場合、両方を設定するのはどちらのタイムスタンプも持たないフレームだけです。入力がフレームを `appsrc` に渡す時点でパイプラインの実行時間を取得できれば、それを使います。取得できない場合、ライブではない入力（`is_live=False`）では、フレームが入力キューを出るまでに実行時間を取得できれば、そのときの実行時間を使います。最初のフレームはそれより前にキューを出て、タイムスタンプがないままになることがあります。最初のフレームが受け渡し時にタイムスタンプを受け取った時点でまだキューで待っているフレームには、そのフレームより後の時間は設定されません。非同期の入力では、受け渡しが `push` の呼び出しより後になることがあるため、キャプチャ時刻が必要な場合は `pts_ns` を渡してください。自動のタイムスタンプは送出される `GstBuffer` に設定されます。ソースがタイムスタンプを明示的に無効としていた場合、返される `Sample` のそのフィールドは `-1` のままになることがあります。この代替処理を無効にするには、入力に `do_timestamp=False` を設定してください。
+
 解析済みの H.265 アクセスユニットの場合は、`video/x-h265,parsed=true,stream-format=byte-stream,alignment=au` を使用します。H.265 デコーダーのパスには、HEVC Main プロファイル、8 ビット、4:2:0 入力が必要です。
 
 ## C++ でテンソルを作成する
@@ -172,21 +176,21 @@ run.push("image", std::vector<cv::Mat>{image});
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
-テンソルの契約には、以下を含めることができます。
+各仕様は `TensorConstraint` であり、その境界でテンソルが満たすべき条件を表します。
 
-- 形状とバイトサイズ
-- `TensorDType`。例えば、整数、浮動小数点、またはBF16ペイロードなど。
-- `TensorLayout`。例えば、HWCまたはモデル固有のテンソルレイアウトなど。
-- 画像のセマンティックメタデータを通じて、画像のピクセル形式を指定。
-- 量子化、テッセレーション、検出、テキスト、オーディオ、バイトストリーム、エンコード済み、または前処理されたセマンティックメタデータ。
+- `dtypes` は許容するデータ型のリストです。空ならデータ型を制限しません。
+- `rank` は必要な軸の数です。`-1` なら軸の数を制限しません。`shape` の `-1` は動的な軸を示します。
+- `image_format` を指定すると、画像テンソルのピクセル形式を制限できます。
+- `device` と `allowed_devices` はテンソルのデバイスを制限します。`preferred_device` は配置のヒントであり、必須条件ではありません。
+- `required_segments` と `required_segment_names` はメモリセグメントの条件を指定します。`allow_composite` は複合テンソルを受け入れるかどうかを指定します。
 
-すべての公開境界がFP32であると仮定しないでください。仕様書を参照してください。
+`dtype`、`layout`、`semantic` は仕様ではなく実際のテンソルから読み取ります。すべてのパブリック境界が FP32 であるとは限りません。
 
 ## モデル出力のデコード
 
@@ -198,7 +202,7 @@ for spec in model.output_specs():
 | テンソルとしてパックされたボックス | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 入力ごとに1つのfloat32 `[N, 6]` テンソル: `x1`、`y1`、`x2`、`y2`、`score`、`class_id` |
 | 型付きレコードとしてパックされた1つのボックステンソル | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `BoxDecodeResult`。`boxes` レコードと保持された生のバイトを含む |
 | パックされたポーズ | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとキーポイント |
-| パックされたセグメンテーション | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとマスク |
+| パックされたセグメンテーション | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとマスク。前処理メタデータがある場合、ボックスは元画像のピクセル単位、YOLO のマスクはモデルグリッド上にあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)
@@ -260,10 +264,14 @@ sample.tensor = tensor
 
 ダウンストリームコードでテンソルを 1 つの結果として扱う必要がある場合は、`TensorSet` を使用します。ダウンストリームコードでフィールドを個別にルーティングまたは検査する必要がある場合は、`Bundle` を使用します。これらを混同すると、バイトはまだ伝送される可能性がありますが、意味が損なわれる可能性があります。
 
+バンドルを受け付ける名前付きの非同期入力には、`Bundle` を 1 要素のバッチに入れて送信します。C++ でバンドルを直接渡すと、各フィールドがバッチの要素になります。通常の入力はこれらの要素を個別に受け取ります。複数の入力を持つモデルは、これらを `input_specs()` の順にまとめて 1 回の推論に使用できます。バッチ内のバンドルに `stream_id` と `frame_id` を設定すると、ID と名前付きフィールドをまとめて送信できます。`push` が `false` を返した場合は、その送信に対する結果を待たないでください。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -273,7 +281,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -289,7 +301,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>
@@ -359,7 +372,7 @@ if sample is not None:
 
 | タイプ | 使用する場面 |
 |---|---|
-| `TensorConstraint` / `TensorSpec` | テンソルを送信する前に、dtype、ランク、形状、デバイス、画像形式、またはセグメントの制約を確認する必要がある場合。 |
+| `TensorConstraint` / `TensorSpec` | テンソルを送信する前に、許容されるデータ型、ランク、形状、デバイス、画像形式、メモリセグメントを確認します。 |
 | `DeviceType` | テンソルがCPU、APU、CVU、MLA、または不明なデバイスに関連付けられているかどうかを検査する必要がある場合。 |
 | `StorageKind` | ストレージがCPUによって所有されているか、外部のCPUメモリであるか、GStreamer サンプルであるか、デバイスハンドルであるかを理解する必要がある場合。 |
 | `PlaneRole` | Y、U、V、またはUVプレーンなどのマルチプレーンメディアを検査している場合。 |

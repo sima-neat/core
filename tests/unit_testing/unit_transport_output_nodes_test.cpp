@@ -145,8 +145,8 @@ RUN_TEST(
           simaai::neat::OutputSpec edge = sized;
           edge.width = width;
           edge.height = height;
-          const auto* sink = dynamic_cast<const JpegRtpUdpSink*>(
-              defaults.specialize_for_input(edge, context).get());
+          const auto selected = defaults.specialize_for_input(edge, context);
+          const auto* sink = dynamic_cast<const JpegRtpUdpSink*>(selected.get());
           require(sink != nullptr && sink->input() == JpegRtpUdpSink::Input::SizedCaps,
                   "RTP/JPEG-representable sizes must specialize to the bare sink");
         }

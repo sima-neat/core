@@ -1,33 +1,15 @@
 import React, {useEffect, useMemo, useState} from 'react';
-
-const LANG_PREF_KEY = 'neat-docs-language';
-
-function normalizeLang(lang) {
-  if (!lang) return null;
-  const lower = String(lang).toLowerCase();
-  if (lower === 'python' || lower === 'py') return 'py';
-  if (lower === 'c++' || lower === 'cpp' || lower === 'cxx' || lower === 'cc') return 'cpp';
-  return lower;
-}
-
-function getPreferredLang() {
-  if (typeof window === 'undefined') return 'cpp';
-  return normalizeLang(window.localStorage.getItem(LANG_PREF_KEY)) || 'cpp';
-}
+import {currentLanguage, normalizeLanguage} from '@site/src/lib/languagePreference';
 
 export default function LanguageContent({lang, children}) {
-  const targetLang = useMemo(() => normalizeLang(lang), [lang]);
+  const targetLang = useMemo(() => normalizeLanguage(lang), [lang]);
   const [activeLang, setActiveLang] = useState('cpp');
 
   useEffect(() => {
-    const sync = () => setActiveLang(getPreferredLang());
-    sync();
+    const sync = (event) => setActiveLang(event.detail.lang);
+    setActiveLang(currentLanguage());
     window.addEventListener('neat:langchange', sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener('neat:langchange', sync);
-      window.removeEventListener('storage', sync);
-    };
+    return () => window.removeEventListener('neat:langchange', sync);
   }, []);
 
   if (!targetLang || targetLang !== activeLang) {

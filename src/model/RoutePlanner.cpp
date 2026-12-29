@@ -3950,9 +3950,7 @@ SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSema
   }
   return out;
 }
-RouteCapability extract_route_capability(const ModelPack& pack,
-                                         const PreprocessPlannerResult& preprocess_plan) {
-  (void)preprocess_plan;
+RouteCapability extract_route_capability(const ModelPack& pack) {
   RouteCapability out;
   const bool used_mpk_graph = extract_route_capability_from_mpk_graph(pack, &out);
   if (!used_mpk_graph) {

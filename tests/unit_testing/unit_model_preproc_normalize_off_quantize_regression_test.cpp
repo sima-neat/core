@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace {
@@ -83,8 +84,8 @@ void require_quantized_stage(const sima_test::ModelArchiveFixture& fixture,
 } // namespace
 
 // A Model-managed Preproc stage on a quantized INT8 pack must still quantize raw pixels when
-// normalization is Off (explicitly, with a preset, or because Auto resolved Off), and it must
-// keep the combined normalize + quantize lowering when normalization is On.
+// normalization is Off (explicitly, or with a preset), and it must keep the combined
+// normalize + quantize lowering when normalization is On or Auto, which resolves On for images.
 RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
            const auto strict = sima_test::make_strict_model_archive_fixture(
                "model_preproc_normalize_off_quantize", {}, true, "yolo_v9c_seg",
@@ -101,14 +102,56 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
            on.preprocess.normalize.enable = AutoFlag::On;
            auto preset = auto_options;
            preset.preprocess.preset = NormalizePreset::COCO_YOLO;
+           // Image input with quantize and/or tessellate On still takes the route's fused
+           // Preproc stage, which quantizes and tessellates on this pack.
+           Model::Options image_quant;
+           image_quant.preprocess.kind = InputKind::Image;
+           image_quant.preprocess.quantize.enable = AutoFlag::On;
+           auto image_tess = image_quant;
+           image_tess.preprocess.quantize.enable = AutoFlag::Auto;
+           image_tess.preprocess.tessellate.enable = AutoFlag::On;
+           auto image_quant_tess = image_quant;
+           image_quant_tess.preprocess.tessellate.enable = AutoFlag::On;
+           auto letterbox_quant = auto_options;
+           letterbox_quant.preprocess.quantize.enable = AutoFlag::On;
+           Model::Options tensor_quant;
+           tensor_quant.preprocess.quantize.enable = AutoFlag::On;
+           auto tensor_quant_tess = tensor_quant;
+           tensor_quant_tess.preprocess.tessellate.enable = AutoFlag::On;
 
            for (const auto* fixture : {&strict, &half}) {
              const std::string name = fixture == &strict ? "strict 255.07/-128: " : "0.5/0: ";
              require_quantized_stage(*fixture, off, false, name + "normalize Off");
              require_quantized_stage(*fixture, off_preset, false, name + "Off with preset");
-             require_quantized_stage(*fixture, auto_options, false, name + "normalize Auto");
+             require_quantized_stage(*fixture, auto_options, true, name + "normalize Auto");
              require_quantized_stage(*fixture, on, true, name + "normalize On");
              require_quantized_stage(*fixture, preset, true, name + "preset");
+             const std::pair<const Model::Options*, const char*> image_requests[] = {
+                 {&image_quant, "image, quantize On"},
+                 {&image_tess, "image, tessellate On"},
+                 {&image_quant_tess, "image, quantize and tessellate On"},
+                 {&letterbox_quant, "letterbox, quantize On"}};
+             for (const auto& [options, request] : image_requests) {
+               const std::string label = name + request;
+               require_quantized_stage(*fixture, *options, true, label);
+               const Model model(fixture->tar_path, *options);
+               const auto plan = model.resolved_preprocess_plan();
+               require(plan.resolved_kind == InputKind::Image &&
+                           plan.graph_family == PreprocessGraphFamily::Preproc &&
+                           plan.effective.normalize.enable == AutoFlag::On,
+                       label + ": the image route must plan the Preproc family, normalized");
+               require(PreprocOptions(model).tessellate,
+                       label + ": the fused Preproc stage must tessellate");
+             }
+             // Quantize/tessellate intent without image hints keeps the pack's QuantTess route.
+             for (const auto* options : {&tensor_quant, &tensor_quant_tess}) {
+               const auto tensor_plan =
+                   Model(fixture->tar_path, *options).resolved_preprocess_plan();
+               require(tensor_plan.resolved_kind == InputKind::Tensor &&
+                           tensor_plan.graph_family == PreprocessGraphFamily::QuantTess &&
+                           tensor_plan.effective.normalize.enable == AutoFlag::Off,
+                       name + "tensor intent: tensor input must keep its family, unnormalized");
+             }
            }
 
            {
@@ -116,23 +159,11 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
              require(opt.q_scale == 0.5 && opt.q_zp == 0, "expected multiplier 0.5, zero point 0");
            }
 
-           {
-             std::size_t advisories = 0;
+           for (const auto& options : {auto_options, off}) {
              for (const auto& warning :
-                  Model(strict.tar_path, auto_options).resolved_preprocess_plan().warnings) {
-               if (warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos)
-                 continue;
-               ++advisories;
-               require_contains(warning, "preprocess.normalize.enable=On",
-                                "advisory must point to explicit normalization");
-               require_contains(warning, "preprocess.preset", "advisory must mention presets");
+                  Model(strict.tar_path, options).resolved_preprocess_plan().warnings) {
+               require(warning.find("preprocess.normalize=Auto resolved") == std::string::npos,
+                       "normalization defaults must not produce an advisory");
              }
-             require(advisories == 1U, "exactly one Auto advisory is expected");
-           }
-
-           for (const auto& warning :
-                Model(strict.tar_path, off).resolved_preprocess_plan().warnings) {
-             require(warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos,
-                     "explicit Off must not produce the Auto advisory");
            }
          }));

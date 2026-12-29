@@ -1,9 +1,11 @@
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
+#include "model/Model.h"
 #include "nodes/common/Caps.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/runtime/RunCore.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -89,6 +91,233 @@ simaai::neat::PullStatus pull_until_terminal(simaai::neat::Run& run, simaai::nea
   return status;
 }
 
+template <typename Call>
+void require_submission_error(Call&& call, const char* code, const std::string& reason,
+                              const std::string& hint = {}) {
+  try {
+    call();
+  } catch (const simaai::neat::NeatError& e) {
+    const std::string note = hint.empty() ? reason : reason + "\nHint: " + hint;
+    require(e.report().error_code == code, std::string("wrong submission code: ") + e.what());
+    require(e.report().repro_note == note, std::string("wrong submission note: ") + e.what());
+    require(e.what() == "[" + std::string(code) + "] " + note,
+            std::string("wrong submission message: ") + e.what());
+    return;
+  }
+  throw std::runtime_error("expected NeatError: " + reason);
+}
+
+void push_error_contract(const simaai::neat::Tensor& seed) {
+  using namespace simaai::neat;
+  Run linear = make_async_rgb_run_with_copy_input(seed);
+  const TensorList tensors{seed};
+  const cv::Mat image(48, 64, CV_8UC3, cv::Scalar(20, 40, 60));
+  for (bool block : {true, false}) {
+    auto push = [&](auto&&... args) {
+      return block ? linear.push(args...) : linear.try_push(args...);
+    };
+    const std::string where = block ? "Run::push" : "Run::try_push";
+    require_neat_error([&] { push(TensorList{}); }, error_codes::kInputShape,
+                       "[misconfig.input_shape] " + where + ": empty tensor list",
+                       where + ": empty tensor list");
+    require_neat_error([&] { push(Sample{}); }, error_codes::kInputShape,
+                       where + ": empty sample list");
+    require_neat_error([&] { push("in", Sample{}); }, error_codes::kInputShape,
+                       where + "(name): empty sample list");
+    require_neat_error([&] { push(std::vector<cv::Mat>{}); }, error_codes::kInputShape,
+                       where + ": empty image list");
+    require_neat_error([&] { push("in", std::vector<cv::Mat>{cv::Mat{}}); },
+                       error_codes::kInputShape, where + "(name): empty image input at index 0");
+    require_neat_error([&] { push(std::vector<cv::Mat>{image, image}); }, error_codes::kInputShape,
+                       where + ": raw-image ingress requires exactly one image per inference item");
+    require_neat_error([&] { push("in", tensors); }, error_codes::kPipelineShape,
+                       "Run::push(name): named inputs require a graph-backed Run");
+  }
+  require_neat_error([&] { linear.push_holder({}); }, error_codes::kInputShape,
+                     "Run::push_holder: missing holder");
+  require_neat_error([&] { linear.try_push_holder({}); }, error_codes::kInputShape,
+                     "Run::push_holder: missing holder");
+
+  require(linear.push(tensors), "valid push must still succeed");
+  linear.close_input();
+  require(!linear.try_push(tensors), "input closure must still return false");
+  require(linear.last_error() == "[runtime.push] Run::push: input is closed",
+          "synthetic refusal must be push-specific");
+  require(linear.pull(1000).has_value(), "accepted input must survive input closure");
+  linear.close();
+  require_neat_error([&] { linear.push(tensors); }, "runtime.push",
+                     "[runtime.push] Run::push: stream is closed", "Run::push: stream is closed");
+  require_neat_error([&] { linear.try_push(std::vector<cv::Mat>{image}); }, "runtime.push",
+                     "Run::try_push: stream is closed");
+  require(!linear.pull(100).has_value(), "pull on the closed Run must still return no output");
+
+  PullError mapped;
+  pipeline_internal::error_util::set_pull_error(&mapped, error_codes::kRuntimePull,
+                                                "[runtime.push] Run::push: stream is closed");
+  require(mapped.code == "runtime.push" &&
+              mapped.message == "[runtime.push] Run::push: stream is closed",
+          "a leading runtime.push code must be recognized without another prefix");
+
+  Graph graph;
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::RGB;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  options.width = 64;
+  options.height = 48;
+  options.depth = 3;
+  graph.connect(nodes::Input("zeta", options), nodes::Output("out_zeta"));
+  graph.connect(nodes::Input("alpha", options), nodes::Output("out_alpha"));
+  Run named = graph.build();
+  for (bool block : {true, false}) {
+    auto push = [&](auto&&... args) {
+      return block ? named.push(args...) : named.try_push(args...);
+    };
+    const std::string where = block ? "Run::push" : "Run::try_push";
+    require_neat_error([&] { push("alpha", TensorList{}); }, error_codes::kInputShape,
+                       where + "(name): empty tensor list");
+    require_neat_error([&] { push("alpha", TensorList{seed, seed}); }, error_codes::kInputShape,
+                       where + "(name): raw-image graph ingress supports exactly one tensor");
+    require_neat_error([&] { push("", tensors); }, error_codes::kPipelineShape,
+                       "Run::push(name): input name is empty");
+    require_neat_error([&] { push("missing", tensors); }, error_codes::kPipelineShape,
+                       R"(Run::push("missing"): unknown input. Available inputs: [alpha, zeta])");
+    require_neat_error([&] { push(tensors); }, error_codes::kPipelineShape,
+                       "no unambiguous default input; use push(name, ...). Available inputs: "
+                       "[alpha, zeta]");
+  }
+  require_submission_error(
+      [&] { named.run(tensors, 1000); }, error_codes::kPipelineShape,
+      "Run::push: graph has no unambiguous default input; use push(name, ...). Available inputs: "
+      "[alpha, zeta]");
+  require(named.try_push("alpha", tensors), "a valid named push must still succeed");
+  require(named.pull("out_alpha", 1000).has_value(), "named output must still be readable");
+}
+
+void run_submission_error_contract(const simaai::neat::Tensor& seed) {
+  using namespace simaai::neat;
+  Run run = make_async_rgb_run_with_copy_input(seed);
+  const cv::Mat image(48, 64, CV_8UC3, cv::Scalar(20, 40, 60));
+  const std::vector<cv::Mat> images{image};
+  const TensorList tensors{seed};
+  const Sample samples{sample_from_tensors(tensors)};
+  require_submission_error([&] { run.run(std::vector<cv::Mat>{}, 1000); }, error_codes::kInputShape,
+                           "Run::run: empty image list");
+  require_submission_error([&] { run.run(std::vector<cv::Mat>{image, cv::Mat{}}, 1000); },
+                           error_codes::kInputShape, "Run::run: empty image input at index 1");
+  require_submission_error(
+      [&] { run.run(std::vector<cv::Mat>{image, image}, 1000); }, error_codes::kInputShape,
+      "Run::run: raw-image ingress supports exactly one cv::Mat per inference item");
+  require_submission_error([&] { run.run(TensorList{}, 1000); }, error_codes::kInputShape,
+                           "Run::run: empty tensor list");
+  require_submission_error([&] { run.run(Sample{}, 1000); }, error_codes::kInputShape,
+                           "Run::run: empty sample list");
+  require(!run.run(tensors, 1000).empty(), "valid run must still deliver output");
+
+  run.close_input();
+  for (const auto& call : {std::function<void()>([&] { run.run(images, 1000); }),
+                           std::function<void()>([&] { run.run(tensors, 1000); }),
+                           std::function<void()>([&] { run.run(samples, 1000); })}) {
+    require_submission_error(call, error_codes::kRuntimePush,
+                             "Run::run: push returned false: Run::push: input is closed",
+                             "queue may be full, input is closed, or stream is stopping.");
+  }
+  require(!run.pull(1000).has_value(), "closed input must still drain normally");
+  run.close();
+  require_submission_error([&] { run.run(images, 1000); }, error_codes::kRuntimePush,
+                           "Run::run: stream is closed");
+  require_submission_error([&] { run.run(tensors, 1000); }, error_codes::kRuntimePush,
+                           "Run::push: stream is closed");
+  require_submission_error([&] { run.run(samples, 1000); }, error_codes::kRuntimePush,
+                           "Run::push: stream is closed");
+}
+
+void run_refusal_preserves_terminal_error(const simaai::neat::Tensor& seed) {
+  using namespace simaai::neat;
+  Run run = make_async_rgb_run_with_copy_input(seed);
+  run.close_input();
+  const auto core = run_internal::core(run);
+  auto report = pipeline_internal::error_util::make_report(
+      error_codes::kMediaCaps, "incompatible terminal caps", "fakesrc ! fakesink",
+      "align the adjacent caps");
+  const auto original = report.repro_note;
+  core->set_terminal_error(NeatError("[misconfig.media_caps] " + original, std::move(report)));
+  try {
+    run.run(TensorList{seed}, 1000);
+  } catch (const NeatError& e) {
+    require(e.report().error_code == error_codes::kMediaCaps && e.report().repro_note == original &&
+                e.report().pipeline_string == "fakesrc ! fakesink",
+            "terminal report must not be replaced by the submission fallback");
+    require(e.what() == "[misconfig.media_caps] Run::run: push returned false: " + original +
+                            "\nHint: queue may be full, input is closed, or stream is stopping.",
+            std::string("wrong terminal error message: ") + e.what());
+    return;
+  }
+  throw std::runtime_error("expected the stored terminal NeatError");
+}
+
+void run_output_wait_preserves_pull_error(const simaai::neat::Tensor& seed) {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(input));
+  graph.add(nodes::Custom("identity drop-probability=1.0"));
+  graph.add(nodes::Output());
+  RunOptions options;
+  options.startup_preflight = false;
+  const TensorList tensors{seed};
+  Run run = graph.build_seeded_internal(tensors, RunMode::Sync, options);
+  try {
+    run.run(tensors, 100);
+  } catch (const NeatError&) {
+    throw std::runtime_error("a genuine output wait must keep its original exception type");
+  } catch (const std::runtime_error& error) {
+    require(
+        std::string_view(error.what())
+            .starts_with("[runtime.pull] Run::run: timeout waiting for output (status=Timeout)"),
+        std::string("wrong output-wait failure: ") + error.what());
+    return;
+  }
+  throw std::runtime_error("a dropped frame cannot produce output");
+}
+
+void model_runner_image_submission_errors() {
+  using namespace simaai::neat;
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  Model::Runner runner(Run{}, options);
+  const cv::Mat image(48, 64, CV_8UC3, cv::Scalar(20, 40, 60));
+  const std::vector<cv::Mat> one_image{image};
+  std::string failures;
+  auto expect_push_error = [&](const std::vector<cv::Mat>& inputs, const char* code,
+                               const char* reason) {
+    try {
+      require_neat_error([&] { runner.push(inputs); }, code,
+                         "[" + std::string(code) + "] " + reason, reason);
+    } catch (const std::exception& e) {
+      failures += "\n" + std::string(e.what());
+    }
+  };
+  expect_push_error({}, error_codes::kInputShape, "Model::Runner::push: empty image list");
+  expect_push_error(one_image, error_codes::kRuntimePush, "Model::Runner::push: stream is closed");
+  expect_push_error({image, image}, error_codes::kInputShape,
+                    "Model::Runner::push: expected exactly 1 ingress image inputs (ifm0), got 2");
+  require(failures.empty(), run_api_case("model_runner_image_submission_errors", failures));
+
+  require_submission_error([&] { runner.run(std::vector<cv::Mat>{}, 100); },
+                           error_codes::kInputShape, "Model::Runner::run: empty image list");
+  require_submission_error(
+      [&] { runner.run(std::vector<cv::Mat>{image, image}, 100); }, error_codes::kInputShape,
+      "Model::Runner::run: expected exactly 1 ingress image inputs (ifm0), got 2",
+      "Pass exactly the expected number of inputs matching the model's ingress tensors, in order.");
+  require_submission_error([&] { runner.run(one_image, 100); }, error_codes::kRuntimePush,
+                           "Model::Runner::run: stream is closed");
+  require(runner.pull(100).empty(), "pull on the closed Runner must still return no output");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -96,6 +325,12 @@ RUN_TEST(
       using namespace simaai::neat;
 
       const Tensor seed = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x58);
+
+      model_runner_image_submission_errors();
+      run_submission_error_contract(seed);
+      run_refusal_preserves_terminal_error(seed);
+      run_output_wait_preserves_pull_error(seed);
+      push_error_contract(seed);
 
       // Closed/default behavior.
       {
@@ -135,6 +370,11 @@ RUN_TEST(
         source_graph.add(nodes::CapsRaw("RGB", 64, 48, 30, CapsMemory::SystemMemory));
         source_graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
         Run source_run = source_graph.build();
+        require_neat_error([&] { source_run.push(TensorList{seed}); }, error_codes::kPipelineShape,
+                           "Run::push: pipeline has no Input (push not supported)");
+        require_submission_error(
+            [&] { source_run.run(std::vector<cv::Mat>{cv::Mat(48, 64, CV_8UC3)}, 1000); },
+            error_codes::kPipelineShape, "Run::run: pipeline has no Input (push not supported)");
 
         Sample output;
         PullError eos_err;
@@ -685,13 +925,10 @@ RUN_TEST(
         graph.add(nodes::Output(OutputOptions::EveryFrame(16)));
 
         Run sync_run = graph.build_seeded_internal(TensorList{seed}, RunMode::Sync);
-        require(sima_test::throws_with([&]() { (void)sync_run.push(TensorList{seed}); },
-                                       "not allowed in sync mode"),
-                run_api_case("sync_push_tensor_throws", "Run::push should throw in sync mode"));
-        require(
-            sima_test::throws_with([&]() { (void)sync_run.try_push(TensorList{seed}); },
-                                   "not allowed in sync mode"),
-            run_api_case("sync_try_push_tensor_throws", "Run::try_push should throw in sync mode"));
+        require_neat_error([&] { sync_run.push(TensorList{seed}); }, "runtime.push",
+                           "Run::push: push/try_push are not allowed in sync mode; use run(...)");
+        require_neat_error([&] { sync_run.try_push("in", Sample{}); }, "runtime.push",
+                           "Run::try_push(name): push/try_push are not allowed in sync mode");
         require(sima_test::throws_with([&]() { (void)sync_run.pull_tensors(10); },
                                        "not allowed in sync mode"),
                 run_api_case("sync_pull_tensors_throws",

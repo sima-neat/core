@@ -15,7 +15,7 @@ slug: /develop-apps/advanced-concepts/frame_attributes
 
 > 選択されたマルチパートのヘッダーは、デフォルトの `HttpMjpegDecodedInput` パス、キュー/ブランチ、および Core Sample から GStreamer へのマテリアライズされた境界を通じて、デコードされたフレームに関連付けられたままになります。
 
-これが、今回のリリースにおけるすべての保証です。それ以外の事項は、[サポートされていないパス](#unsupported-paths) にリストされており、Neat は、属性を静かに破棄するのではなく、グラフの構築に失敗します。
+保証の対象外となるパスについては、[サポートされていないパス](#unsupported-paths) を参照してください。Neat は、通知なしで属性を破棄するのではなく、グラフの構築をエラーにします。
 
 ## キャプチャの有効化
 
@@ -91,11 +91,11 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 | `kMultipartHeaderCaptureMaxBlockBytes` | 1つのパートヘッダーブロックあたり64 KiB |
 | マルチパートJPEGボディ | 1つのMIMEパートあたり64 MiB |
 
-不正な許可リストは、`std::invalid_argument`を使用して構築時に拒否されます。
+`MultipartJpegDemux`と`HttpMjpegDecodedInput`は、不正な許可リストを構築時に`misconfig.option_out_of_range`の`NeatError`で拒否します。`normalize_multipart_header_capture()`自体は引き続き`std::invalid_argument`を送出します。
 
 ## サポートされていないパス {#unsupported-paths}
 
-キャプチャが有効になっている間、`HttpMjpegDecodedInput`は、`use_videoconvert`、`use_videoscale`、`use_videorate`、または`extra_fragment`を含むグラフを構築することを拒否します。これらの要素を通じての保持は証明されておらず、静かに途中で消えてしまうメタデータよりも、明確な構築エラーの方が優れています。
+キャプチャが有効になっている間、`HttpMjpegDecodedInput`は、`use_videoconvert`、`use_videoscale`、`use_videorate`、または`extra_fragment`を含むグラフの構築を、`misconfig.pipeline_shape`の`NeatError`で拒否します。これらの要素を通じての保持は証明されておらず、静かに途中で消えてしまうメタデータよりも、明確な構築エラーの方が優れています。
 
 属性は、いくつかの入力から新しい論理サンプルを作成するノード（モデル、結合、集約器）についても定義されていません。これらのノードは属性をマージしません。
 
@@ -109,7 +109,7 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 
 `Sample`とソースオプション構造体に、追加のフィールドが追加されました。フィールド名または集約初期化を使用してこれらを使用するソースコードは、引き続きコンパイルできます。
 
-これらの公開構造体のバイナリレイアウトが変更されたため、**ビルド済みのコンシューマーは再ビルドが必要です**。現在の Neat ABI/SOVERSION は **6** です。パッケージバージョンは **%%release.core%%** です。対応するヘッダー、ランタイムライブラリ、Python バインディングを一緒にインストールしてください。
+これらの公開構造体のバイナリレイアウトが変更されたため、**ビルド済みのコンシューマーは再ビルドが必要です**。対応するヘッダー、ランタイムライブラリ、Python バインディングを一緒にインストールしてください。パッケージバージョンは **%%release.core%%** です。リリースごとの C++ ABI は、[Neat Library リリースノート](/release-notes/neat/) を参照してください。
 
 ## 後で別のソースを追加する場合
 

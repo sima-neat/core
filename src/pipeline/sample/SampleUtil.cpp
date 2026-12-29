@@ -5,6 +5,7 @@
 #include "gst/GstSampleAttributes.h"
 
 #include "InputStreamUtil.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/HolderLoanGate.h"
@@ -19,12 +20,12 @@
 #include <gst/video/video.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -38,6 +39,12 @@
 namespace simaai::neat::pipeline_internal {
 
 const char* storage_kind_name(simaai::neat::StorageKind kind);
+
+const std::shared_ptr<TensorBuffer>&
+shared_storage_of(const std::shared_ptr<TensorBuffer>& storage) {
+  const auto* exported = std::get_deleter<ExportedStorage>(storage);
+  return exported && exported->storage ? exported->storage : storage;
+}
 
 namespace {
 
@@ -81,7 +88,6 @@ struct TensorBufferRuntimeSidecar {
   std::weak_ptr<const TensorBuffer> owner;
   bool has_producer_stream_lifetime = false;
   std::weak_ptr<void> producer_stream_lifetime;
-  bool holder_loan_release_attached = false;
   std::weak_ptr<void> zero_copy_loan;
   std::vector<RealtimeFrameCredit> realtime_frame_credits;
 };
@@ -99,12 +105,8 @@ std::unordered_map<const TensorBuffer*, TensorBufferRuntimeSidecar>& tensor_buff
 void prune_expired_tensor_buffer_sidecars_locked() {
   auto& sidecars = tensor_buffer_sidecars();
   for (auto it = sidecars.begin(); it != sidecars.end();) {
-    const auto owner = it->second.owner.lock();
-    if (!owner || owner.get() != it->first) {
-      it = sidecars.erase(it);
-    } else {
-      ++it;
-    }
+    // No lock(): a promoted owner could be the last one and run its destructor under the mutex.
+    it = it->second.owner.expired() ? sidecars.erase(it) : std::next(it);
   }
 }
 
@@ -132,12 +134,9 @@ tensor_buffer_sidecar_locked(const std::shared_ptr<TensorBuffer>& storage, bool 
   auto& sidecars = tensor_buffer_sidecars();
   const TensorBuffer* key = storage.get();
   auto it = sidecars.find(key);
-  if (it != sidecars.end()) {
-    const auto owner = it->second.owner.lock();
-    if (!owner || owner.get() != key) {
-      sidecars.erase(it);
-      it = sidecars.end();
-    }
+  if (it != sidecars.end() && it->second.owner.expired()) {
+    sidecars.erase(it);
+    it = sidecars.end();
   }
   if (it == sidecars.end()) {
     if (!create) {
@@ -145,7 +144,8 @@ tensor_buffer_sidecar_locked(const std::shared_ptr<TensorBuffer>& storage, bool 
     }
     maybe_prune_expired_tensor_buffer_sidecars_locked();
     TensorBufferRuntimeSidecar sidecar;
-    sidecar.owner = storage;
+    // An export alias can die long before its buffer: tie the entry to the buffer itself.
+    sidecar.owner = shared_storage_of(storage);
     it = sidecars.emplace(key, std::move(sidecar)).first;
   }
   return &it->second;
@@ -215,22 +215,13 @@ struct ZeroCopyLoanToken {
   ZeroCopyLoanToken(HolderLoanGatePtr gate_in, std::shared_ptr<void> producer_lifetime_in)
       : gate(std::move(gate_in)), producer_lifetime(std::move(producer_lifetime_in)) {}
   ~ZeroCopyLoanToken() {
-    release_once();
-  }
-
-  void release_once() noexcept {
-    bool expected = false;
-    if (released.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                         std::memory_order_relaxed)) {
-      if (gate) {
-        gate->release();
-      }
+    if (gate) {
+      gate->release();
     }
   }
 
   HolderLoanGatePtr gate;
   std::shared_ptr<void> producer_lifetime;
-  std::atomic<bool> released{false};
 };
 
 struct GstBufferLoanKeepalive {
@@ -379,6 +370,11 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
   if (!out) {
     return;
   }
+  auto add_loan = [&](const std::shared_ptr<void>& loan) {
+    if (loan && std::find(out->begin(), out->end(), loan) == out->end()) {
+      out->push_back(loan);
+    }
+  };
   auto add_tensor = [&](const Tensor& tensor) {
     if (!tensor.storage) {
       return;
@@ -391,14 +387,13 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
         loan = sidecar->zero_copy_loan.lock();
       }
     }
-    if (!loan) {
-      return;
-    }
-    const auto found = std::find_if(out->begin(), out->end(), [&](const std::shared_ptr<void>& v) {
-      return v.get() == loan.get();
-    });
-    if (found == out->end()) {
-      out->push_back(loan);
+    add_loan(loan);
+    // A view projected from an exported tensor holds that export, and only it, through its holder;
+    // a view of an exported view holds each export of the chain.
+    const auto* source = std::get_deleter<ExportedStorage>(tensor.storage->holder);
+    while (source && source->storage) {
+      add_loan(source->loan);
+      source = std::get_deleter<ExportedStorage>(source->storage->holder);
     }
   };
   auto walk = [&](auto&& self, const Sample& s) -> void {
@@ -419,11 +414,31 @@ void collect_zero_copy_loans_from_sample(const Sample& sample,
   walk(walk, sample);
 }
 
-bool restore_preprocess_meta_after_make_writable(GstBuffer* dst, GstBuffer* src, std::string* err) {
-  if (!dst || !src || !has_simaai_preprocess_meta(src) || has_simaai_preprocess_meta(dst)) {
+// Bundle envelopes must be writable even when optional zero-copy writable views are disabled.
+bool make_bundle_buffer_writable(GstBuffer*& buffer, bool field, std::string* err) {
+  if (gst_buffer_is_writable(buffer)) {
     return true;
   }
-  return copy_simaai_preprocess_meta(dst, src, err);
+  g_autoptr(GstBuffer) original = gst_buffer_ref(buffer);
+  buffer = gst_buffer_make_writable(buffer);
+  if (!buffer) {
+    if (err)
+      *err = field ? "Sample field buffer not writable" : "Sample buffer not writable";
+    return false;
+  }
+  if (!has_simaai_preprocess_meta(original) || has_simaai_preprocess_meta(buffer)) {
+    return true;
+  }
+  std::string detail;
+  if (copy_simaai_preprocess_meta(buffer, original, &detail)) {
+    return true;
+  }
+  if (err) {
+    const char* fallback = field ? "Sample field preprocess meta restore failed"
+                                 : "Sample buffer preprocess meta restore failed";
+    *err = detail.empty() ? fallback : detail;
+  }
+  return false;
 }
 
 int tensor_runtime_memory_index(const Tensor& tensor) {
@@ -1272,22 +1287,17 @@ GstBuffer* buffer_from_tensor_or_copy(const Sample& field, const SampleSpec& spe
   return buf;
 }
 
-bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf,
-                       const std::string& buffer_name) {
+bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf, const char* buffer_name,
+                       const char* caps) {
   if (!list || !buf)
     return false;
   const char* field_name =
       !field.stream_label.empty()
           ? field.stream_label.c_str()
           : (field.segment_name.empty() ? "field" : field.segment_name.c_str());
-  const char* caps = field.caps_string.empty() ? nullptr : field.caps_string.c_str();
-
-  GstStructure* entry = gst_structure_new("simaai-sample-field", "name", G_TYPE_STRING, field_name,
-                                          "buffer", GST_TYPE_BUFFER, buf, "buffer-name",
-                                          G_TYPE_STRING, buffer_name.c_str(), nullptr);
-  if (caps) {
-    gst_structure_set(entry, "caps", G_TYPE_STRING, caps, nullptr);
-  }
+  GstStructure* entry = gst_structure_new(
+      "simaai-sample-field", "name", G_TYPE_STRING, field_name, "buffer", GST_TYPE_BUFFER, buf,
+      "buffer-name", G_TYPE_STRING, buffer_name, "caps", G_TYPE_STRING, caps, nullptr);
   if (field.logical_output_index >= 0) {
     gst_structure_set(entry, "logical-output-index", G_TYPE_INT, field.logical_output_index,
                       nullptr);
@@ -1308,79 +1318,6 @@ bool add_field_to_list(GValue* list, const Sample& field, GstBuffer* buf,
 
   gst_value_list_append_value(list, &entry_val);
   g_value_unset(&entry_val);
-  return true;
-}
-
-bool ensure_sima_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& frame_id,
-                             const std::optional<int64_t>& input_seq,
-                             const std::optional<int64_t>& orig_input_seq,
-                             const std::optional<std::string>& stream_id,
-                             const std::optional<std::string>& buffer_name) {
-  if (!buffer)
-    return false;
-  std::string compact_error;
-  if (simaai::gst::tensor_buffer_frame_metadata(buffer, &compact_error) &&
-      !simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &compact_error))
-    return false;
-  if (!compact_error.empty())
-    return false;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  }
-  GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s)
-    return false;
-
-  gint64 existing_frame_id = -1;
-  const bool has_frame_id = gst_structure_get_int64(s, "frame-id", &existing_frame_id);
-  const gint64 effective_frame_id =
-      frame_id.has_value()
-          ? static_cast<gint64>(*frame_id)
-          : ((has_frame_id && existing_frame_id >= 0) ? existing_frame_id
-                                                      : static_cast<gint64>(next_input_frame_id()));
-  if (frame_id.has_value() || !has_frame_id || existing_frame_id < 0) {
-    gst_structure_set(s, "frame-id", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (input_seq.has_value()) {
-    gst_structure_set(s, "input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
-  } else if (!gst_structure_has_field(s, "input-seq")) {
-    gst_structure_set(s, "input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (orig_input_seq.has_value()) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*orig_input_seq),
-                      nullptr);
-  } else if (input_seq.has_value()) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, static_cast<gint64>(*input_seq), nullptr);
-  } else if (!gst_structure_has_field(s, "orig-input-seq")) {
-    gst_structure_set(s, "orig-input-seq", G_TYPE_INT64, effective_frame_id, nullptr);
-  }
-  if (stream_id.has_value()) {
-    gst_structure_set(s, "stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
-    gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, stream_id->c_str(), nullptr);
-  } else {
-    const gchar* existing_stream_id = gst_structure_get_string(s, "stream-id");
-    if (!existing_stream_id || !*existing_stream_id) {
-      gst_structure_set(s, "stream-id", G_TYPE_STRING, "0", nullptr);
-      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, "0", nullptr);
-    } else if (!gst_structure_has_field(s, "orig-stream-id")) {
-      gst_structure_set(s, "orig-stream-id", G_TYPE_STRING, existing_stream_id, nullptr);
-    }
-  }
-  if (buffer_name.has_value()) {
-    gst_structure_set(s, "buffer-name", G_TYPE_STRING, buffer_name->c_str(), nullptr);
-  }
-  // Never propagate physical-address identities across the Core/Runtime boundary.
-  // The retained GstMemory carries the allocation and its checked DMA-BUF range.
-  gst_structure_set(s, "buffer-id", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
-  gint64 existing_buffer_offset = 0;
-  if (!gst_structure_get_int64(s, "buffer-offset", &existing_buffer_offset)) {
-    gst_structure_set(s, "buffer-offset", G_TYPE_INT64, static_cast<gint64>(0), nullptr);
-  }
-  guint64 existing_timestamp = 0;
-  if (!gst_structure_get_uint64(s, "timestamp", &existing_timestamp)) {
-    gst_structure_set(s, "timestamp", G_TYPE_UINT64, static_cast<guint64>(0), nullptr);
-  }
   return true;
 }
 
@@ -2882,7 +2819,7 @@ int count_distinct_device_gstsample_holders(const Sample& sample) {
   return static_cast<int>(seen_storage.size());
 }
 
-bool attach_zero_copy_loan_to_sample(const Sample& sample, const HolderLoanGatePtr& gate,
+bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& gate,
                                      std::string* err) {
   if (!gate || !gate->enabled()) {
     if (err) {
@@ -2890,121 +2827,118 @@ bool attach_zero_copy_loan_to_sample(const Sample& sample, const HolderLoanGateP
     }
     return false;
   }
-  std::vector<const void*> seen_storage;
-  std::vector<std::shared_ptr<ZeroCopyLoanToken>> acquired;
-  struct AcquiredStorage {
+  // One entry per TensorBuffer: one eligible tensor makes it eligible, and then every tensor of
+  // the sample that uses it gets the same alias.
+  struct Export {
     std::shared_ptr<TensorBuffer> storage;
-    std::shared_ptr<void> original_holder;
+    bool eligible = false;
+    const void* carried = nullptr; // the loan all its tensors already carry, if one
+    std::shared_ptr<void> loan;
+    std::shared_ptr<ZeroCopyLoanToken> fresh;
+    std::shared_ptr<TensorBuffer> alias;
+    TensorBufferRuntimeSidecar* sidecar = nullptr;
   };
-  std::vector<AcquiredStorage> acquired_storage;
-  auto attach_tensor = [&](const Tensor& tensor) -> bool {
-    if (!tensor_has_device_gstsample_holder_local(tensor)) {
-      return true;
+  std::vector<Export> exports;
+  std::vector<std::pair<Tensor*, std::size_t>> tensors; // tensor, index into `exports`
+  auto add = [&](Tensor& tensor) {
+    if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample) {
+      return;
     }
-    const void* key = tensor.storage.get();
-    if (std::find(seen_storage.begin(), seen_storage.end(), key) != seen_storage.end()) {
-      return true;
+    const auto& shared = shared_storage_of(tensor.storage);
+    const auto* exported = std::get_deleter<ExportedStorage>(tensor.storage);
+    const void* carried = exported ? exported->loan.get() : nullptr;
+    auto it = std::find_if(exports.begin(), exports.end(),
+                           [&](const Export& e) { return e.storage == shared; });
+    if (it == exports.end()) {
+      it = exports.insert(exports.end(), Export{shared, false, carried});
+    } else if (it->carried != carried) {
+      it->carried = nullptr;
     }
-    seen_storage.push_back(key);
-    std::weak_ptr<void> producer_lifetime_weak;
-    {
-      std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-      auto* sidecar = tensor_buffer_sidecar_locked(tensor.storage, /*create=*/true);
-      if (!sidecar) {
+    it->eligible = it->eligible || tensor_has_device_gstsample_holder_local(tensor);
+    tensors.emplace_back(&tensor, static_cast<std::size_t>(it - exports.begin()));
+  };
+  auto walk = [&](auto&& self, Sample& s) -> void {
+    if (sample_has_tensor_list(s)) {
+      for (auto& tensor : s.tensors) {
+        add(tensor);
+      }
+    }
+    if (s.tensor.has_value()) {
+      add(*s.tensor);
+    }
+    if (s.kind == SampleKind::Bundle) {
+      for (auto& field : s.fields) {
+        self(self, field);
+      }
+    }
+  };
+  walk(walk, sample);
+  {
+    // One hold: reuse the frame's live loans, reserve all missing credits together, then publish.
+    // Allocations come before the reservation; refused tokens are unarmed and die after the unlock.
+    std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
+    int missing = 0;
+    for (auto& e : exports) {
+      if (!e.eligible) {
+        continue;
+      }
+      e.sidecar = tensor_buffer_sidecar_locked(e.storage, /*create=*/true);
+      if (!e.sidecar) {
         if (err) {
           *err = "zero-copy output loan bookkeeping is unavailable";
         }
         return false;
       }
-      if (auto existing = sidecar->zero_copy_loan.lock()) {
-        if (GstSample* sample = gst_sample_from_holder(tensor.storage->holder)) {
-          attach_zero_copy_loan_weak_to_gst_sample_local(sample, existing);
-        }
-        return true;
+      e.loan = e.sidecar->zero_copy_loan.lock();
+      if (!e.loan) {
+        e.fresh = std::make_shared<ZeroCopyLoanToken>(
+            nullptr, e.sidecar->has_producer_stream_lifetime
+                         ? e.sidecar->producer_stream_lifetime.lock()
+                         : std::shared_ptr<void>{});
+        e.loan = e.fresh;
+        ++missing;
       }
-      if (sidecar->has_producer_stream_lifetime) {
-        producer_lifetime_weak = sidecar->producer_stream_lifetime;
+      // A re-exported Sample already carries this loan: do not nest aliases.
+      if (e.carried != e.loan.get()) {
+        e.alias =
+            std::shared_ptr<TensorBuffer>(e.storage.get(), ExportedStorage{e.storage, e.loan});
       }
     }
-    if (!gate->try_acquire()) {
+    if (missing > 0 && !gate->try_acquire(missing)) {
       if (err) {
         *err = "zero-copy output loan credits are exhausted";
       }
       return false;
     }
-    std::shared_ptr<void> producer_lifetime = producer_lifetime_weak.lock();
-    auto loan = std::make_shared<ZeroCopyLoanToken>(gate, std::move(producer_lifetime));
-    auto original_holder = tensor.storage->holder;
-    // Public-output loan credit tracks the exported Tensor holder lifetime, not the lifetime of
-    // the producer's pooled GstSample/GstBuffer.  A weak marker on the GstSample lets holder-only
-    // pushes discover the loan while the exported holder is alive without letting appsink/pool refs
-    // pin credits after the public Sample is gone.  Cross-Run Sample pushes still discover the live
-    // loan from this TensorBuffer sidecar and attach it to the downstream GstBuffer.
-    tensor.storage->holder =
-        std::shared_ptr<void>(original_holder.get(), [original_holder, loan](void*) mutable {
-          original_holder.reset();
-          loan.reset();
-        });
-    {
-      std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-      auto* sidecar = tensor_buffer_sidecar_locked(tensor.storage, /*create=*/true);
-      if (sidecar) {
-        sidecar->zero_copy_loan = loan;
+    for (auto& e : exports) {
+      if (e.fresh) {
+        e.fresh->gate = gate;
+        e.sidecar->zero_copy_loan = e.fresh;
       }
     }
-    if (GstSample* sample = gst_sample_from_holder(tensor.storage->holder)) {
-      attach_zero_copy_loan_weak_to_gst_sample_local(sample, loan);
+  }
+  // Holder-only pushes find the loan through a weak marker on the GstSample. Markers allocate, so
+  // they come before the commit; until then a failure leaves the Sample unchanged.
+  for (const auto& e : exports) {
+    if (GstSample* gst_sample = gst_sample_from_holder(e.storage->holder)) {
+      attach_zero_copy_loan_weak_to_gst_sample_local(gst_sample, e.loan);
     }
-    acquired.push_back(std::move(loan));
-    acquired_storage.push_back({tensor.storage, std::move(original_holder)});
-    return true;
-  };
-  bool ok = true;
-  auto walk = [&](auto&& self, const Sample& s) -> void {
-    if (!ok) {
-      return;
+  }
+  for (const auto& [tensor, index] : tensors) {
+    if (exports[index].alias) {
+      tensor->storage = exports[index].alias;
     }
-    if (sample_has_tensor_list(s)) {
-      for (const auto& tensor : s.tensors) {
-        if (!attach_tensor(tensor)) {
-          ok = false;
-          return;
-        }
-      }
-    }
-    if (s.tensor.has_value() && !attach_tensor(*s.tensor)) {
-      ok = false;
-      return;
-    }
-    if (s.kind == SampleKind::Bundle) {
-      for (const auto& field : s.fields) {
-        self(self, field);
-        if (!ok) {
-          return;
-        }
-      }
-    }
-  };
-  walk(walk, sample);
-  if (!ok) {
-    for (auto& storage : acquired_storage) {
-      if (storage.storage) {
-        storage.storage->holder = std::move(storage.original_holder);
-        std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-        auto* sidecar = tensor_buffer_sidecar_locked(storage.storage, /*create=*/false);
-        if (sidecar) {
-          sidecar->zero_copy_loan.reset();
-        }
-      }
-    }
-    for (auto& loan : acquired) {
-      if (loan) {
-        loan->release_once();
-      }
-    }
-    return false;
   }
   return true;
+}
+
+std::vector<std::shared_ptr<void>>
+zero_copy_loans_from_holder(const std::shared_ptr<void>& holder) {
+  std::vector<std::shared_ptr<void>> loans;
+  if (GstSample* sample = gst_sample_from_holder(holder)) {
+    collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
+  }
+  return loans;
 }
 
 bool sample_has_transferable_zero_copy_loan(const Sample& sample, std::string* reason) {
@@ -3183,11 +3117,7 @@ void attach_realtime_frame_credit_to_sample(const Sample& sample,
 }
 
 bool holder_has_zero_copy_loans(const std::shared_ptr<void>& holder) {
-  std::vector<std::shared_ptr<void>> loans;
-  if (GstSample* sample = gst_sample_from_holder(holder)) {
-    collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
-  }
-  return !loans.empty();
+  return !zero_copy_loans_from_holder(holder).empty();
 }
 
 bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
@@ -3195,10 +3125,7 @@ bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
   if (!buffer) {
     return false;
   }
-  std::vector<std::shared_ptr<void>> loans;
-  if (GstSample* sample = gst_sample_from_holder(holder)) {
-    collect_zero_copy_loans_from_mini_object(GST_MINI_OBJECT(sample), &loans);
-  }
+  const auto loans = zero_copy_loans_from_holder(holder);
   if (loans.empty()) {
     return false;
   }
@@ -3206,56 +3133,6 @@ bool attach_zero_copy_loans_from_holder_to_gst_buffer(GstBuffer* buffer,
     attach_zero_copy_loan_to_gst_buffer_local(buffer, loan);
   }
   return true;
-}
-
-void attach_holder_release_to_sample(const Sample& sample, std::function<void()> on_release) {
-  if (!on_release) {
-    return;
-  }
-  auto shared_release = std::make_shared<std::function<void()>>(std::move(on_release));
-  auto seen = std::make_shared<std::vector<const void*>>();
-  auto attach_tensor = [&](const Tensor& tensor) {
-    if (!tensor_has_device_gstsample_holder_local(tensor)) {
-      return;
-    }
-    const void* key = tensor.storage.get();
-    if (std::find(seen->begin(), seen->end(), key) != seen->end()) {
-      return;
-    }
-    seen->push_back(key);
-    {
-      std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-      auto* sidecar = tensor_buffer_sidecar_locked(tensor.storage, /*create=*/true);
-      if (!sidecar || sidecar->holder_loan_release_attached) {
-        return;
-      }
-      sidecar->holder_loan_release_attached = true;
-    }
-    auto original_holder = tensor.storage->holder;
-    tensor.storage->holder = std::shared_ptr<void>(
-        original_holder.get(), [original_holder, shared_release](void*) mutable {
-          original_holder.reset();
-          if (*shared_release) {
-            (*shared_release)();
-          }
-        });
-  };
-  auto walk = [&](auto&& self, const Sample& s) -> void {
-    if (sample_has_tensor_list(s)) {
-      for (const auto& tensor : s.tensors) {
-        attach_tensor(tensor);
-      }
-    }
-    if (s.tensor.has_value()) {
-      attach_tensor(*s.tensor);
-    }
-    if (s.kind == SampleKind::Bundle) {
-      for (const auto& field : s.fields) {
-        self(self, field);
-      }
-    }
-  };
-  walk(walk, sample);
 }
 
 void mark_sample_producer_stream_lifetime(Sample& sample, std::shared_ptr<void> lifetime_token) {
@@ -3306,476 +3183,366 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     log_bundle(bundle);
   }
 
-  GstBuffer* sample_buf = nullptr;
-  GstCaps* sample_caps = nullptr;
-  if (sample_has_tensor_list(bundle)) {
-    GstBuffer* shared_buffer = nullptr;
-    GstCaps* shared_caps = nullptr;
-    if (allow_zero_copy &&
-        try_collect_shared_bundle_backing(bundle, &shared_buffer, &shared_caps)) {
-      sample_buf = gst_buffer_ref(shared_buffer);
-      gst_buffer_unref(shared_buffer);
-      sample_caps = shared_caps;
-      if (bundle.payload_type == PayloadType::Tensor ||
-          bundle.media_type == "application/vnd.simaai.tensor") {
-        // This is an owned parent-retaining envelope, not the held source.
-        // Reauthoring public subset/order descriptors is a legacy boundary and
-        // must retire the immutable publication before attaching new views.
-        if (!simaai::gst::tensor_buffer_materialize_publication(sample_buf, err)) {
-          gst_buffer_unref(sample_buf);
-          if (sample_caps)
-            gst_caps_unref(sample_caps);
+  bool assembling_field = false;
+  try {
+    g_autoptr(GstBuffer) sample_buf = nullptr;
+    g_autoptr(GstCaps) sample_caps = nullptr;
+    if (sample_has_tensor_list(bundle)) {
+      if (allow_zero_copy && try_collect_shared_bundle_backing(bundle, &sample_buf, &sample_caps)) {
+        if (bundle.payload_type == PayloadType::Tensor ||
+            bundle.media_type == "application/vnd.simaai.tensor") {
+          // This is an owned parent-retaining envelope, not the held source.
+          // Reauthoring public subset/order descriptors is a legacy boundary and
+          // must retire the immutable publication before attaching new views.
+          if (!simaai::gst::tensor_buffer_materialize_publication(sample_buf, err)) {
+            return {};
+          }
+          TensorList source_views = bundle.tensors;
+          std::vector<int> memory_indices;
+          memory_indices.reserve(source_views.size());
+          for (auto& tensor : source_views) {
+            const int memory_index = tensor_source_memory_index(tensor, sample_buf);
+            if (memory_index < 0) {
+              if (err) {
+                *err = "tensor-set shared view references invalid source memory index";
+              }
+              return {};
+            }
+            tensor.route.memory_index = memory_index;
+            memory_indices.push_back(memory_index);
+          }
+          gst_clear_caps(&sample_caps);
+          if (!build_tensor_set_envelope_caps(bundle, &sample_caps, err) ||
+              !attach_public_tensor_views(sample_buf, source_views, memory_indices, err)) {
+            return {};
+          }
+        }
+        if (sample_debug_enabled() && sample_buf) {
+          std::fprintf(stderr, "[SAMPLE] tensor-set reusing shared backing buffer bytes=%zu\n",
+                       static_cast<size_t>(gst_buffer_get_size(sample_buf)));
+        }
+        // Plan 1: framework owns preproc_axis_perm. Plugin-written meta on the
+        // shared backing buffer carries geometry/affine/flags but never
+        // axis_perm; merge the user-resolved layout_convert.perm onto it
+        // here without overwriting plugin-authored fields.
+        for (const Tensor& t : bundle.tensors) {
+          if (t.semantic.preprocess.has_value() && t.semantic.preprocess->has_axis_perm()) {
+            (void)merge_simaai_preprocess_axis_perm(sample_buf, t.semantic.preprocess->axis_perm);
+            break;
+          }
+        }
+      } else if (bundle.tensors.size() == 1U && bundle.fields.empty()) {
+        Sample first_field = tensor_field_with_envelope(bundle.tensors.front(), bundle);
+
+        SampleSpec direct_spec;
+        std::string direct_err;
+        if (!derive_field_spec(first_field, &direct_spec, &direct_err)) {
+          if (err) {
+            *err = direct_err.empty() ? "Sample single tensor field spec failed" : direct_err;
+          }
           return {};
         }
-        TensorList source_views = bundle.tensors;
-        std::vector<int> memory_indices;
-        memory_indices.reserve(source_views.size());
-        for (auto& tensor : source_views) {
-          const int memory_index = tensor_source_memory_index(tensor, sample_buf);
-          if (memory_index < 0) {
-            gst_buffer_unref(sample_buf);
-            if (sample_caps) {
-              gst_caps_unref(sample_caps);
-            }
+        const Tensor& tensor = bundle.tensors.front();
+        const bool dense_cpu_tensor = direct_spec.kind == SampleMediaKind::Tensor &&
+                                      tensor.is_dense() && !tensor.semantic.tess &&
+                                      tensor.storage &&
+                                      (tensor.storage->kind == StorageKind::CpuOwned ||
+                                       tensor.storage->kind == StorageKind::CpuExternal);
+        if (dense_cpu_tensor && !tensor.is_contiguous()) {
+          // The generic tensor adapter copies a flat byte span. Use the existing
+          // logical materializer for strided CPU views, exactly as for a tensor list.
+          // This replaces that copy; it does not add a second payload allocation.
+          if (!build_materialized_tensor_set_backing(bundle, &sample_buf, &sample_caps,
+                                                     &direct_err)) {
+            if (err)
+              *err = direct_err;
+            return {};
+          }
+        } else {
+          sample_buf =
+              buffer_from_tensor_or_copy(first_field, direct_spec, &direct_err, allow_zero_copy);
+          if (!sample_buf) {
             if (err) {
-              *err = "tensor-set shared view references invalid source memory index";
+              *err = direct_err.empty() ? "Sample single tensor buffer materialization failed"
+                                        : direct_err;
             }
             return {};
           }
-          tensor.route.memory_index = memory_index;
-          memory_indices.push_back(memory_index);
+          if (!direct_spec.caps_string.empty()) {
+            sample_caps = gst_caps_from_string(direct_spec.caps_string.c_str());
+          }
+          if (dense_cpu_tensor) {
+            // CPU wrapping exposes the selected view at offset zero, even when its
+            // allocation starts earlier. Describe that actual carrier, not retained
+            // producer offsets. The holder keeps the original allocation alive.
+            const std::string segment = !tensor_runtime_segment_name(tensor).empty()
+                                            ? tensor_runtime_segment_name(tensor)
+                                            : "memory";
+            const std::vector<TensorSetSegmentMaterialization> carriers{
+                {segment, sample_buf, gst_buffer_get_size(sample_buf)}};
+            TensorBufferView descriptor;
+            if (gst_buffer_n_memory(sample_buf) != 1U ||
+                !tensor_buffer_descriptor_from_materialized_tensor_set(bundle.tensors, carriers,
+                                                                       &descriptor, &direct_err) ||
+                !attach_tensor_set_meta_from_descriptor_view_impl(sample_buf, descriptor,
+                                                                  &direct_err)) {
+              if (err)
+                *err = direct_err.empty() ? "Sample single CPU tensor has no unique carrier"
+                                          : direct_err;
+              return {};
+            }
+          }
         }
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-          sample_caps = nullptr;
+        if (sample_debug_enabled()) {
+          std::fprintf(stderr, "[SAMPLE] tensor-set direct single-tensor backing bytes=%zu\n",
+                       static_cast<size_t>(gst_buffer_get_size(sample_buf)));
         }
-        if (!build_tensor_set_envelope_caps(bundle, &sample_caps, err) ||
-            !attach_public_tensor_views(sample_buf, source_views, memory_indices, err)) {
-          gst_buffer_unref(sample_buf);
-          if (sample_caps) {
-            gst_caps_unref(sample_caps);
+      } else {
+        std::string backing_err;
+        bool built = false;
+        if (allow_zero_copy) {
+          built = try_build_multi_source_tensor_set_backing(bundle, &sample_buf, &sample_caps,
+                                                            &backing_err);
+        }
+        // Zero-copy is a preference for CPU inputs, but a DMA sibling must
+        // never be materialized implicitly when the shared envelope cannot fit.
+        if (!built && (!allow_zero_copy || !sample_has_dmabuf_memory(bundle))) {
+          if (const auto packed_parent = packed_tensor_set_parent_segment_name(bundle)) {
+            built = build_packed_tensor_set_backing(bundle, *packed_parent, &sample_buf,
+                                                    &sample_caps, &backing_err);
+          } else {
+            built = build_materialized_tensor_set_backing(bundle, &sample_buf, &sample_caps,
+                                                          &backing_err);
+          }
+        }
+        if (!built) {
+          if (err) {
+            *err = backing_err.empty() ? "Sample tensor-set backing failed" : backing_err;
           }
           return {};
         }
       }
-      if (sample_debug_enabled() && sample_buf) {
-        std::fprintf(stderr, "[SAMPLE] tensor-set reusing shared backing buffer bytes=%zu\n",
-                     static_cast<size_t>(gst_buffer_get_size(sample_buf)));
+    } else {
+      assembling_field = true;
+      std::string segmented_err;
+      if (build_segmented_bundle_backing(bundle, &sample_buf, &sample_caps, &segmented_err,
+                                         allow_zero_copy)) {
+        if (sample_debug_enabled() && sample_buf) {
+          std::fprintf(stderr, "[SAMPLE] bundle materialized segmented backing bytes=%zu\n",
+                       static_cast<size_t>(gst_buffer_get_size(sample_buf)));
+        }
+      } else if (allow_zero_copy &&
+                 try_collect_shared_bundle_backing(bundle, &sample_buf, &sample_caps)) {
+        if (sample_debug_enabled() && sample_buf) {
+          std::fprintf(stderr, "[SAMPLE] bundle reusing shared backing buffer bytes=%zu\n",
+                       static_cast<size_t>(gst_buffer_get_size(sample_buf)));
+        }
+      } else {
+        sample_buf = gst_buffer_new();
       }
-      // Plan 1: framework owns preproc_axis_perm. Plugin-written meta on the
-      // shared backing buffer carries geometry/affine/flags but never
-      // axis_perm; merge the user-resolved layout_convert.perm onto it
-      // here without overwriting plugin-authored fields.
+    }
+    if (!sample_buf) {
+      if (err)
+        *err = "Sample buffer allocation failed";
+      return {};
+    }
+    assembling_field = false;
+    if (!make_bundle_buffer_writable(sample_buf, /*field=*/false, err)) {
+      return {};
+    }
+
+    if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
       for (const Tensor& t : bundle.tensors) {
-        if (t.semantic.preprocess.has_value() && t.semantic.preprocess->has_axis_perm()) {
-          (void)merge_simaai_preprocess_axis_perm(sample_buf, t.semantic.preprocess->axis_perm);
+        if (t.semantic.preprocess.has_value()) {
+          if (!has_simaai_preprocess_meta(sample_buf)) {
+            (void)write_simaai_preprocess_meta(sample_buf, *t.semantic.preprocess);
+          }
+          if (t.semantic.preprocess->has_axis_perm()) {
+            (void)merge_simaai_preprocess_axis_perm(sample_buf, t.semantic.preprocess->axis_perm);
+          }
           break;
         }
       }
-    } else if (bundle.tensors.size() == 1U && bundle.fields.empty()) {
-      Sample first_field = tensor_field_with_envelope(bundle.tensors.front(), bundle);
+    }
 
-      SampleSpec direct_spec;
-      std::string direct_err;
-      if (!derive_field_spec(first_field, &direct_spec, &direct_err)) {
-        if (err) {
-          *err = direct_err.empty() ? "Sample single tensor field spec failed" : direct_err;
-        }
-        return {};
+    if (bundle.media_type == "video/x-raw") {
+      Sample first_field;
+      bool have_first_field = false;
+      if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
+        first_field = tensor_field_with_envelope(bundle.tensors.front(), bundle);
+        have_first_field = true;
+      } else if (!bundle.fields.empty()) {
+        first_field = bundle.fields.front();
+        have_first_field = true;
       }
-      const Tensor& tensor = bundle.tensors.front();
-      const bool dense_cpu_tensor = direct_spec.kind == SampleMediaKind::Tensor &&
-                                    tensor.is_dense() && !tensor.semantic.tess && tensor.storage &&
-                                    (tensor.storage->kind == StorageKind::CpuOwned ||
-                                     tensor.storage->kind == StorageKind::CpuExternal);
-      if (dense_cpu_tensor && !tensor.is_contiguous()) {
-        // The generic tensor adapter copies a flat byte span. Use the existing
-        // logical materializer for strided CPU views, exactly as for a tensor list.
-        // This replaces that copy; it does not add a second payload allocation.
-        if (!build_materialized_tensor_set_backing(bundle, &sample_buf, &sample_caps,
-                                                   &direct_err)) {
-          if (err)
-            *err = direct_err;
-          return {};
-        }
-      } else {
-        sample_buf =
-            buffer_from_tensor_or_copy(first_field, direct_spec, &direct_err, allow_zero_copy);
-        if (!sample_buf) {
+
+      if (have_first_field) {
+        SampleSpec outer_spec;
+        std::string outer_spec_err;
+        if (!derive_field_spec(first_field, &outer_spec, &outer_spec_err)) {
           if (err) {
-            *err = direct_err.empty() ? "Sample single tensor buffer materialization failed"
-                                      : direct_err;
+            *err = outer_spec_err.empty() ? "Sample outer video caps missing" : outer_spec_err;
           }
           return {};
         }
-        if (!direct_spec.caps_string.empty()) {
-          sample_caps = gst_caps_from_string(direct_spec.caps_string.c_str());
+        // A DMA Tensor may have tensor caps even though this application boundary
+        // explicitly interprets its unchanged allocation as an image.
+        if (!sample_caps || gst_caps_is_empty(sample_caps) || gst_caps_is_any(sample_caps) ||
+            !gst_structure_has_name(gst_caps_get_structure(sample_caps, 0), "video/x-raw")) {
+          gst_clear_caps(&sample_caps);
+          sample_caps = gst_caps_from_string(outer_spec.caps_string.c_str());
         }
-        if (dense_cpu_tensor) {
-          // CPU wrapping exposes the selected view at offset zero, even when its
-          // allocation starts earlier. Describe that actual carrier, not retained
-          // producer offsets. The holder keeps the original allocation alive.
-          const std::string segment = !tensor_runtime_segment_name(tensor).empty()
-                                          ? tensor_runtime_segment_name(tensor)
-                                          : "memory";
-          const std::vector<TensorSetSegmentMaterialization> carriers{
-              {segment, sample_buf, gst_buffer_get_size(sample_buf)}};
-          TensorBufferView descriptor;
-          if (gst_buffer_n_memory(sample_buf) != 1U ||
-              !tensor_buffer_descriptor_from_materialized_tensor_set(bundle.tensors, carriers,
-                                                                     &descriptor, &direct_err) ||
-              !attach_tensor_set_meta_from_descriptor_view_impl(sample_buf, descriptor,
-                                                                &direct_err)) {
-            gst_buffer_unref(sample_buf);
-            if (sample_caps)
-              gst_caps_unref(sample_caps);
-            if (err)
-              *err = direct_err.empty() ? "Sample single CPU tensor has no unique carrier"
-                                        : direct_err;
-            return {};
+        std::string outer_meta_err;
+        const GstVideoMeta* native_video = allow_zero_copy && sample_has_dmabuf_memory(first_field)
+                                               ? gst_buffer_get_video_meta(sample_buf)
+                                               : nullptr;
+        // A shared DMA carrier keeps the producer's physical layout and span;
+        // logical Tensor views remain in the TensorSet descriptor. Reauthoring
+        // GstVideoMeta here can shrink padding or rebase multi-memory planes.
+        if (!native_video && !attach_video_meta(&sample_buf, outer_spec, &outer_meta_err)) {
+          if (err) {
+            *err =
+                outer_meta_err.empty() ? "Sample outer video meta attach failed" : outer_meta_err;
           }
+          return {};
         }
+      }
+    }
+
+    GstCustomMeta* meta = gst_buffer_get_custom_meta(sample_buf, kSampleMetaName);
+    if (!meta) {
+      meta = gst_buffer_add_custom_meta(sample_buf, kSampleMetaName);
+    }
+    GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
+    if (!s) {
+      if (err)
+        *err = "Sample meta attach failed";
+      return {};
+    }
+    auto* identity = ensure_sima_meta_fields(sample_buf, bundle, nullptr, "bundle");
+    if (!identity) {
+      if (err)
+        *err = "Sample outer metadata write failed";
+      return {};
+    }
+    // Empty maps clear stale attributes on reused envelopes.
+    if (!gst_internal::write_attributes_to_structure(identity, bundle.attributes)) {
+      if (err) {
+        *err = "Sample outer attributes attach failed";
+      }
+      return {};
+    }
+
+    if (sample_has_tensor_list(bundle)) {
+      gst_structure_remove_field(s, "fields");
+      if (!simaai::gst::tensor_buffer_has_canonical_meta(sample_buf)) {
+        attach_tensor_set_meta_from_tensors(sample_buf, bundle.tensors);
       }
       if (sample_debug_enabled()) {
-        std::fprintf(stderr, "[SAMPLE] tensor-set direct single-tensor backing bytes=%zu\n",
-                     static_cast<size_t>(gst_buffer_get_size(sample_buf)));
+        std::string accessor_err;
+        simaai::scheduler::client::TensorBufferView diagnostic_view;
+        const bool accessor_valid = simaai::scheduler::client::tensor_buffer_create_view(
+            sample_buf, nullptr, &diagnostic_view, &accessor_err);
+        std::fprintf(
+            stderr,
+            "[SAMPLE] tensor-set final buffer memories=%u bytes=%zu accessor_ok=%d err=%s\n",
+            static_cast<unsigned>(gst_buffer_n_memory(sample_buf)),
+            static_cast<size_t>(gst_buffer_get_size(sample_buf)), accessor_valid ? 1 : 0,
+            accessor_err.empty() ? "<empty>" : accessor_err.c_str());
       }
     } else {
-      std::string backing_err;
-      bool built = false;
-      if (allow_zero_copy) {
-        built = try_build_multi_source_tensor_set_backing(bundle, &sample_buf, &sample_caps,
-                                                          &backing_err);
-      }
-      // Zero-copy is a preference for CPU inputs, but a DMA sibling must
-      // never be materialized implicitly when the shared envelope cannot fit.
-      if (!built && (!allow_zero_copy || !sample_has_dmabuf_memory(bundle))) {
-        if (const auto packed_parent = packed_tensor_set_parent_segment_name(bundle)) {
-          built = build_packed_tensor_set_backing(bundle, *packed_parent, &sample_buf, &sample_caps,
-                                                  &backing_err);
-        } else {
-          built = build_materialized_tensor_set_backing(bundle, &sample_buf, &sample_caps,
-                                                        &backing_err);
+      assembling_field = true;
+      g_auto(GValue) list = G_VALUE_INIT;
+      g_value_init(&list, GST_TYPE_LIST);
+
+      for (const auto& field : bundle.fields) {
+        SampleSpec spec;
+        std::string caps_err;
+        if (!derive_field_spec(field, &spec, &caps_err)) {
+          if (err)
+            *err = caps_err.empty() ? "Sample field caps missing" : caps_err;
+          return {};
+        }
+
+        std::string field_err;
+        g_autoptr(GstBuffer) buf =
+            buffer_from_tensor_or_copy(field, spec, &field_err, allow_zero_copy);
+        if (!buf) {
+          if (err)
+            *err = field_err.empty() ? "Sample field buffer failed" : field_err;
+          return {};
+        }
+        if (sample_debug_enabled()) {
+          std::fprintf(stderr, "[SAMPLE] field name=%s caps_string=%s\n",
+                       !field.stream_label.empty()
+                           ? field.stream_label.c_str()
+                           : (field.segment_name.empty() ? "field" : field.segment_name.c_str()),
+                       spec.caps_string.empty() ? "<empty>" : spec.caps_string.c_str());
+        }
+        if (sample_bytes_enabled()) {
+          const size_t buf_bytes = static_cast<size_t>(gst_buffer_get_size(buf));
+          std::fprintf(stderr, "[SAMPLE] bundle field=%s buffer-bytes=%zu\n",
+                       !field.stream_label.empty()
+                           ? field.stream_label.c_str()
+                           : (field.segment_name.empty() ? "field" : field.segment_name.c_str()),
+                       buf_bytes);
+        }
+        if (!make_bundle_buffer_writable(buf, /*field=*/true, err)) {
+          return {};
+        }
+        const char* buffer_name =
+            !field.segment_name.empty()
+                ? field.segment_name.c_str()
+                : (!field.stream_label.empty() ? field.stream_label.c_str() : "field");
+        auto* field_identity = ensure_sima_meta_fields(buf, bundle, &field, buffer_name);
+        if (!field_identity) {
+          if (err)
+            *err = "Sample field metadata write failed";
+          return {};
+        }
+        if (!gst_internal::write_attributes_to_structure(field_identity, field.attributes)) {
+          if (err) {
+            *err = "Sample field attributes attach failed";
+          }
+          return {};
+        }
+
+        if (!add_field_to_list(&list, field, buf, buffer_name, spec.caps_string.c_str())) {
+          if (err)
+            *err = "Sample meta field insert failed";
+          return {};
         }
       }
-      if (!built) {
-        if (err) {
-          *err = backing_err.empty() ? "Sample tensor-set backing failed" : backing_err;
-        }
-        return {};
-      }
+      assembling_field = false;
+      gst_structure_set_value(s, "fields", &list);
     }
-  } else {
-    GstBuffer* shared_buffer = nullptr;
-    GstCaps* shared_caps = nullptr;
-    std::string segmented_err;
-    if (build_segmented_bundle_backing(bundle, &sample_buf, &sample_caps, &segmented_err,
-                                       allow_zero_copy)) {
-      if (sample_debug_enabled() && sample_buf) {
-        std::fprintf(stderr, "[SAMPLE] bundle materialized segmented backing bytes=%zu\n",
-                     static_cast<size_t>(gst_buffer_get_size(sample_buf)));
-      }
-    } else if (allow_zero_copy &&
-               try_collect_shared_bundle_backing(bundle, &shared_buffer, &shared_caps)) {
-      sample_buf = gst_buffer_ref(shared_buffer);
-      gst_buffer_unref(shared_buffer);
-      sample_caps = shared_caps;
-      if (sample_debug_enabled() && sample_buf) {
-        std::fprintf(stderr, "[SAMPLE] bundle reusing shared backing buffer bytes=%zu\n",
-                     static_cast<size_t>(gst_buffer_get_size(sample_buf)));
-      }
-    } else {
-      sample_buf = gst_buffer_new();
-    }
-  }
-  if (!sample_buf) {
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
-    if (err)
-      *err = "Sample buffer allocation failed";
-    return {};
-  }
-  if (!gst_buffer_is_writable(sample_buf)) {
-    GstBuffer* sample_buf_before_writable = gst_buffer_ref(sample_buf);
-    sample_buf = gst_buffer_make_writable(sample_buf);
-    if (!sample_buf) {
-      gst_buffer_unref(sample_buf_before_writable);
-      if (sample_caps) {
-        gst_caps_unref(sample_caps);
-      }
-      if (err) {
-        *err = "Sample buffer not writable";
-      }
+
+    g_autoptr(GstSample) sample = gst_sample_new(sample_buf, sample_caps, nullptr, nullptr);
+    if (!sample) {
+      if (err)
+        *err = "Sample wrap failed";
       return {};
     }
-    std::string sample_meta_err;
-    if (!restore_preprocess_meta_after_make_writable(sample_buf, sample_buf_before_writable,
-                                                     &sample_meta_err)) {
-      gst_buffer_unref(sample_buf_before_writable);
-      gst_buffer_unref(sample_buf);
-      if (sample_caps) {
-        gst_caps_unref(sample_caps);
-      }
-      if (err) {
-        *err = sample_meta_err.empty() ? "Sample buffer preprocess meta restore failed"
-                                       : sample_meta_err;
-      }
-      return {};
-    }
-    gst_buffer_unref(sample_buf_before_writable);
-  }
-
-  if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
-    for (const Tensor& t : bundle.tensors) {
-      if (t.semantic.preprocess.has_value()) {
-        if (!has_simaai_preprocess_meta(sample_buf)) {
-          (void)write_simaai_preprocess_meta(sample_buf, *t.semantic.preprocess);
-        }
-        if (t.semantic.preprocess->has_axis_perm()) {
-          (void)merge_simaai_preprocess_axis_perm(sample_buf, t.semantic.preprocess->axis_perm);
-        }
-        break;
+    if (allow_zero_copy) {
+      std::vector<std::shared_ptr<void>> loans;
+      collect_zero_copy_loans_from_sample(bundle, &loans);
+      for (const auto& loan : loans) {
+        attach_zero_copy_loan_to_gst_buffer_local(gst_sample_get_buffer(sample), loan);
+        attach_zero_copy_loan_to_gst_sample_local(sample, loan);
       }
     }
-  }
-
-  if (bundle.media_type == "video/x-raw") {
-    Sample first_field;
-    bool have_first_field = false;
-    if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
-      first_field = tensor_field_with_envelope(bundle.tensors.front(), bundle);
-      have_first_field = true;
-    } else if (!bundle.fields.empty()) {
-      first_field = bundle.fields.front();
-      have_first_field = true;
-    }
-
-    if (have_first_field) {
-      SampleSpec outer_spec;
-      std::string outer_spec_err;
-      if (!derive_field_spec(first_field, &outer_spec, &outer_spec_err)) {
-        gst_buffer_unref(sample_buf);
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
-        if (err) {
-          *err = outer_spec_err.empty() ? "Sample outer video caps missing" : outer_spec_err;
-        }
-        return {};
-      }
-      // A DMA Tensor may have tensor caps even though this application boundary
-      // explicitly interprets its unchanged allocation as an image.
-      if (!sample_caps || gst_caps_is_empty(sample_caps) || gst_caps_is_any(sample_caps) ||
-          !gst_structure_has_name(gst_caps_get_structure(sample_caps, 0), "video/x-raw")) {
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
-        sample_caps = gst_caps_from_string(outer_spec.caps_string.c_str());
-      }
-      std::string outer_meta_err;
-      const GstVideoMeta* native_video = allow_zero_copy && sample_has_dmabuf_memory(first_field)
-                                             ? gst_buffer_get_video_meta(sample_buf)
-                                             : nullptr;
-      // A shared DMA carrier keeps the producer's physical layout and span;
-      // logical Tensor views remain in the TensorSet descriptor. Reauthoring
-      // GstVideoMeta here can shrink padding or rebase multi-memory planes.
-      if (!native_video && !attach_video_meta(&sample_buf, outer_spec, &outer_meta_err)) {
-        gst_buffer_unref(sample_buf);
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
-        if (err) {
-          *err = outer_meta_err.empty() ? "Sample outer video meta attach failed" : outer_meta_err;
-        }
-        return {};
-      }
-    }
-  }
-
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(sample_buf, kSampleMetaName);
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(sample_buf, kSampleMetaName);
-  }
-  GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s) {
-    gst_buffer_unref(sample_buf);
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
-    if (err)
-      *err = "Sample meta attach failed";
-    return {};
-  }
-  const std::optional<int64_t> bundle_input_seq =
-      bundle.input_seq >= 0 ? std::optional<int64_t>(bundle.input_seq) : std::nullopt;
-  const std::optional<int64_t> bundle_orig_input_seq =
-      bundle.orig_input_seq >= 0 ? std::optional<int64_t>(bundle.orig_input_seq) : bundle_input_seq;
-  ensure_sima_meta_fields(
-      sample_buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-      bundle_input_seq, bundle_orig_input_seq,
-      bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-      std::optional<std::string>("bundle"));
-  // Bundle policy: outer attributes live on GstSimaMeta, where every read path expects them;
-  // child attributes remain on their own buffers. Writing unconditionally also clears stale
-  // attributes on a reused destination.
-  if (!gst_internal::write_attributes(sample_buf, bundle.attributes)) {
-    gst_buffer_unref(sample_buf);
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
+    return std::shared_ptr<void>(g_steal_pointer(&sample),
+                                 [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
+  } catch (const NeatError&) {
+    throw;
+  } catch (const std::runtime_error& e) {
     if (err) {
-      *err = "Sample outer attributes attach failed";
+      *err = assembling_field ? "Sample field assembly failed" : "Sample outer assembly failed";
+      if (*e.what())
+        err->append(": ").append(e.what());
     }
     return {};
   }
-
-  if (sample_has_tensor_list(bundle)) {
-    gst_structure_remove_field(s, "fields");
-    if (!simaai::gst::tensor_buffer_has_canonical_meta(sample_buf)) {
-      attach_tensor_set_meta_from_tensors(sample_buf, bundle.tensors);
-    }
-    if (sample_debug_enabled()) {
-      std::string accessor_err;
-      simaai::scheduler::client::TensorBufferView diagnostic_view;
-      const bool accessor_valid = simaai::scheduler::client::tensor_buffer_create_view(
-          sample_buf, nullptr, &diagnostic_view, &accessor_err);
-      std::fprintf(stderr,
-                   "[SAMPLE] tensor-set final buffer memories=%u bytes=%zu accessor_ok=%d err=%s\n",
-                   static_cast<unsigned>(gst_buffer_n_memory(sample_buf)),
-                   static_cast<size_t>(gst_buffer_get_size(sample_buf)), accessor_valid ? 1 : 0,
-                   accessor_err.empty() ? "<empty>" : accessor_err.c_str());
-    }
-  } else {
-    GValue list = G_VALUE_INIT;
-    g_value_init(&list, GST_TYPE_LIST);
-
-    for (const auto& field : bundle.fields) {
-      SampleSpec spec;
-      std::string caps_err;
-      if (!derive_field_spec(field, &spec, &caps_err)) {
-        gst_buffer_unref(sample_buf);
-        if (err)
-          *err = caps_err.empty() ? "Sample field caps missing" : caps_err;
-        return {};
-      }
-
-      std::string field_err;
-      GstBuffer* buf = buffer_from_tensor_or_copy(field, spec, &field_err, allow_zero_copy);
-      if (!buf) {
-        gst_buffer_unref(sample_buf);
-        if (err)
-          *err = field_err.empty() ? "Sample field buffer failed" : field_err;
-        return {};
-      }
-      if (sample_debug_enabled()) {
-        std::fprintf(stderr, "[SAMPLE] field name=%s caps_string=%s\n",
-                     !field.stream_label.empty()
-                         ? field.stream_label.c_str()
-                         : (field.segment_name.empty() ? "field" : field.segment_name.c_str()),
-                     spec.caps_string.empty() ? "<empty>" : spec.caps_string.c_str());
-      }
-      if (sample_bytes_enabled()) {
-        const size_t buf_bytes = static_cast<size_t>(gst_buffer_get_size(buf));
-        std::fprintf(stderr, "[SAMPLE] bundle field=%s buffer-bytes=%zu\n",
-                     !field.stream_label.empty()
-                         ? field.stream_label.c_str()
-                         : (field.segment_name.empty() ? "field" : field.segment_name.c_str()),
-                     buf_bytes);
-      }
-      GstBuffer* field_buf_before_writable = gst_buffer_ref(buf);
-      buf = gst_buffer_make_writable(buf);
-      if (!buf) {
-        gst_buffer_unref(field_buf_before_writable);
-        gst_buffer_unref(sample_buf);
-        if (err)
-          *err = "Sample field buffer not writable";
-        return {};
-      }
-      std::string field_meta_err;
-      if (!restore_preprocess_meta_after_make_writable(buf, field_buf_before_writable,
-                                                       &field_meta_err)) {
-        gst_buffer_unref(field_buf_before_writable);
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
-        if (err) {
-          *err = field_meta_err.empty() ? "Sample field preprocess meta restore failed"
-                                        : field_meta_err;
-        }
-        return {};
-      }
-      gst_buffer_unref(field_buf_before_writable);
-
-      const std::string buffer_name =
-          !field.segment_name.empty()
-              ? field.segment_name
-              : (!field.stream_label.empty() ? field.stream_label : std::string("field"));
-      const std::optional<int64_t> field_input_seq =
-          bundle.input_seq >= 0
-              ? std::optional<int64_t>(bundle.input_seq)
-              : (field.input_seq >= 0 ? std::optional<int64_t>(field.input_seq) : std::nullopt);
-      const std::optional<int64_t> field_orig_input_seq =
-          bundle.orig_input_seq >= 0
-              ? std::optional<int64_t>(bundle.orig_input_seq)
-              : (field.orig_input_seq >= 0 ? std::optional<int64_t>(field.orig_input_seq)
-                                           : field_input_seq);
-      update_simaai_meta_fields(
-          buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-          field_input_seq, field_orig_input_seq,
-          bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-          buffer_name);
-      ensure_sima_meta_fields(
-          buf, bundle.frame_id >= 0 ? std::optional<int64_t>(bundle.frame_id) : std::nullopt,
-          field_input_seq, field_orig_input_seq,
-          bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
-          std::optional<std::string>(buffer_name));
-      if (!gst_internal::write_attributes(buf, field.attributes)) {
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
-        g_value_unset(&list);
-        if (err) {
-          *err = "Sample field attributes attach failed";
-        }
-        return {};
-      }
-
-      Sample field_with_caps = field;
-      field_with_caps.caps_string = spec.caps_string;
-      if (!add_field_to_list(&list, field_with_caps, buf, buffer_name)) {
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
-        if (err)
-          *err = "Sample meta field insert failed";
-        return {};
-      }
-      gst_buffer_unref(buf);
-    }
-    gst_structure_set_value(s, "fields", &list);
-    g_value_unset(&list);
-  }
-
-  GstSample* sample = gst_sample_new(sample_buf, sample_caps, nullptr, nullptr);
-  gst_buffer_unref(sample_buf);
-  if (sample_caps) {
-    gst_caps_unref(sample_caps);
-  }
-  if (!sample) {
-    if (err)
-      *err = "Sample wrap failed";
-    return {};
-  }
-  if (allow_zero_copy) {
-    std::vector<std::shared_ptr<void>> loans;
-    collect_zero_copy_loans_from_sample(bundle, &loans);
-    for (const auto& loan : loans) {
-      attach_zero_copy_loan_to_gst_buffer_local(gst_sample_get_buffer(sample), loan);
-      attach_zero_copy_loan_to_gst_sample_local(sample, loan);
-    }
-  }
-  auto holder = std::shared_ptr<void>(
-      gst_sample_ref(sample), [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
-  gst_sample_unref(sample);
-  return holder;
 }
 
 std::shared_ptr<void> tensor_to_gst_envelope_holder(const Tensor& tensor, std::string* err) {

@@ -115,7 +115,6 @@ void dynamic_preproc(const std::string& mode, bool benchmark) {
   options.output_dtype = "EVXX_INT8";
   options.scaling_type = "BILINEAR";
   options.padding_type = "CENTER";
-  options.next_cpu = "APU";
   options.upstream_name = "decoder";
   options.num_buffers = 4;
   options.q_scale = 0.25;
@@ -281,7 +280,6 @@ int main(int argc, char** argv) {
     pre_opt.output_dtype = "EVXX_INT8";
     pre_opt.scaling_type = "BILINEAR";
     pre_opt.padding_type = "CENTER";
-    pre_opt.next_cpu = "APU";
     pre_opt.upstream_name = "decoder";
     pre_opt.num_buffers = src_opt.pool_min_buffers;
     pre_opt.set_slice_shape({32, 128, 3});

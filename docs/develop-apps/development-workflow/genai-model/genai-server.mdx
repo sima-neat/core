@@ -77,7 +77,9 @@ Calling `stop()` also removes every registered model; add the models again
 before restarting the same server object.
 `start()` waits until the server is listening. If the configured port is busy,
 it raises an exception and keeps the registered models. Retry once the port is
-free, or create a new server to use a different port.
+free, or create a new server to use a different port. If `stop()` is called
+during warm-up, the warm-up inference still finishes; then `start()` raises an
+exception and `serve()` returns, both without listening.
 
 `GenAIServer` does not provide authentication or TLS termination, and it allows
 CORS requests from any origin. Bind it only to a trusted interface or place it
@@ -164,7 +166,8 @@ data URI such as `data:image/jpeg;base64,...`. Image decoding requires a Neat
 build with OpenCV support.
 
 Prompts that leave no room for a reply return `context_length_exceeded`
-(HTTP 400, or an SSE error after streaming begins). Generation that reaches
+(HTTP 400; after streaming begins, an SSE error, or on Ollama-compatible routes
+a final NDJSON line with `"done": true` and `code`). Generation that reaches
 the context or output-token limit returns `finish_reason: "length"`.
 Normal completion returns `"stop"`. Send the full message history with each
 chat request.
@@ -308,12 +311,26 @@ curl http://<modalix-ip>:9998/stop \
   -d '{"model": "llm"}'
 ```
 
-Omit `model` to cancel all active streams. This HTTP route cancels active
-streaming generation; it does not cancel synchronous requests or stop the
-server process. Call `server.stop()` from the owning application to stop a
-server started with `server.start()`.
+Omit `model` or send an empty body to cancel all active streams. `POST /stop`
+does not cancel synchronous requests or stop the server. A connected
+OpenAI-compatible chat or text completion stream that is cancelled receives
+a `request_cancelled` error event followed by `[DONE]`. A cancelled audio stream
+ends with an `audio.transcription.done` or `audio.translation.done` event with
+`finish_reason: "interrupted"` and `[DONE]`, and an Ollama-compatible `/api/*`
+stream with a final line with `"done": true` and `"done_reason": "interrupted"`.
 
-A cancelled OpenAI-compatible chat or text completion stream sends a `request_cancelled` error event followed by `[DONE]`.
+If a write fails because a streaming client has disconnected, the server
+cancels only that stream. The server may not detect the disconnect until
+it tries to write.
+
+For a background server started with `server.start()`, call `server.stop()`
+from the owning application. It requests cancellation of active streams
+before waiting for the background server to finish. Synchronous requests
+are not cancelled. For blocking C++ `serve()`, call `server.stop()` from
+another thread once `serve()` has been called, then wait for `serve()` to
+return and join its calling thread before restarting or destroying the server.
+Wait the same way for a `start()` call that runs on another thread. Serialize lifecycle
+operations from the owning application.
 
 ## LoRA adapter switching
 
@@ -343,13 +360,24 @@ supported for ASR, speculative-decoding packages, or permanently merged
 
 ## Errors
 
-- HTTP 400 for invalid input, such as a missing `model` or audio `file`.
+- HTTP 400 before streaming for invalid input, such as malformed JSON, an
+  invalid `messages` or `prompt`, or a missing `model` or audio `file`.
   In generation requests, `cache_id` accepts a nonempty string or `null`.
 - HTTP 404 for an unknown served model.
 - HTTP 409 when cache management is requested while the model is busy.
 - HTTP 429 with error type `cache_capacity_error` for a new cache ID in a
   non-streaming request when every slot is assigned.
-- HTTP 500 for other parsing or execution errors before streaming begins.
+- HTTP 500 for other server or execution errors before streaming begins.
+
+Token limits must be integers from 0 to 65535 inclusive. The server checks
+every supplied limit, even when another field takes precedence. In order of
+precedence, it uses `max_tokens`, then `max_completion_tokens`, then
+`options.num_predict` on Ollama-compatible routes. Omit a limit or set it to
+`null` to skip that field. A selected value of 0 leaves the model default
+unchanged. On Ollama-compatible routes, `options.num_predict` also accepts `-1`
+and `-2`, and `options` may be `null`; these set no limit of their own, as if
+the field were omitted. Other negative values are not supported. The model
+context still limits generation.
 
 Before streaming starts, failures use a JSON envelope, for example
 `{"error":{"message":"...","type":"invalid_request_error"}}`. After a

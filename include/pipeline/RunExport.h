@@ -35,7 +35,7 @@ struct RunExportOptions {
   bool include_plugin_metrics = true;
   /// Include node metric rows that carry attribution metadata but no samples yet.
   bool include_empty_node_metrics = true;
-  /// Pretty-print indentation. 0 emits compact JSON.
+  /// Negative values emit one line. Values above 1024 fail the export.
   int indent = 2;
   /// Free-form string metadata copied to the top-level "metadata" object.
   std::vector<std::pair<std::string, std::string>> metadata;

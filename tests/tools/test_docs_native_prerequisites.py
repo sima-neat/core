@@ -34,14 +34,31 @@ def invoke(tmp_path, environment, *, fail=False):
     return result, [json.loads(line) for line in commands.read_text().splitlines()]
 
 
-def test_native_probe_precedes_both_examples_and_forces_recompile(tmp_path):
+def assert_skill_starter_builds(calls):
+    templates = ROOT / "distribution/skills/sima-neat/templates"
+    assert len(calls) == 4
+    for example, configure, build in zip(
+        ("graph-sync", "graph-async"), calls[::2], calls[1::2]
+    ):
+        assert configure[0] == "-S"
+        source_dir = Path(configure[1])
+        assert (source_dir / "CMakeLists.txt").samefile(templates / "CMakeLists.txt")
+        starter = templates / f"{example.replace('-', '_')}_main.cpp"
+        assert (source_dir / "main.cpp").samefile(starter)
+        build_dir = configure[configure.index("-B") + 1]
+        assert Path(build_dir).name == example
+        assert build[:2] == ["--build", build_dir]
+
+
+def test_native_probe_precedes_examples_and_forces_recompile(tmp_path):
     result, calls = invoke(tmp_path, "devkit")
     assert result.returncode == 0, result.stderr
-    assert len(calls) == 6
+    assert len(calls) == 10
     assert calls[0][0] == "-S" and calls[0][1].endswith("native-prerequisites")
     assert calls[1][0] == "--build" and "--clean-first" in calls[1]
     assert calls[2][1].endswith("hello-neat")
     assert calls[4][1].endswith("run-an-app")
+    assert_skill_starter_builds(calls[6:])
     source = ROOT / "tests/docs/native-prerequisites/CMakeLists.txt"
     assert "OBJECT headers.cpp" in source.read_text()
     assert "add_executable" not in source.read_text()
@@ -57,5 +74,6 @@ def test_native_header_failure_blocks_examples_with_preparation_diagnostic(tmp_p
 def test_sdk_build_does_not_run_native_probe(tmp_path):
     result, calls = invoke(tmp_path, "sdk")
     assert result.returncode == 0, result.stderr
-    assert len(calls) == 4
+    assert len(calls) == 8
     assert all("native-prerequisites" not in str(call) for call in calls)
+    assert_skill_starter_builds(calls[4:])

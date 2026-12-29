@@ -48,18 +48,16 @@
 <g id="code2" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 3 · Make bundle</text>
 <text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve">fields = [</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve">bundle = pyneat.Sample()</text>
 <text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve">    pyneat.make_tensor_sample(&quot;left&quot;, make_…</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve">bundle.append(pyneat.make_tensor_sample(&quot;le…</text>
 <text x="76" y="300" class="fmono fln">3</text>
-<text x="104" y="300" class="fmono fcode" xml:space="preserve">    pyneat.make_tensor_sample(&quot;right&quot;, make…</text>
-<text x="76" y="326" class="fmono fln">4</text>
-<text x="104" y="326" class="fmono fcode" xml:space="preserve">]</text>
+<text x="104" y="300" class="fmono fcode" xml:space="preserve">bundle.append(pyneat.make_tensor_sample(&quot;ri…</text>
 </g>
 <g id="code3" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 4 · Push and read</text>
 <text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve">if not run.push(fields):</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve">if not run.push([bundle]):</text>
 <text x="76" y="274" class="fmono fln">2</text>
 <text x="104" y="274" class="fmono fcode" xml:space="preserve">  raise RuntimeError(f&quot;push failed: {run.la…</text>
 <text x="76" y="300" class="fmono fln">3</text>

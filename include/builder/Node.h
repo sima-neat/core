@@ -9,13 +9,11 @@
  * the abstract `Node` base class that every concrete node implements, plus the small
  * vocabulary of metadata enums (`InputRole`, `NodeCapsBehavior`).
  *
- * Writing a custom Node is the framework's primary extension point — see "Building a custom
- * Node" (§0.10) of the design deep dive. The contract is small: implement `kind()`,
- * `caps_behavior()`, `backend_fragment()`, `element_names()`, and you're done.
+ * Writing a custom Node is the framework's primary extension point. Implement `kind()`,
+ * `caps_behavior()`, `backend_fragment()`, and `element_names()`.
  *
  * @see Graph for reusable graph fragments built from Nodes
  * @see Graph for how Nodes get composed into a pipeline
- * @see "Nodes: the building-block philosophy" (§0.10 of the design deep dive)
  */
 #pragma once
 
@@ -90,7 +88,6 @@ inline const char* node_caps_behavior_name(NodeCapsBehavior behavior) {
  * };
  * @endcode
  *
- * @see "Building a custom Node" (§0.10 of the design deep dive)
  * @ingroup builder
  */
 class Node {

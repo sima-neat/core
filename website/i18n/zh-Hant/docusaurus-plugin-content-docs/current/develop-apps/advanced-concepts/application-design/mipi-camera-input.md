@@ -75,9 +75,19 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 `videoconvert` 和 `jpegenc` 對於這次的單次除錯檢查來說，效果還不錯。當吞吐量很重要時，請將它們排除在模型管線之外。
 
+若您打算固定曝光、增益或白平衡，請列出相機支援的控制及其範圍。請將 `CAMERA` 設為 `cam -l` 列出的相機 ID，也就是您傳給 `camera_name` 的那一個：
+
+<ShellCommand prompt="devkit">
+cam -c "$CAMERA" --list-controls
+</ShellCommand>
+
+接著依照 [CameraInput 相機控制](/reference/nodes/camera-input#camera-controls)的說明，在 `CameraInputOptions` 中設定；該頁也列出兩部相機的量測結果。這些控制會在圖開始時套用；圖執行期間，Neat 無法變更或讀回它們。關閉自動曝光時，最初的影格可能在值生效之前擷取，之後亮度仍可能持續變化；在量測的相機上，請在啟動後等候約兩秒再依賴亮度。
+
 ## 建立原始的 MLA 煙霧圖
 
 從一個原始的 MLA 路線開始。它證明了在您新增特定模型的後處理之前，相機畫面是否已到達 CVU 預處理和 MLA 推論階段。
+
+這個相容性基本測試刻意啟用 `allow_cpu_fallback`，讓橋接器無法直接轉送相機的 DMA-BUF 時可以複製影格。如要檢查嚴格零拷貝模式，請省略這項設定。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -227,10 +237,10 @@ route.advanced_execution.postprocess_target = "DSP"
 
 | 模式 | 何時使用 | 行為 |
 |---|---|---|
-| 嚴格的零拷貝 | 您的 `libcamerasrc` 將每個影格以單一 DMA-BUF 傳遞（一般情況）。 | Neat 會將相機的 DMA-BUF 轉送至加速器階段，如果某個影格需要複製，則會失敗。 |
-| 自適應回退（明確選擇） | 您需要與影格並非各自為單一 DMA-BUF 的相機堆疊相容。 | Neat 會將此類影格複製到 CMA DMA-BUF 中，以便進行 CVU/MLA 傳遞，並且仍會直接轉送屬於單一 DMA-BUF 的影格。 |
+| 嚴格零拷貝 | `libcamerasrc` 將每個影格放在單一 DMA-BUF 中，且各平面依序相連。 | Neat 會直接轉送相機的 DMA-BUF，若影格需要複製則會失敗。 |
+| 自適應備援（須明確啟用） | 需要支援橋接器無法直接轉送的影格。 | Neat 只會將這些影格複製到 CMA DMA-BUF，供 CVU/MLA 使用。 |
 
-嚴格的零拷貝是框架的預設設定。Neat 從不擁有相機的記憶體：任何實體連續的 DMA-BUF 都是有效的 EV74 輸入，且當其來自 CMA 堆積或相機的連續擷取分配器（`videobuf2_dma_contig`）時，Neat 的 EV74 准入檢查會予以接受，因此不需要任何 `libcamerasrc` 屬性。僅將 `camera.allow_cpu_fallback = true` 設定為明確的相容性選項。回退複製是通往加速器管線的橋樑；它不是允許將 CPU 顏色轉換或縮放新增到熱路徑中的許可。
+預設使用嚴格零拷貝模式。不必設定 `libcamerasrc` 的屬性來選擇 Neat 記憶體。後續的 EV74 准入檢查仍會檢查 DMA-BUF 的匯出來源，例如 CMA 堆積或相機的連續擷取配置器（`videobuf2_dma_contig`）。只有需要此相容模式時，才設定 `camera.allow_cpu_fallback = true`。請勿在模型管線中使用 CPU 進行色彩轉換或縮放。
 
 在兩種模式下，Neat 都在相機功能設定之後，以及任何佇列之前，立即放置其私有記憶體橋接器。該橋接器透過 `GST_QUERY_ALLOCATION` 要求來源附加 `GstVideoMeta`，並將各平面在單一 DMA-BUF 中緊密相連的每個影格作為單一記憶體轉送，同時保留相機的緩衝區，直到每個消費端都已釋放它。這是正常路徑，而不是回退複製路徑。
 
@@ -253,7 +263,7 @@ route.advanced_execution.postprocess_target = "DSP"
 | 沒有顯示相機 | 確認選取的 `.dtbo`、線纜方向、重新啟動電源以及核心/libcamera 日誌。 |
 | 缺少 `libcamerasrc` | 安裝與 DevKit 建置相符的 Neat/runtime 相機影像或相機套件。 |
 | `misconfig.media_caps` 或 `not-negotiated` | 使用 `gst-launch-1.0` 驗證確切的 `format,width,height,framerate`。嘗試使用已知的受支援模式，例如 `NV12 1920x1080@30`。 |
-| 嚴格的零拷貝失敗 | 設定 `allow_cpu_fallback = true`，或使用將每個影格以單一 DMA-BUF 傳遞的相機堆疊。 |
+| 嚴格的零拷貝失敗 | 請確認每個影格都位於單一 DMA-BUF 中，且各平面依序相連。只有需要允許橋接器複製時，才設定 `allow_cpu_fallback = true`。 |
 | 輸出色彩看起來不正確 | 確認畫面是否被解釋為 `NV12`，而不是 RGB/BGR。如果直接從 `libcamerasrc` 產生的 JPEG 也是不正確的，請在除錯 Neat 之前除錯相機 ISP/調整。 |
 | 吞吐量低 | 移除 CPU 影像轉換/縮放，持續拉取，並使用優先考慮即時性的即時來源佇列原則。 |
 

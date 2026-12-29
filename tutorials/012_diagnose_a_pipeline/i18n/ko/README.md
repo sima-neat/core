@@ -11,29 +11,31 @@
 
 ## Concept
 
-세 가지 검사 — `graph.validate()` (그래프 유효성 검사), 하나의 측정된 `run.run()` 실행, 그리고 `MeasureReport` 진단 — 를 통해 파이프라인을 우선적으로 검사하여, 파이프라인이 올바르게 연결되었는지, 그리고 성능은 어떤지 확인합니다. 이를 통해 심층적인 디버깅을 수행하기 전에 문제를 파악할 수 있습니다.
+세 단계로 파이프라인 문제를 진단합니다. 대표 입력으로 그래프를 확인하고, 프레임 하나를 처리하면서 측정한 뒤, `MeasureReport`의 진단 정보를 살펴봅니다.
 
 ## Walkthrough
 
-파이프라인이 제대로 작동하지 않을 때, 즉시 요소 수준 디버깅을 시작하려는 유혹을 느낄 수 있습니다. 이 장에서는 더 쉽고 빠른 방법인 반복 가능한 문제 해결 단계를 통해 세 가지 질문에 순서대로 답하는 방법을 설명합니다. *그래프 계약이 유효한가요? 한 번의 실행이 성공했나요? 런타임 진단 결과는 무엇인가요?* 이 방법을 사용하면 몇 초 안에 대부분의 잘못된 구성 문제를 해결할 수 있으며, 문제가 더 심각해져 몇 시간이나 걸리는 디버깅 세션을 진행하기 전에 문제를 해결할 수 있습니다. 또한 이 방법은 004장에서 이미 알고 있는 동일한 최소 입력 → 출력 그래프에서 작동합니다.
+개별 요소를 디버깅하기 전에 004장에서 만든 최소 구성의 Input → Output 그래프를 확인합니다. 그래프가 입력을 받아들일 수 있습니까? 한 번의 실행이 성공합니까? 측정 카운터에는 어떤 값이 표시됩니까?
 
-이 장을 마치면 그래프 계약을 검증하고, 단일 측정 프레임을 실행하고, 파이프라인이 정상적으로 작동하는지 알려주는 측정 보고서를 출력할 수 있습니다.
+### 입력으로 그래프 확인하기 {#step-validate-graph}
 
-### 계약 유효성 검사 {#step-validate-graph}
+이 선형 그래프는 애플리케이션이 데이터를 공급하는 `Input()` 노드로 시작하므로, 확인하려면 대표 프레임이 필요합니다. 입력을 전달하지 않는 검증은 일시 정지 상태에서 프리롤할 수 있는 소스에 사용합니다. 라이브 소스라면 대신 `build()`를 호출하고, 대기 시간을 제한한 `pull()`로 프레임이 도착하는지 확인합니다.
 
-`validate()`는 `build()` 전에 실행되는 계약 수준 검사입니다. 이 검사는 노드 순서, 제한, 백엔드 파싱 경로를 테스트하며, 데이터를 스트리밍하지 않고 표준 `error_code`를 포함하는 보고서를 반환합니다. 빈 또는 `ok` 코드는 그래프의 구조가 유효함을 의미하며, 다른 모든 코드는 오류를 분류하여 문제의 원인을 파악하는 데 도움이 됩니다(아래 오류 분류 참조). 먼저 이 검사를 실행하면 빌드할 수 없는 그래프에서 런타임 동작을 디버깅하는 데 시간을 낭비하지 않도록 할 수 있습니다.
+**C++:** 실행 핸들을 만들기 전에 `graph.validate(ValidateOptions{}, rgb)`를 호출합니다. 프레임을 전달하는 검증은 라이브가 아닌 입력에서만 캡스(caps)와 프리롤을 확인하므로, 예제는 `is_live = false`를 설정합니다. 기본값인 라이브 입력에서는 정상적인 그래프도 `runtime.pull`로 시간 초과됩니다. `error_code`가 비어 있으면 검증에 성공한 것입니다. 비어 있지 않으면 보고서의 `repro_note`를 출력하고, 실행 핸들을 만들거나 측정하지 않고 종료합니다.
 
-### 단일 측정 프레임 실행 {#step-run-with-measurement}
+**Python:** `graph.build([tensor], ropt)`는 프레임으로 그래프를 확인합니다. 빌드 중에 프레임을 한 번 푸시하고 그 출력은 버립니다. 실패하면 측정 전에 오류가 발생합니다. 별도의 검증 결과 줄은 출력하지 않습니다.
 
-다음으로, `start_measurement()` 창 내에서 단일 결정적 프레임을 빌드하고 실행합니다. `output_memory = Owned`는 소유된 출력 버퍼를 요청하므로 호출 후에도 결과가 유효하게 유지됩니다. 한 번의 프레임만으로 충분합니다. 성공하면 파이프라인이 정상적으로 작동하는 것이고, 예외가 발생하면 예외에 구조화된 보고서가 포함되어 `validate()`와 동일한 방식으로 분류할 수 있습니다.
+### 프레임 하나를 처리하면서 측정하기 {#step-run-with-measurement}
+
+실행 핸들을 만든 뒤 `start_measurement()`로 시작한 측정 구간에서 내용이 일정한 프레임 하나를 `run.run()`에 전달합니다. `output_memory = Owned`를 지정하면 결과가 출력 버퍼를 소유하므로 호출이 끝난 뒤에도 유효합니다. 빌드는 측정 구간에 포함되지 않습니다. `NeatError`가 발생하면 추가로 프로파일링하기 전에 구조화된 진단 정보를 확인합니다.
 
 ### 런타임 진단 결과 확인 {#step-read-diagnostics}
 
-한 번의 실행 결과를 바탕으로 `MeasureReport`는 파이프라인의 상태를 요약합니다. 여기에는 카운터(`inputs_enqueued`, `outputs_pulled`, 삭제된 데이터), 전체 지연 시간, 노드 메트릭, 플러그인/커널 타이밍, 엣지 타이밍 및 선택적 전력 정보가 포함됩니다. `MeasureReport::to_text()`는 [실제 적용](#in-practice)에서 설명하는 프로브 및 DOT 그래프를 사용하기 전에 캡처하는 기본 보고서입니다.
+이 예제는 `MeasureReport`의 카운터 두 개(`inputs_enqueued`, `outputs_pulled`)와 텍스트 보고서의 길이를 출력합니다. 더 자세한 진단이 필요하면 `measured.to_text()`로 보고서 전체를 확보한 다음 [실제 적용](#in-practice)에서 설명하는 프로브와 DOT 그래프를 사용합니다.
 
 ## Run
 
-실행하면 유효성 검사 코드와 측정 보고서가 표준 출력에 출력되는 것을 확인할 수 있습니다. **Neat 설치 루트**(`share/` 및 `lib/`가 포함된 디렉터리)에서 **Python** 및 **C++(미리 빌드된 버전)** 명령을 실행하고, **소스에서 빌드** 명령은 **리포지토리 루트**에서 실행합니다. 이 장에서는 모델 아카이브가 필요하지 않습니다.
+**Python** 및 **C++(사전 빌드)** 명령은 **Neat 설치 루트**(`share/`와 `lib/`가 있는 디렉터리)에서 실행합니다. **소스에서 빌드**하는 명령은 **리포지토리 루트**에서 실행합니다. 이 장에서는 모델 아카이브가 필요하지 않습니다.
 
 **Python:**
 ```bash
@@ -51,7 +53,7 @@ python3 share/sima-neat/tutorials/012_diagnose_a_pipeline/diagnose_a_pipeline.py
 ./build/tutorials-standalone/tutorial_012_diagnose_a_pipeline
 ```
 
-예상 출력(카운터 값과 요약 문자열은 실행마다 다름):
+**C++** 예상 출력(보고서 길이는 실행할 때마다 달라질 수 있습니다):
 
 ```text
 validate.error_code=
@@ -60,7 +62,14 @@ measure.text_size=...
 [OK] 012_diagnose_a_pipeline
 ```
 
-(Python 빌드는 `validate_error_code=`, `inputs_enqueued=... outputs_pulled=...` 및 `measure_text_size=...`를 출력합니다.) 이 장의 C++ 소스 코드를 사용자 지정 `CMakeLists.txt`를 사용하여 자신의 프로젝트에 통합하려면 (추가 폴더는 필요하지 않음) 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
+**Python** 예상 출력:
+
+```text
+inputs_enqueued=1 outputs_pulled=1
+measure_text_size=...
+```
+
+이 장의 C++ 소스 코드를 자체 프로젝트에 통합하려면 사용자 지정 `CMakeLists.txt`를 사용합니다(extras 폴더는 필요하지 않습니다). 자세한 내용은 시작 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하세요.
 
 ## In Practice
 
@@ -84,7 +93,7 @@ measure.text_size=...
 
 | 오류 코드 | 의미 | 일반적인 해결 방법 |
 |---|---|---|
-| `misconfig.pipeline_shape` | 노드 순서/모양 계약 위반 | 푸시 파이프라인의 경우 `Input()`을 먼저, 풀 파이프라인의 경우 `Output()`을 마지막에 배치하여 확인 |
+| `misconfig.pipeline_shape` | 그래프 구조나 호출 방식이 파이프라인과 맞지 않음 | 노드 순서를 확인합니다(푸시 파이프라인에서는 `Input()`이 처음, 풀 파이프라인에서는 `Output()`이 마지막). 선형 푸시 그래프의 경우 C++에서는 `is_live = false`를 설정하고 입력을 전달해 검증하고, Python에서는 입력을 전달해 빌드합니다. |
 | `misconfig.caps` | 프레임워크 캡스 오버라이드 또는 인접 노드 계약 불일치 | `caps_override` 및 선언된 노드 계약을 일치시킴 |
 | `misconfig.media_caps` | 런타임 GStreamer 미디어 협상 불일치 | 형식, 해상도 및 프레임 속도를 일치시키거나 변환을 삽입 |
 | `misconfig.input_shape` | 입력 텐서/프레임/샘플 모양/레이아웃 불일치 | 너비/높이/깊이, 레이아웃, dtype, 스토리지를 확인 |
@@ -105,7 +114,11 @@ measure.text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);
