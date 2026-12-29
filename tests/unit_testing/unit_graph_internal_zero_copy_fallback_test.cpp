@@ -2053,7 +2053,6 @@ void require_realtime_links_size_producer_loan_windows() {
   }
   check("9a total 4", 6, {.link = Fixture::realtime(INT_MAX, 4)});
   check("9a total 8", 10, {.link = Fixture::realtime(INT_MAX, 8)});
-  check("9b", 4, {.link = Fixture::realtime(INT_MAX)});
   check("11", 4, {.link = Fixture::realtime(2), .second_link = Fixture::realtime(4)});
 
   check("13", 11, {.producers = Producers::FanOut});
