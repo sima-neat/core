@@ -188,6 +188,40 @@ std::vector<uint8_t> make_segmentation_pose_payload(uint32_t count, std::size_t 
   return out;
 }
 
+// SegmentationPoseHeaderV1 payload: header, boxes, poses, then masks. Offsets are computed
+// here, independently of the decoder; slots carry the same values as the headerless payload.
+std::vector<uint8_t> make_masks_pose_v1_payload(uint32_t count, uint32_t capacity, uint32_t height,
+                                                uint32_t width) {
+  simaai::neat::SegmentationPoseHeaderV1 header;
+  header.count = count;
+  header.capacity = capacity;
+  header.mask_height = height;
+  header.mask_width = width;
+  header.mask_stride = height * width;
+  header.poses_offset = (64U + capacity * 24U + 15U) / 16U * 16U;
+  header.masks_offset = (header.poses_offset + capacity * 204U + 15U) / 16U * 16U;
+  header.total_bytes = header.masks_offset + capacity * header.mask_stride;
+  std::vector<uint8_t> out(header.total_bytes, 0);
+  std::memcpy(out.data(), &header, sizeof(header));
+  for (uint32_t slot = 0; slot < capacity; ++slot) {
+    const RawBox box{.x = static_cast<int32_t>(100 + slot),
+                     .y = static_cast<int32_t>(200 + slot),
+                     .w = 30,
+                     .h = 40,
+                     .score = 0.5f,
+                     .cls = static_cast<int32_t>(7 + slot)};
+    std::memcpy(out.data() + 64 + slot * 24, &box, sizeof(box));
+    RawPoseOut pose{};
+    for (uint32_t point = 0; point < 17; ++point)
+      pose.points[point] = {1000 * (slot + 1) + point, 2000 * (slot + 1) + point,
+                            0.01f * static_cast<float>(point + 1)};
+    std::memcpy(out.data() + header.poses_offset + slot * 204, &pose, sizeof(pose));
+    std::memset(out.data() + header.masks_offset + slot * header.mask_stride,
+                static_cast<int>(slot + 1), header.mask_stride);
+  }
+  return out;
+}
+
 std::vector<float> tensor_float_values(const simaai::neat::Tensor& tensor) {
   std::vector<uint8_t> bytes = tensor.copy_payload_bytes();
   std::vector<float> values(bytes.size() / sizeof(float));
@@ -723,6 +757,126 @@ RUN_TEST(
           rejected = true;
         }
         require(rejected, "malformed V1 masks payload was accepted");
+      }
+
+      // ---- versioned masks + keypoints payload (seg+pose masks that are not 160x160) ----
+
+      // The same detections must decode alike from the headerless and versioned layouts.
+      const auto headerless = decode_segmentation_pose_tensor(make_wire_tensor(
+          make_segmentation_pose_payload(2, 3), kDetectionFormatBboxSegmentationPose));
+      for (const std::string& tag :
+           {std::string(kDetectionFormatBbox), std::string(kDetectionFormatBboxSegmentationPose)}) {
+        const Tensor v1 = make_wire_tensor(make_masks_pose_v1_payload(2, 3, 144, 192), tag);
+        for (const bool strict : {false, true}) {
+          const auto decoded = decode_segmentation_pose(TensorList{v1}, 0, 0, 0, strict).front();
+          require(decoded.masks.shape == std::vector<int64_t>({2, 144, 192}) &&
+                      decoded.masks.strides_bytes == std::vector<int64_t>({144 * 192, 192, 1}) &&
+                      decoded.keypoints.shape == std::vector<int64_t>({2, 17, 3}),
+                  "MSP1 must decode masks at their declared extent");
+          require(tensor_float_values(decoded.boxes) == tensor_float_values(headerless.boxes) &&
+                      tensor_float_values(decoded.keypoints) ==
+                          tensor_float_values(headerless.keypoints),
+                  "MSP1 boxes or keypoints differ from the headerless payload");
+          const std::vector<uint8_t> v1_masks = decoded.masks.copy_payload_bytes();
+          require(v1_masks.size() == 2U * 144U * 192U && v1_masks[0] == 1 &&
+                      v1_masks[144 * 192 - 1] == 1 && v1_masks[144 * 192] == 2 &&
+                      v1_masks.back() == 2,
+                  "MSP1 mask base or stride is wrong");
+          const auto capped = decode_segmentation_pose(TensorList{v1}, 0, 0, 1, strict).front();
+          require(capped.boxes.shape[0] == 1 && capped.masks.shape[0] == 1 &&
+                      capped.keypoints.shape[0] == 1,
+                  "top_k must cap every MSP1 region");
+          require(tensor_float_values(decode_bbox(TensorList{v1}, 0, 0, 0, strict).front()) ==
+                      tensor_float_values(headerless.boxes),
+                  "decode_bbox must read MSP1 records");
+          require(decode_bbox(TensorList{v1}, 0, 0, 1, strict).front().shape[0] == 1,
+                  "decode_bbox top_k must cap MSP1 records");
+        }
+        require(decode_bbox_tensor(v1, 0, 0, 1, false).boxes.size() == 1U &&
+                    throws_with([&]() { (void)decode_bbox_tensor(v1, 0, 0, 1, true); }, "exceeds"),
+                "expected_topk must clamp or reject MSP1 counts");
+        const auto clamped = tensor_float_values(decode_bbox(TensorList{v1}, 110, 210).front());
+        require(clamped[2] == 110.0f && clamped[3] == 210.0f, "MSP1 boxes must clamp to the image");
+        require(
+            throws_with([&]() { (void)decode_pose(TensorList{v1}); }, "decode_segmentation_pose") &&
+                throws_with([&]() { (void)decode_segmentation(TensorList{v1}); },
+                            "decode_segmentation_pose"),
+            "single-purpose decoders must point MSP1 callers to decode_segmentation_pose");
+      }
+      {
+        const auto empty = decode_segmentation_pose_tensor(make_wire_tensor(
+            make_masks_pose_v1_payload(0, 3, 144, 192), kDetectionFormatBboxSegmentationPose));
+        require(empty.boxes.shape == std::vector<int64_t>({0, kDecodedBoxColumns}) &&
+                    empty.masks.shape == std::vector<int64_t>({0, 144, 192}) &&
+                    empty.keypoints.shape == std::vector<int64_t>({0, 17, 3}),
+                "an empty MSP1 payload must keep its declared mask extent");
+      }
+      {
+        // A dropped degenerate box must drop its mask and keypoints too.
+        auto bytes = make_masks_pose_v1_payload(2, 3, 144, 192);
+        const int32_t zero_width = 0;
+        std::memcpy(bytes.data() + 64 + 8, &zero_width, sizeof(zero_width));
+        const Tensor tensor = make_wire_tensor(bytes, kDetectionFormatBboxSegmentationPose);
+        const auto kept = decode_segmentation_pose_tensor(tensor);
+        require(kept.boxes.shape[0] == 1 && tensor_float_values(kept.keypoints)[0] == 2000.0f &&
+                    kept.masks.copy_payload_bytes()[0] == 2,
+                "MSP1 regions lost row association after a degenerate box");
+        require(decode_segmentation_pose_tensor(tensor, 0, 0, 0, true).boxes.shape[0] == 2,
+                "strict MSP1 decoding must keep every record");
+      }
+      {
+        using Header = SegmentationPoseHeaderV1;
+        const std::vector<std::function<void(Header&)>> faults{
+            [](Header& h) { h.version = 2; },
+            [](Header& h) { h.header_bytes = 60; },
+            [](Header& h) { h.total_bytes -= 1; },
+            [](Header& h) { h.count = h.capacity + 1; },
+            [](Header& h) { h.capacity = 0; },
+            [](Header& h) { h.capacity = 65537; },
+            [](Header& h) { h.mask_height = 0; },
+            [](Header& h) { h.mask_width = 0; },
+            [](Header& h) { h.mask_height = h.mask_width = UINT32_MAX; },
+            [](Header& h) { h.pose_keypoints = 13; },
+            [](Header& h) { h.records_offset = 48; },
+            [](Header& h) { h.record_stride = 32; },
+            [](Header& h) { h.poses_offset -= 8; },
+            [](Header& h) { h.pose_stride = 156; },
+            [](Header& h) { h.masks_offset += 16; },
+            [](Header& h) { h.mask_stride -= 1; },
+            [](Header& h) { h.flags = 1; },
+            [](Header& h) { h.reserved = 1; }};
+        const auto rejected = [](const std::vector<uint8_t>& bytes) {
+          const Tensor tensor = make_wire_tensor(bytes, kDetectionFormatBboxSegmentationPose);
+          int rejections = 0;
+          try {
+            (void)decode_segmentation_pose_tensor(tensor);
+          } catch (const std::invalid_argument&) {
+            ++rejections;
+          }
+          try {
+            (void)decode_bbox(TensorList{tensor});
+          } catch (const std::invalid_argument&) {
+            ++rejections;
+          }
+          return rejections == 2;
+        };
+        const auto valid = make_masks_pose_v1_payload(1, 3, 4, 6);
+        for (std::size_t fault = 0; fault < faults.size(); ++fault) {
+          auto bad = valid;
+          Header header;
+          std::memcpy(&header, bad.data(), sizeof(header));
+          faults[fault](header);
+          std::memcpy(bad.data(), &header, sizeof(header));
+          require(rejected(bad), "malformed MSP1 header " + std::to_string(fault) + " accepted");
+        }
+        auto resized = valid;
+        resized.pop_back();
+        require(rejected(resized), "truncated MSP1 masks accepted");
+        resized = valid;
+        resized.push_back(0);
+        require(rejected(resized), "oversized MSP1 payload accepted");
+        resized.assign(valid.begin(), valid.begin() + 32);
+        require(rejected(resized), "truncated MSP1 header accepted");
       }
       {
         // BoxDecodeType::EdgeTamTrack: the BoxDecode tensor comes first
