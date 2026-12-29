@@ -348,7 +348,12 @@ std::cout << model.run(chat).text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
-image = neat.Tensor.from_numpy(rgb, copy=True, image_format=neat.PixelFormat.RGB)
+image = neat.Tensor.from_numpy(
+    rgb,
+    copy=True,
+    layout=neat.TensorLayout.HWC,
+    image_format=neat.PixelFormat.RGB,
+)
 
 turn = neat.genai.ChatMessage()
 turn.role = "user"
