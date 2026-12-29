@@ -7,9 +7,11 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -961,6 +963,47 @@ NormalizedDiagnostic axis_out_of_range(RawGstError raw) {
   return out;
 }
 
+// The size the encoder was configured for: "input_dims='<width>x<height>'" in its detail text.
+// Printed only for two positive integers with nothing after them, rebuilt from the parsed values.
+std::string encoder_input_size(const RawGstError& raw) {
+  const std::string text = find_detail(raw, {"input_dims"}).value_or("");
+  char* end = nullptr;
+  const long long width = std::strtoll(text.c_str(), &end, 10);
+  if (end == text.c_str() || *end != 'x')
+    return {};
+  const char* second = end + 1;
+  const long long height = std::strtoll(second, &end, 10);
+  if (end == second || *end != '\0' || width > INT32_MAX || height > INT32_MAX)
+    return {};
+  return dimensions(width, height);
+}
+
+// The encoder's rate setting, frame_rate * 1000 / clock_ratio. "frame_rate" is the input rate
+// rounded up, and "clock_ratio" scales it down for fractional rates (1000 means no scaling).
+std::string encoder_frame_rate(const RawGstError& raw) {
+  const int64_t rate = find_integer(raw, {"frame_rate"}).value_or(0);
+  const int64_t ratio = find_integer(raw, {"clock_ratio"}).value_or(0);
+  if (rate <= 0 || rate > INT32_MAX || ratio < 1000 || ratio > UINT32_MAX)
+    return {};
+  if (ratio == 1000)
+    return std::to_string(rate) + " fps";
+  const int64_t common = std::gcd(rate * 1000, ratio);
+  return std::to_string(rate * 1000 / common) + "/" + std::to_string(ratio / common) + " fps";
+}
+
+NormalizedDiagnostic encoder_unsupported_settings(RawGstError raw, const std::string& reason) {
+  NormalizedDiagnostic out =
+      base(std::move(raw), error_codes::kOptionOutOfRange, "neatencoder.unsupported_settings",
+           "The encoder does not support the requested settings.");
+  if (safe_production_reason(reason))
+    add_fact(out, "Reason", reason);
+  add_fact(out, "Input size", encoder_input_size(out.raw));
+  add_fact(out, "Encoder frame rate", encoder_frame_rate(out.raw));
+  out.actions = {"Choose a combination of encoder settings and input resolution that the encoder "
+                 "supports."};
+  return out;
+}
+
 NormalizedDiagnostic dtype_missing(RawGstError raw) {
   NormalizedDiagnostic out =
       base(std::move(raw), error_codes::kTensorDtypeMissing, "neatargmax.tensor_dtype_missing",
@@ -1566,6 +1609,8 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
       (contains_ci(text, "field=axis") && contains_ci(text, "reason=out_of_range"))) {
     return axis_out_of_range(std::move(raw));
   }
+  if (diagnostic_id == "neatencoder.unsupported_settings")
+    return encoder_unsupported_settings(std::move(raw), reason);
   if (diagnostic_id == "neatargmax.tensor_dtype_missing" ||
       contains_ci(text, "field=dtype|format")) {
     return dtype_missing(std::move(raw));

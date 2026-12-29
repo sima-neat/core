@@ -1638,6 +1638,97 @@ RUN_TEST(
       }
 
       {
+        // An encoder start refusal as the encoder posts it, with one neutral action.
+        const auto encoder_refusal = [](const std::string& reason, const std::string& fields) {
+          RawGstError raw =
+              raw_error("neatencoder", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED, reason);
+          raw.source_name = "n2_encoder_3";
+          raw.debug = "plugin='neatencoder' node='n2_encoder_3' frame_id=0 " + fields;
+          raw.details["neat-diagnostic-id"] = "neatencoder.unsupported_settings";
+          raw.details["neat-reason"] = reason;
+          const NormalizedDiagnostic diagnostic = classify_gst_error(std::move(raw));
+          require_code(diagnostic, error_codes::kOptionOutOfRange);
+          require(diagnostic.diagnostic_id == "neatencoder.unsupported_settings",
+                  "an encoder refusal should keep the encoder's diagnostic ID");
+          require(diagnostic.stage == "n2_encoder_3", "an encoder refusal should name the encoder");
+          require(diagnostic_priority(diagnostic) == 200,
+                  "an encoder refusal should win over the errors that follow it");
+          require(diagnostic.actions ==
+                      std::vector<std::string>{"Choose a combination of encoder settings and input "
+                                               "resolution that the encoder supports."},
+                  "an encoder refusal should give one action that is true for every reason");
+          return render_diagnostic_body(diagnostic, false);
+        };
+        const auto start_fields = [](const std::string& rate) {
+          return "input_dims='1280x720' output_dims='1280x720' "
+                 "detail='direct_command=start; errno=5 " +
+                 rate + "'";
+        };
+        const auto require_absent = [](const std::string& body, const std::string& text) {
+          require(body.find(text) == std::string::npos, "unexpected \"" + text + "\" in:\n" + body);
+        };
+        constexpr const char* kLevelReason =
+            "This combination of bitrate, frame rate and resolution requires a level too high for "
+            "the IP encoder.";
+
+        // Synthetic text: the refusal of a rate beyond the hardware, once the encoder names it.
+        const std::string capacity =
+            encoder_refusal("This resolution and frame rate exceed the hardware encoder capacity. "
+                            "Lower the frame rate or the resolution.",
+                            start_fields("clock_ratio=1000 frame_rate=639"));
+        require_contains(capacity, "Reason: This resolution and frame rate exceed",
+                         "an encoder refusal should show the encoder's reason");
+        require_contains(capacity, "\nInput size: 1280x720\n",
+                         "an encoder refusal should show the input size");
+        require_contains(capacity, "\nEncoder frame rate: 639 fps\n",
+                         "an encoder refusal should show the encoder frame rate");
+
+        const std::string level =
+            encoder_refusal(kLevelReason, start_fields("clock_ratio=1000 frame_rate=30"));
+        require_contains(level, std::string("Reason: ") + kLevelReason,
+                         "a level refusal should keep its reason");
+        require_contains(level, "\nInput size: 1280x720\n",
+                         "a level refusal should show the input size");
+        require_contains(level, "\nEncoder frame rate: 30 fps\n",
+                         "a level refusal should show the encoder frame rate");
+        require(level.find("level") == level.rfind("level"),
+                "only the reason should mention the level:\n" + level);
+
+        // The encoder rounds a fractional rate up and scales it down with the clock ratio.
+        constexpr const char* kBudgetReason =
+            "The CBR bitrate at this frame rate needs frames larger than the encoder output "
+            "buffer. Lower the bitrate or increase the frame rate.";
+        const std::string half =
+            encoder_refusal(kBudgetReason, start_fields("clock_ratio=2000 frame_rate=1"));
+        require_contains(half, std::string("Reason: ") + kBudgetReason,
+                         "a frame budget refusal should keep its reason");
+        require_contains(half, "\nEncoder frame rate: 1/2 fps\n",
+                         "a rate below 1 fps should be shown as a fraction");
+        require_absent(half, "Lower the frame rate");
+        require_contains(
+            encoder_refusal(kBudgetReason, start_fields("clock_ratio=1001 frame_rate=30")),
+            "\nEncoder frame rate: 30000/1001 fps\n", "a fractional rate should be exact");
+
+        require_absent(encoder_refusal("The encoder refused 1280x720.",
+                                       start_fields("clock_ratio=1000 frame_rate=30")),
+                       "Reason:");
+
+        // A missing or malformed value gives no fact.
+        for (const char* rate : {"", "frame_rate=30", "clock_ratio=unknown frame_rate=30",
+                                 "clock_ratio=999 frame_rate=30", "clock_ratio=1000 frame_rate=0",
+                                 "clock_ratio=1000 frame_rate=2147483648"}) {
+          const std::string body = encoder_refusal(kLevelReason, start_fields(rate));
+          require_absent(body, "Encoder frame rate:");
+          require_contains(body, "Input size: 1280x720",
+                           "an unreadable rate should not hide the input size");
+        }
+        for (const char* size : {"", "input_dims='1280x720junk'", "input_dims='1280'",
+                                 "input_dims='0x720'", "input_dims='1280x2147483648'"}) {
+          require_absent(encoder_refusal(kLevelReason, size), "Input size:");
+        }
+      }
+
+      {
         const NormalizedDiagnostic diagnostic =
             classify_gst_error(raw_error("mystage", "gst-library-error-quark",
                                          GST_LIBRARY_ERROR_FAILED, "reason=UntrustedRawReason"));
