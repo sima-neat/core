@@ -39,7 +39,7 @@ struct QuantizedInput {
     std::vector<float> out(static_cast<std::size_t>(elements()));
     for (std::size_t i = 0; i < out.size(); ++i)
       out[i] = static_cast<float>(static_cast<double>(i % 16U) / scale);
-    return simaai::neat::Tensor::from_vector(out, shape, simaai::neat::TensorMemory::CPU);
+    return simaai::neat::Tensor::from_vector(out, shape);
   }
 
   // What the MLA must receive for values().
@@ -236,7 +236,10 @@ quantized_inputs_layout_archive(const std::string& tag, const std::vector<Quanti
   const std::string text = manifest.dump();
   auto fixture = make_model_archive_fixture(tag, {{"etc/synthetic_inputs_mpk.json", text}}, false);
   std::filesystem::create_directories(std::filesystem::path(fixture.root_dir) / "share");
-  write_mpk_topology_elfs(fixture.root_dir, text);
+  // The MLA program reads its inputs in blocks of 16 bytes.
+  for (auto& input : plugins.back()["input_nodes"])
+    input["size"] = (input["size"].get<std::int64_t>() + 15) / 16 * 16;
+  write_mpk_topology_elfs(fixture.root_dir, manifest.dump());
   archive_fixture(fixture);
   return fixture;
 }

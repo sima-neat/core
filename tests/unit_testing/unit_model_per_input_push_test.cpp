@@ -1,13 +1,17 @@
 // Frames pushed through a Model that takes images and tensors, without an EV74.
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
+#include "dmabuf_test_utils.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
+#include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/InputStreamUtil.h"
-#include "pipeline/internal/PreprocTensor.h"
+#include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
+#include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
 #include "pipeline/internal/sima/ContractRender.h"
@@ -49,6 +53,31 @@ std::vector<std::shared_ptr<Node>> graph_nodes(const Graph& graph) {
   return nodes;
 }
 
+// Whether the InputStream of this Graph refuses tensors in CPU memory.
+bool needs_device_memory(const Graph& graph) {
+  const auto plan = runtime::compile_public_graph(graph, {}, std::nullopt);
+  const auto& segment = plan.pipeline_segments.front();
+  const auto ingress = runtime::pipeline_segment_ingress_input(segment);
+  require(ingress.has_value(), "a Graph has no input");
+  return pipeline_internal::resolve_input_memory(ingress->options, segment.nodes,
+                                                 ingress->allocation)
+      .require_device_visible_input;
+}
+
+// What the InputStream of a Graph that needs device memory does with a pushed Sample.
+std::shared_ptr<void> device_buffer(const Sample& sample) {
+  for (const auto& tensor : tensors_from_sample(sample, true)) {
+    if (!pipeline_internal::tensor_has_dmabuf_memory(tensor))
+      throw std::runtime_error("CPU-backed Tensor '" + tensor.route.name +
+                               "' pushed into a device-visible route");
+  }
+  std::string error;
+  auto holder = pipeline_internal::sample_to_gst_envelope_holder(sample, &error, true);
+  if (!holder || !pipeline_internal::holder_has_dmabuf_memory(holder))
+    throw std::runtime_error("the pushed Sample has no device buffer: " + error);
+  return holder;
+}
+
 template <class T> std::shared_ptr<T> find_node(const std::vector<std::shared_ptr<Node>>& nodes) {
   for (const auto& node : nodes) {
     if (auto found = std::dynamic_pointer_cast<T>(node))
@@ -67,7 +96,10 @@ const std::vector<sima_test::QuantizedInput> kInputs{
 std::vector<std::shared_ptr<Preproc>> image_branches;
 std::vector<std::shared_ptr<Node>> branch;
 CompiledPipelineContracts branch_contracts;
+bool branch_needs_device_memory = false;
 bool repeat_output_name = false;
+bool any_values = false; // the inputs that build() makes
+int prepared_frames = 0; // by the branch for the tensor inputs
 bool fail_next_branch = false;
 int closed_branches = 0;
 int closed_before_failure = 0;
@@ -118,7 +150,7 @@ Tensor quantized(const Tensor& tensor, const std::string& name) {
   const auto input = std::find_if(kInputs.begin(), kInputs.end(),
                                   [&](const auto& candidate) { return candidate.name == name; });
   require(input != kInputs.end(), "the compiled branch reads an unknown input: " + name);
-  require(tensor.copy_dense_bytes_tight() == input->values().copy_dense_bytes_tight(),
+  require(any_values || tensor.copy_dense_bytes_tight() == input->values().copy_dense_bytes_tight(),
           name + " did not reach its own branch input");
   return Tensor::from_vector(input->quantized_values(), input->shape, TensorMemory::CPU);
 }
@@ -155,6 +187,9 @@ TensorList run_compiled_stages(TensorList tensors) {
 namespace simaai::neat {
 
 Run Graph::build_seeded_internal(const Sample& inputs, RunMode, const RunOptions&) {
+  branch_needs_device_memory = needs_device_memory(*this);
+  if (branch_needs_device_memory)
+    (void)device_buffer(inputs.front());
   if (running_branches++ != 0)
     branches_overlapped = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -189,6 +224,8 @@ Sample Run::run(const Sample& inputs, int) {
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
   --running_branches;
   const TensorList tensors = tensors_from_sample(inputs, true);
+  if (branch_needs_device_memory)
+    (void)device_buffer(inputs);
   auto& lent = lent_outputs[tensors.at(0).route.name + "/" + std::to_string(tensors.size())];
   std::erase_if(lent, [](const auto& output) { return output.expired(); });
   if (lent.size() >= kBranchOutputs)
@@ -199,6 +236,7 @@ Sample Run::run(const Sample& inputs, int) {
     outputs.push_back(preprocessed(tensors.at(0), *find_node<Input>(branch), *preproc));
   } else {
     outputs = run_compiled_stages(tensors);
+    ++prepared_frames;
   }
   lent.push_back(outputs.front().storage);
   Sample result = sample_from_tensors(outputs);
@@ -212,14 +250,41 @@ Sample Run::run(const Sample& inputs, int) {
   return list;
 }
 
-// Stands in for the copy to a DMA buffer.
-Tensor stages::internal::own_preproc_output(const Tensor& tensor, std::size_t storage_bytes) {
-  auto bytes = tensor.copy_payload_bytes();
-  bytes.resize(std::max(bytes.size(), storage_bytes));
-  const auto size = static_cast<std::int64_t>(bytes.size());
-  Tensor out = tensor;
-  out.storage = Tensor::from_vector(bytes, {size}, TensorMemory::CPU).storage;
+// Stands in for the DMA heap. Everything else sees a DMA-BUF tensor.
+Tensor pipeline_internal::transfer_to_device(const Tensor& src, const Device& target,
+                                             const std::vector<Segment>* segments) {
+  const auto bytes = src.copy_payload_bytes();
+  std::size_t size = bytes.size();
+  if (segments && !segments->empty())
+    size = std::max(size, segments->front().size_bytes);
+  GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(size);
+  auto* sample = gst_sample_new(buffer, nullptr, nullptr, nullptr);
+  const int fd = gst_dmabuf_memory_get_fd(gst_buffer_peek_memory(buffer, 0U));
+  void* data = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  gst_buffer_unref(buffer);
+  require(data != MAP_FAILED, "cannot map the test buffer");
+  std::copy(bytes.begin(), bytes.end(), static_cast<std::uint8_t*>(data));
+  auto storage = std::make_shared<Storage>();
+  storage->kind = StorageKind::GstSample;
+  storage->device = target;
+  storage->size_bytes = size;
+  storage->holder = std::shared_ptr<void>(sample, [data, size](void* held) {
+    ::munmap(data, size);
+    gst_sample_unref(static_cast<GstSample*>(held));
+  });
+  storage->map_fn = [data, size](MapMode) {
+    Mapping mapping;
+    mapping.data = data;
+    mapping.size_bytes = size;
+    return mapping;
+  };
+  storage->sima_segments = segments ? *segments : std::vector<Segment>{{"tensor", size}};
+  Tensor out = src;
+  out.storage = std::move(storage);
+  out.device = target;
   out.byte_offset = 0;
+  if (!out.shape.empty() && !out.has_tiled_storage())
+    out.strides_bytes = contiguous_strides_bytes(out.shape, dtype_bytes(out.dtype));
   return out;
 }
 
@@ -245,8 +310,7 @@ PreprocessOptions stretch() {
 }
 
 Tensor image(int width, int height, int value, ImageSpec::PixelFormat format) {
-  return Tensor::from_cv_mat(cv::Mat(height, width, CV_8UC3, cv::Scalar::all(value)), format,
-                             TensorMemory::CPU);
+  return Tensor::from_cv_mat(cv::Mat(height, width, CV_8UC3, cv::Scalar::all(value)), format);
 }
 
 std::vector<sima_test::QuantizedInput> select(const std::vector<std::size_t>& indexes) {
@@ -472,6 +536,41 @@ void test_queued_frames_release_their_branch() {
   }
 }
 
+// What the MLA reads from a joined frame, one input after the other. The session's own storage
+// layout selects the tensors.
+std::vector<std::int8_t> mla_input_values(const Model& model, const Sample& joined) {
+  namespace sima = pipeline_internal::sima;
+  auto nodes = graph_nodes(model.graph());
+  std::erase_if(
+      nodes, [](const auto& node) { return node->kind() == "Input" || node->kind() == "Output"; });
+  sima::ManifestBuildDiagnostics diagnostics;
+  auto manifest = render_manifest_from_compiled_contracts(
+      compile_node_contracts(nodes, {}, &diagnostics), {}, &diagnostics);
+  require(manifest && diagnostics.errors.empty(), "the MLA session does not compile");
+  const auto failure = sima::prepare_kernel_stage_recipes(&*manifest, {}, {}, {}, {});
+  require(!failure, failure ? failure->message : "");
+  sima::finalize_pipeline_storage(*manifest);
+  const auto holder = device_buffer(joined);
+  auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(holder.get()));
+  std::vector<std::int8_t> out;
+  for (const auto& input : manifest->stages.front().frame_layout->inputs) {
+    const auto& source = std::get<simaai::scheduler::client::PhysicalBinding>(input.source);
+    const Tensor& tensor = joined.tensors.at(source.binding_index);
+    const Mapping bytes = tensor.storage->map(MapMode::Read);
+    simaai::gst::TensorBufferPhysicalBinding pushed;
+    std::string error;
+    require(simaai::gst::tensor_buffer_physical_binding_at(buffer, source.binding_index, &pushed,
+                                                           &error) &&
+                source.byte_offset + source.size_bytes <= pushed.size_bytes,
+            "the pushed buffer is smaller than what the MLA reads: " + error);
+    const auto begin = static_cast<std::size_t>(tensor.byte_offset) + source.byte_offset;
+    require(begin + source.size_bytes <= bytes.size_bytes, "the MLA reads past its input buffer");
+    const auto* data = static_cast<const std::int8_t*>(bytes.data) + begin;
+    out.insert(out.end(), data, data + source.size_bytes);
+  }
+  return out;
+}
+
 void test_mla_input_layout() {
   Model::Options options;
   options.preprocess_by_input["image"] = letterbox();
@@ -512,15 +611,26 @@ void test_mla_input_layout() {
               int8_values(three.tensors[2]) == kInputs[3].quantized_values(),
           "a model with one MLA input per tensor gets one buffer per tensor");
 
-  // Five bytes: the MLA input is not a multiple of 16.
-  const auto narrow = sima_test::quantized_inputs_layout_archive(
-      "push_narrow", select({0, 4}), sima_test::MlaInputLayout::Separate);
-  const Model small(narrow.tar_path, options);
-  const Sample five =
-      sima_test::input_route(small)->process_tensors({frame, kInputs[4].values()}, "test");
-  require(five.tensors.size() == 2U && five.tensors[1].storage->size_bytes == 5U &&
-              int8_values(five.tensors[1]) == kInputs[4].quantized_values(),
-          "a small tensor input keeps its size and values");
+  // Five bytes, quantized first or as they are. The MLA reads a block of 16.
+  for (const bool direct : {false, true}) {
+    const auto narrow = sima_test::quantized_inputs_layout_archive(
+        direct ? "push_narrow_direct" : "push_narrow", direct ? select({4, 0}) : select({0, 4}),
+        direct ? sima_test::MlaInputLayout::FirstDirect : sima_test::MlaInputLayout::Separate);
+    const Model small(narrow.tar_path, options);
+    TensorList inputs{frame,
+                      direct ? Tensor::from_vector(kInputs[4].quantized_values(), kInputs[4].shape)
+                             : kInputs[4].values()};
+    if (direct)
+      std::swap(inputs[0], inputs[1]);
+    const Sample five = sima_test::input_route(small)->process_tensors(inputs, "test");
+    const auto read = mla_input_values(small, five);
+    const auto expected = kInputs[4].quantized_values();
+    const auto begin = direct ? read.begin() : read.end() - 16;
+    require(read.size() == static_cast<std::size_t>(image_bytes) + 16U &&
+                std::equal(expected.begin(), expected.end(), begin) &&
+                int8_values(five.tensors[direct ? 0 : 1]) == expected,
+            "a small tensor input keeps its size and values");
+  }
 
   const auto casts = sima_test::quantized_inputs_layout_archive("push_bf16", select({0, 2}),
                                                                 sima_test::MlaInputLayout::Bf16);
@@ -536,33 +646,6 @@ void test_mla_input_layout() {
                   static_cast<std::int8_t>((2 * kInputs[0].elements() - 1) % 127) &&
               int8_values(wide.tensors[1]).size() == 32U && int8_values(wide.tensors[1])[31] == 31,
           "a BF16 model gets every byte of its inputs");
-}
-
-// What the MLA reads from a joined frame, one input after the other. The session's own storage
-// layout selects the tensors.
-std::vector<std::int8_t> mla_input_values(const Model& model, const Sample& joined) {
-  namespace sima = pipeline_internal::sima;
-  auto nodes = graph_nodes(model.graph());
-  std::erase_if(
-      nodes, [](const auto& node) { return node->kind() == "Input" || node->kind() == "Output"; });
-  sima::ManifestBuildDiagnostics diagnostics;
-  auto manifest = render_manifest_from_compiled_contracts(
-      compile_node_contracts(nodes, {}, &diagnostics), {}, &diagnostics);
-  require(manifest && diagnostics.errors.empty(), "the MLA session does not compile");
-  const auto failure = sima::prepare_kernel_stage_recipes(&*manifest, {}, {}, {}, {});
-  require(!failure, failure ? failure->message : "");
-  sima::finalize_pipeline_storage(*manifest);
-  std::vector<std::int8_t> out;
-  for (const auto& input : manifest->stages.front().frame_layout->inputs) {
-    const auto& source = std::get<simaai::scheduler::client::PhysicalBinding>(input.source);
-    const Tensor& tensor = joined.tensors.at(source.binding_index);
-    const Mapping bytes = tensor.storage->map(MapMode::Read);
-    const auto begin = static_cast<std::size_t>(tensor.byte_offset) + source.byte_offset;
-    require(begin + source.size_bytes <= bytes.size_bytes, "the MLA reads past its input buffer");
-    const auto* data = static_cast<const std::int8_t*>(bytes.data) + begin;
-    out.insert(out.end(), data, data + source.size_bytes);
-  }
-  return out;
 }
 
 // aux_a and aux_b have the same size, so only their values show a swap.
@@ -585,13 +668,13 @@ void test_tensor_input_order() {
       for (const auto& name : model.graph().inputs()) {
         const auto input = std::find_if(kInputs.begin(), kInputs.end(),
                                         [&](const auto& entry) { return entry.name == name; });
-        inputs.push_back(
-            name == "image" ? image(1280, 720, 40, ImageSpec::PixelFormat::RGB)
-            : direct && inputs.empty()
-                ? Tensor::from_vector(input->quantized_values(), input->shape, TensorMemory::CPU)
-                : input->values());
+        inputs.push_back(name == "image" ? image(1280, 720, 40, ImageSpec::PixelFormat::RGB)
+                         : direct && inputs.empty()
+                             ? Tensor::from_vector(input->quantized_values(), input->shape)
+                             : input->values());
       }
       const Sample joined = sima_test::input_route(model)->process_tensors(inputs, "test");
+      require(needs_device_memory(model.graph()), "the MLA session reads device memory");
       // The fixture gives the inputs to the MLA in the order of `order`.
       std::vector<std::int8_t> expected;
       for (const auto i : order) {
@@ -620,6 +703,49 @@ void test_tensor_input_order() {
   repeat_output_name = false;
   require(message.find("unknown or repeated output 'quantize_aux_a'") != std::string::npos,
           "a branch output that names no input of its own must be refused: " + message);
+}
+
+// A CPU tensor is refused as on the route without preprocess_by_input, and build() without inputs
+// makes tensors that every branch takes.
+void test_input_memory() {
+  for (const auto layout : {sima_test::MlaInputLayout::Separate, sima_test::MlaInputLayout::Bf16}) {
+    bf16_outputs = layout == sima_test::MlaInputLayout::Bf16;
+    const auto archive = sima_test::quantized_inputs_layout_archive(
+        bf16_outputs ? "push_memory_cast" : "push_memory_quant", select({0, 2, 3}), layout);
+    Model::Options options;
+    require(needs_device_memory(Model(archive.tar_path, options).graph()),
+            "the route without preprocess_by_input needs device memory");
+    options.preprocess_by_input["image"] = letterbox();
+    Model model(archive.tar_path, options);
+    const TensorList inputs{image(1280, 720, 40, ImageSpec::PixelFormat::RGB), kInputs[2].values(),
+                            kInputs[3].values()};
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      TensorList one_on_cpu = inputs;
+      one_on_cpu[i] = inputs[i].clone();
+      std::string message;
+      try {
+        (void)sima_test::input_route(model)->process_tensors(one_on_cpu, "test");
+      } catch (const std::runtime_error& error) {
+        message = error.what();
+      }
+      require(message.find("CPU-backed Tensor") != std::string::npos,
+              "input " + std::to_string(i) + " in CPU memory must be refused: " + message);
+    }
+
+    image_branches.clear();
+    prepared_frames = 0;
+    any_values = true;
+    std::string message;
+    try {
+      (void)model.build();
+    } catch (const std::exception& error) { // The MLA session needs a device.
+      message = error.what();
+    }
+    any_values = false;
+    require(image_branches.size() == 1U && prepared_frames == 1,
+            "build() without inputs must prepare one frame: " + message);
+  }
+  bf16_outputs = false;
 }
 
 void test_wrong_branch_output_is_refused() {
@@ -737,6 +863,7 @@ RUN_TEST("unit_model_per_input_push_test", ([] {
            test_queued_frames_release_their_branch();
            test_mla_input_layout();
            test_tensor_input_order();
+           test_input_memory();
            test_wrong_branch_output_is_refused();
            test_runs_that_share_a_graph();
            test_boxdecode_uses_the_listed_image();

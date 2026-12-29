@@ -4059,8 +4059,12 @@ private:
     if (remainder_inputs_.size() > 1U)
       source.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                              "storage=(string)tensorbuffer";
-    remainder_graph_ = Graph(route_options_from_model_route_options(route_opt_));
-    remainder_graph_.add(simaai::neat::nodes::Input(std::move(source)));
+    const auto graph_options = route_options_from_model_route_options(route_opt_);
+    remainder_graph_ = Graph(graph_options);
+    // The inputs need the same memory as on the route without preprocess_by_input.
+    remainder_graph_.add_node_for_internal_graph_(
+        simaai::neat::nodes::Input(std::move(source)),
+        resolve_model_input_allocation(plan_, graph_options));
     for (auto& node : nodes)
       remainder_graph_.add(std::move(node));
     remainder_graph_.add(simaai::neat::nodes::Output());
@@ -4213,9 +4217,12 @@ private:
     for (const auto& slot : mla_slots_) {
       Tensor tensor = tensors[slot.input];
       const std::string at = input_where(where, slot.input);
+      if (!prepared[slot.input]) // The MLA reads whole blocks, so a small input needs a tail.
+        tensor = internal::materialize_dense_ingress_tail(std::move(tensor), slot.mla_input_bytes,
+                                                          model_.compiled_batch_size());
       const auto payload = tensor.has_tiled_storage() ? tensor.semantic.tess->storage_bytes
                                                       : tensor.dense_bytes_tight();
-      if (payload != slot.bytes)
+      if (prepared[slot.input] && payload != slot.bytes)
         throw std::runtime_error(at + ": the prepared input has " + std::to_string(payload) +
                                  " bytes; the MLA reads " + std::to_string(slot.bytes));
       if (prepared[slot.input]) {
@@ -8478,12 +8485,10 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     const auto& src_opt = src_opts[i];
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
-    if (const auto* image = internal::ModelAccess::image_ingress_plan(*this, i)) {
-      dummy_inputs.push_back(make_dummy_tensor(image_ingress_input_options(
-          *image, internal::ModelAccess::image_ingress_preproc(*this, i))));
-      continue;
-    }
-    Tensor dummy = make_dummy_tensor(src_opt, contract);
+    const auto* image = internal::ModelAccess::image_ingress_plan(*this, i);
+    Tensor dummy = image ? make_dummy_tensor(image_ingress_input_options(
+                               *image, internal::ModelAccess::image_ingress_preproc(*this, i)))
+                         : make_dummy_tensor(src_opt, contract);
     if (input_allocation == InputMemoryTarget::Cma) {
       dummy = dummy.to({DeviceType::DSP, 0});
     } else if (input_allocation == InputMemoryTarget::Dms0) {

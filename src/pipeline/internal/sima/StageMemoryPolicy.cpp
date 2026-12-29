@@ -917,8 +917,10 @@ struct StorageCompilation {
           static_cast<std::uint64_t>(physical.source_byte_offset) >= imported.byte_offset) {
         const auto relative =
             static_cast<std::uint64_t>(physical.source_byte_offset) - imported.byte_offset;
-        if (relative <= imported.physical_span &&
-            physical.size_bytes <= imported.physical_span - relative)
+        // The MLA reads whole 16-byte blocks, so it may read past the end of a small input.
+        const auto readable =
+            relative == 0U ? (imported.physical_span + 15U) / 16U * 16U : imported.physical_span;
+        if (relative <= readable && physical.size_bytes <= readable - relative)
           return std::pair{input, imported.byte_offset};
       }
     }

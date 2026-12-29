@@ -80,7 +80,7 @@ Tensor letterboxed_on_the_cpu(const cv::Mat& pixels, const std::vector<std::int6
     std::transform(pixels.ptr(y), pixels.ptr(y) + row,
                    values.begin() + static_cast<std::ptrdiff_t>(row) * (top + y),
                    [](std::uint8_t value) { return value / 255.0F; });
-  return Tensor::from_vector(values, shape, TensorMemory::CPU);
+  return Tensor::from_vector(values, shape);
 }
 
 Tensor tensor_input(const std::vector<std::int64_t>& shape) {
@@ -90,7 +90,7 @@ Tensor tensor_input(const std::vector<std::int64_t>& shape) {
   std::vector<float> values(count);
   for (std::size_t i = 0; i < count; ++i)
     values[i] = static_cast<float>(i % 17U) / 32.0F;
-  return Tensor::from_vector(values, shape, TensorMemory::CPU);
+  return Tensor::from_vector(values, shape);
 }
 
 void run_test(const std::string& path, const std::string& image_name) {
