@@ -73,14 +73,18 @@ def test_measure_options_logical_batch_size_defaults_to_automatic():
   assert pyneat.MeasureReport().options.logical_batch_size == 1
 
 
-@pytest.mark.parametrize("requested, used", [(0, 1), (3, 3), (-2, 1)])
-def test_measure_graph_run_reports_logical_batch_size_used(requested, used):
+def _measured_run():
   frame = pyneat.Tensor.from_numpy(np.zeros((16, 16, 3), np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB)
   graph = pyneat.Graph("measured")
   graph.add(pyneat.nodes.input("in"))
   graph.add(pyneat.nodes.output("out", pyneat.OutputOptions.every_frame(32)))
-  run = graph.build([frame])
+  return frame, graph.build([frame])
+
+
+@pytest.mark.parametrize("requested, used", [(0, 1), (3, 3), (-2, 1)])
+def test_measure_graph_run_reports_logical_batch_size_used(requested, used):
+  frame, run = _measured_run()
   options = pyneat.MeasureOptions()
   options.logical_batch_size = requested
   try:
@@ -132,12 +136,7 @@ def test_metrics_advanced_types():
 
 @pytest.mark.parametrize("include_edges", [False, True])
 def test_measure_named_graph_window_statistics(include_edges):
-  frame = pyneat.Tensor.from_numpy(np.zeros((16, 16, 3), np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB)
-  graph = pyneat.Graph("measured")
-  graph.add(pyneat.nodes.input("in"))
-  graph.add(pyneat.nodes.output("out", pyneat.OutputOptions.every_frame(32)))
-  run = graph.build([frame])
+  frame, run = _measured_run()
   options = pyneat.MeasureOptions()
   options.include_edge_latency = include_edges
   try:
