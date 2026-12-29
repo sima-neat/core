@@ -8,6 +8,7 @@
 #include "internal/GraphBuildInternal.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
+#include "pipeline/internal/RtpPayloaderTimeline.h"
 #include "pipeline/internal/TensorUtil.h"
 
 #include "gst/GstHelpers.h"
@@ -847,6 +848,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
+  pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
   session_build_dump_pipeline_element_properties(pipeline.get());
@@ -3530,6 +3532,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
+  pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
   session_build_dump_pipeline_element_properties(pipeline.get());
