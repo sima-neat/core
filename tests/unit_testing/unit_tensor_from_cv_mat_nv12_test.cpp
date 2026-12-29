@@ -121,11 +121,14 @@ void views_and_copies() {
                 t->copy_nv12_contiguous() == expected,
             "borrowed views must keep both plane pointers/stride and omit padding when packed");
   }
-  std::vector<uint8_t> packed(view.nv12_required_bytes() + 1);
-  require(!view.copy_nv12_contiguous_to(packed.data(), view.nv12_required_bytes() - 1) &&
-              view.copy_nv12_contiguous_to(packed.data(), packed.size()) &&
+  const std::size_t required = view.nv12_required_bytes();
+  std::vector<uint8_t> packed(required + 1, kNeighbourByte);
+  require(!view.copy_nv12_contiguous_to(packed.data(), required - 1) &&
+              packed[required - 1] == kNeighbourByte,
+          "NV12 copy must refuse a buffer below nv12_required_bytes() without writing past it");
+  require(view.copy_nv12_contiguous_to(packed.data(), packed.size()) &&
               std::vector<uint8_t>(packed.begin(), packed.end() - 1) == expected,
-          "NV12 copy must refuse a buffer below nv12_required_bytes() and fill a larger one");
+          "NV12 copy must fill a buffer larger than nv12_required_bytes()");
   require(view.read_only && !writable.read_only && !borrowed.tensors.at(0).read_only,
           "view access flags must not imply different ownership");
   require_error([&] { (void)view.map(MapMode::Write); }, "read-only");
