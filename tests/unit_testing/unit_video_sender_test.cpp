@@ -97,6 +97,17 @@ RUN_TEST(
         require_neat_error([&] { (void)VideoSender(sender); },
                            simaai::neat::error_codes::kOptionOutOfRange,
                            "SimaEncode: H.264 level must be");
+        // Level 4.2 exists for H.264 only: refused for H.265 on the node and on the sender.
+        encode.level = "4.2";
+        require_contains(simaai::neat::nodes::SimaEncode(encode)->backend_fragment(0),
+                         "enc-level=4.2", "H.264 must accept level 4.2");
+        encode.type = simaai::neat::SimaEncodeType::H265;
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(encode); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.265 level must be 4.0, 4.1, 5.0, 5.1 or 5.2");
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(encode); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.265 level must be 4.0, 4.1, 5.0, 5.1 or 5.2");
       }
 
       {
