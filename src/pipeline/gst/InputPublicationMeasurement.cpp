@@ -1,4 +1,5 @@
 #include "pipeline/internal/InputPublicationMeasurement.h"
+#include "pipeline/internal/InputStreamUtil.h"
 
 #include <gstsimaaitensorbuffer_meta.h>
 
@@ -21,7 +22,7 @@ InputPublicationIdentity read_identity(GstBuffer* buffer) {
   if (!error.empty()) {
     throw std::runtime_error("Input publication measurement: " + error);
   }
-  GstCustomMeta* meta = buffer ? gst_buffer_get_custom_meta(buffer, "GstSimaMeta") : nullptr;
+  GstCustomMeta* meta = buffer ? sima_meta_find(buffer) : nullptr;
   const GstStructure* fields = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (fields) {
     if (const char* stream = gst_structure_get_string(fields, "stream-id"))

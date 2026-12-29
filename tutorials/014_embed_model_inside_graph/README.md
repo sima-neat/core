@@ -15,7 +15,7 @@ Drop a compiled model into a public `Graph` with `graph.add(model)`, so you get 
 
 ## Walkthrough
 
-Chapter 003 built a graph out of bare input/output nodes; chapter 001 ran a model as a standalone object. This chapter joins the two: a `Model` is itself a graph-compatible node, so you can compose it into a public `Graph` exactly like any other stage. That is the bridge pattern production systems reach for when they need graph-level control — multiple inputs, named outputs, custom routing — while still treating model execution as one reusable fragment.
+Chapter 004 built a graph out of bare input/output nodes; chapter 001 ran a model as a standalone object. This chapter joins the two: a `Model` is itself a graph-compatible node, so you can compose it into a public `Graph` exactly like any other stage. That is the bridge pattern production systems reach for when they need graph-level control — multiple inputs, named outputs, custom routing — while still treating model execution as one reusable fragment.
 
 The key idea is that you never touch the low-level runtime graph, `StageModelExecutorOptions`, or internal node IDs. You hand the model to `graph.add(...)`, and NEAT lowers that fragment (preprocess / inference / postprocess as needed) into the correct internal execution plan at build time. By the end you will have composed a model into a public graph, printed the composed topology, and read back the model's output cardinality.
 

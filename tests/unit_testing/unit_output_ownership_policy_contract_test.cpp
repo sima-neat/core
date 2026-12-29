@@ -50,13 +50,14 @@ void policy_matrix(int selected_case) {
                                                               copy, &override, &state));
             const auto stats = internal::snapshot_tensor_io_stats();
             const std::uint64_t copied = !copy ? 0 : preserve ? (mixed ? 1 : 0) : mixed ? 2 : 1;
+            const std::uint64_t copied_bytes = !copy ? 0 : preserve ? (mixed ? 16 : 0) : 32;
             const auto context =
                 "policy mixed=" + std::to_string(mixed) +
                 " override=" + std::to_string(override_enabled) + " copy=" + std::to_string(copy) +
                 " preserve=" + std::to_string(preserve) + " frame=" + std::to_string(frame_index);
             // Measure before payload oracles and explicit conversions touch the counters.
-            require(stats.tensor_copy_count == copied && stats.tensor_copy_bytes == 64 * copied,
-                    context + ": copied nonselected/retained sibling carriers; actual copies=" +
+            require(stats.tensor_copy_count == copied && stats.tensor_copy_bytes == copied_bytes,
+                    context + ": wrong selected carrier copy count/bytes; actual copies=" +
                         std::to_string(stats.tensor_copy_count) +
                         " bytes=" + std::to_string(stats.tensor_copy_bytes));
             auto& output = outputs.back();
@@ -84,6 +85,15 @@ void policy_matrix(int selected_case) {
                 require(selected != producer &&
                             !gst_buffer_get_parent_buffer_meta(selected_buffer(tensor, context)),
                         context + ": copied payload retains producer memory/parent");
+                const int slot = mixed && !preserve ? i : 0;
+                require_equal(tensor.route.memory_index, slot, context + ": copied slot");
+                require_equal(tensor.storage->sima_segments.size(), mixed && !preserve ? 2U : 1U,
+                              context + ": copied segment count");
+                sima_test::require_owned_carrier_extent(tensor, mixed ? (i == 0 ? 16 : 24) : 32,
+                                                        context);
+                require_equal(tensor.storage->sima_segments[slot].name,
+                              "arena" + std::to_string(mixed ? i : 0),
+                              context + ": copied segment name");
               }
               const auto offset = i == 0 ? 0 : mixed ? 8 : 16;
               require(tensor.byte_offset == offset && tensor.route.physical_byte_offset == offset &&

@@ -140,13 +140,25 @@ def test_capture_enabled_graph_omits_jpegparse():
     assert "JpegParse" not in graph.describe()
 
 
-@pytest.mark.parametrize("bad_name", ["Bad Name", "", "with:colon"])
-def test_malformed_capture_names_are_rejected(bad_name):
+@pytest.mark.parametrize("bad_name,reason", [
+    ("Bad Name", "HTTP token"),
+    ("", "empty header name"),
+    ("with:colon", "HTTP token"),
+])
+def test_malformed_capture_names_are_rejected(bad_name, reason):
     opt = pyneat.HttpMjpegDecodedInputOptions()
     opt.url = "http://example.local/mjpeg"
     opt.header_capture.headers = [bad_name]
-    with pytest.raises(ValueError):
+    with pytest.raises(pyneat.NeatError) as exc:
         pyneat.groups.http_mjpeg_decoded_input(opt)
+    assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    assert reason in str(exc.value)
+    demux = pyneat.MultipartJpegDemuxOptions()
+    demux.header_capture.headers = [bad_name]
+    with pytest.raises(pyneat.NeatError) as exc:
+        pyneat.nodes.multipart_jpeg_demux(demux)
+    assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    assert reason in str(exc.value)
 
 
 def test_unsupported_transform_with_capture_is_rejected():
@@ -154,5 +166,7 @@ def test_unsupported_transform_with_capture_is_rejected():
     opt.url = "http://example.local/mjpeg"
     opt.header_capture.headers = ["Image-Index"]
     opt.use_videoconvert = True
-    with pytest.raises(ValueError):
+    with pytest.raises(pyneat.NeatError) as exc:
         pyneat.groups.http_mjpeg_decoded_input(opt)
+    assert exc.value.error_code == pyneat.ERROR_PIPELINE_SHAPE
+    assert "header_capture does not support use_videoconvert" in str(exc.value)

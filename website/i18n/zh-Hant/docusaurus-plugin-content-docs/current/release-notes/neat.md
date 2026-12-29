@@ -16,9 +16,21 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
+- `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
+- 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - 若只有一個影像輸入的模型使用影像前處理（`preprocess.kind = Image`），現在將多個輸入傳給 `Model.build`、`Model.run` 或 `Model.execution_plan`，或將數量錯誤的張量傳給 `ModelRunner.run`、`ModelRunner.push`、`ModelRunner.push_tensors` 或 `ModelRunner.try_push_tensors`，會引發 `error_code == "misconfig.input_shape"` 的 `pyneat.NeatError`。對於 `Model.run`，這適用於每次以張量清單進行的呼叫，以及第一次以樣本清單進行的呼叫。這四個 `ModelRunner` 方法對空的張量清單也會回報此錯誤。對於有多個影像輸入的模型，將張量清單傳給 `Model.build`、`Model.run` 或 `Model.execution_plan` 仍會引發 `RuntimeError`。請將捕捉 `RuntimeError` 或比對先前訊息的處理常式改為捕捉 `pyneat.NeatError` 並檢查 `error_code`。
+- 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
+
+### EV74 韌體 {#v070-ev74-firmware}
+
+- 請同時更新 Neat Library 與 EV74 韌體：安裝完整的 Core 套件組。Neat Library 現在會從韌體讀取 EV74 要求的佈局。請參閱[安裝或更新 Neat Library](/getting-started/neat-library/install-or-update/)。
+- Neat Library 0.6 會拒絕 0.7 的韌體。若要回到 0.6，請安裝該版本的完整 Core 套件組。
+- 目前，對於版本未變更的運算，Neat Library 0.7 仍可使用 0.6 的韌體。`Preproc` 已變更，需要 0.7 的韌體。
+- 在 DevKit 上，準備含有 EV74 階段的模型或圖時，現在會存取 EV74，`Graph::validate()` 也是如此。應用程式需要 `/dev/cvu` 與 `/dev/dma_heap/linux,cma` 的存取權限，以及相符的韌體。沒有 EV74 的電腦則不需要。
+- 當 Neat 發現韌體不相符時，核心錯誤現在是 `misconfig.kernel_unsupported`，而不是 `infra.accelerator_execution_failed`，並會提示您安裝完整的 Core 套件組。請參閱[疑難排解](/reference/troubleshooting#firmware-mismatch)。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

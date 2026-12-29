@@ -87,6 +87,43 @@ print("graph outputs:", classifier.outputs())
 
 對於應用程式推送的圖，請根據應用程式概念命名輸入端點：`image`、`left_camera`、`metadata`、`prompt`。對於來源擁有的圖，請檢查輸出合約，並提取來源路徑發出的內容。
 
+### 不啟動解碼器即可為 NV12 影像輸入提供種子 {#seed-nv12-without-a-decoder}
+
+如果由應用程式推送資料，且圖只有一個明確的 NV12 影像輸入，可用種子確立輸入形狀和格式。請在輸入限制內選擇能代表實際輸入的偶數寬度和高度。對於已設定的 `graph`，請使用下列程式碼：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+// Needs a Neat Library built with OpenCV support.
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+二維 `uint8` 影像（在 OpenCV 中為 `CV_8UC1`）先存放 Y 列，再存放列數為 Y 一半的交錯 UV 列；各列的位元組步幅皆相同。此範例的邏輯影像高度為 720 列，實際儲存 1080 列。格式引數只描述已有的位元組，不會轉換色彩。產生的張量形狀為 `[720, 1280]`，並具有 Y 平面和 UV 平面。
+
+兩種呼叫預設都在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時，才傳入 `TensorMemory::CPU`（C++）或 `memory=pyneat.TensorMemory.CPU`（Python）。以 `Tensor::from_cv_mat_view` 建立，或在 Python 中以 `copy=False` 和 CPU 記憶體建立的檢視會保留來源的列步幅，因此也可以使用較寬影像中的一個區域：建置和推送只會複製可見的位元組。NV12 區域必須保留所有已儲存的列，且寬度為偶數並從偶數欄開始。其他 NV12 區域可能遭拒絕，或在沒有錯誤的情況下產生不正確的顏色。若需要其他裁切方式，只有在裁切從偶數列與偶數欄開始、且寬度與高度皆為偶數時，才把裁切後的 Y 與 UV 列複製到新的堆疊影像中；否則請在轉換為 NV12 之前裁切影像。在 Python 中，`Tensor.from_dlpack`、`Tensor.from_torch`，以及搭配 `image_format=pyneat.PixelFormat.NV12` 傳給 `build`、`run` 或 `push` 的陣列都遵循相同規則。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。在 C++ 中，不要把堆疊的矩陣傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
+
+NV12 張量具有平面，因此沒有 `to_numpy()` 或 DLPack 匯出。若要讀取像素，請呼叫 `copy_payload_bytes()`，並使用 `planes` 中每個項目的 `byte_offset` 和 `strides_bytes`。
+
+啟用 `startup_preflight` 時，建置過程可能會提交種子並捨棄它的輸出。請在建置後推送實際影格。種子不會改變 `preprocess.input_max_width` 或 `preprocess.input_max_height`，也不會改變模型的目標尺寸。由來源提供輸入的圖通常直接呼叫 `graph.build()`，不需應用程式提供輸入。
+
+請參閱[以種子建置管線](/develop-apps/development-workflow/pipeline)、[模型輸入限制](/develop-apps/development-workflow/model)，以及[張量和樣本輸入](/develop-apps/development-workflow/core_types)。
+
 ## 選擇圖選項
 
 使用 [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) 來設定圖層級的行為。稍後使用 `RunOptions` 來設定即時執行階段行為。
@@ -98,7 +135,7 @@ print("graph outputs:", classifier.outputs())
 | 控制圖的診斷 | `VerboseOptions` | 從生產輸出開始。僅在收集證據時才開啟詳細的輸出。 |
 | 選擇輸出佇列行為 | `OutputOptions::Latest()`、`EveryFrame(...)` 或 `Clocked(...)` | 選擇新鮮度、完整性或計時傳遞。 |
 | 連接即時 Graph 片段 | `GraphLinkOptions` 與 `RealtimeLatestByStream` | 在限制已解碼影格傳輸量的同時，讓每個串流保持最新。 |
-| 限制回調工作 | `callback_timeout_ms` | 與 C++ 回調樣式的輸出消耗一起使用，以防止緩慢的回調掩蓋圖問題。 |
+| 設定來源擷取等待時間 | `callback_timeout_ms` | 限制每次擷取的等待時間。逾時會重試擷取，不會限制回呼的執行時間。 |
 | 調整高級執行 | `advanced_execution` | 僅在預設圖具有可測量的基準之後使用。 |
 | 限制 A65 核心執行緒 | `kernel_runner_a65_workers` | 預設 `2`；接受 `1`–`64`。適用於圖的數值 A65 階段，不適用於 EV74 或 MLA。 |
 
@@ -235,6 +272,31 @@ print(report.to_json())
 </CodeTabs>
 
 `ValidateOptions.parse_launch` 會檢查產生的管線字串。`ValidateOptions.enforce_names` 會捕捉未命名或非預期的元素。在變更圖的選項之前，請先使用報告；先有證據，再調整參數。
+
+### 使用應用程式輸入驗證圖 {#validate-with-app-input}
+
+驗證線性推送圖時，請傳入一個符合 `InputOptions` 的影格。Python 多載接受清單或元組，其中必須正好包含一個 `Tensor` 或與 DLPack 相容的值。
+
+```python
+import numpy as np
+import pyneat
+
+options = pyneat.InputOptions()
+options.payload_type = pyneat.PayloadType.Image
+options.format = pyneat.Format.RGB
+options.width, options.height, options.depth = 32, 24, 3
+options.is_live = False
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.input("in", options))
+graph.add(pyneat.nodes.output("out"))
+
+frame = np.zeros((24, 32, 3), dtype=np.uint8)
+report = graph.validate(pyneat.ValidateOptions(), [frame])
+print(report.to_json())
+```
+
+請使用緊密排列、列尾沒有填補位元組的 HW 或 HWC 資料：一或三通道的 `uint8` 影像，或 `float32` 張量。如果原始陣列的形狀無法確定配置，請傳入明確指定配置的 `Tensor`。驗證不會轉置 CHW。影像輸入請如上例將 `payload_type` 設為 `Image`：若保留 `Auto`，沒有影像格式的陣列會被當成張量讀取。對於明確設定 `InputOptions.format` 的影像輸入，宣告了影像格式的 `Tensor` 必須與該格式相符，與 `run()` 相同；不相符時會引發 `NeatError`。繫結可直接檢視相容的 CPU 儲存空間而無須複製資料，但原生驗證仍可能為預滾準備輸入。使用 `parse_launch=False` 時，報告只反映結構檢查，不代表圖已確認能接受該輸入。
 
 ## 組合圖
 
@@ -709,9 +771,34 @@ adapter.connect("raw", "image");                   // pass data directly between
 | `graph.custom(...)` | C++ 和 Python | 您需要將後端片段插入到線性圖中。 |
 | `nodes::Custom(...)` / `pyneat.nodes.custom(...)` | C++ 和 Python | 您需要在明確的拓撲結構中需要一個自訂節點。 |
 | `run_rtsp(...)` | C++ 和 Python | 圖應該透過 RTSP 提供 H.264 輸出。 |
-| `set_tensor_callback(...)` | C++ | C++ 程式碼需要基於回調的張量消耗，而不是提取迴圈。當回調延遲很重要時，與 `GraphOptions.callback_timeout_ms` 搭配使用。 |
+| `set_tensor_callback(...)` | C++ 與 Python | 不必自行撰寫擷取迴圈，即可接收來源圖的單一張量輸出。 |
 
 首先優先使用公開的節點和群組。只有在任務沒有穩定的節點時，才使用原始的自訂片段。
+
+### 透過回呼接收來源輸出 {#consume-source-output-with-a-callback}
+
+如果來源圖的每個樣本只有一個張量，請先註冊回呼，再呼叫 `graph.run_source()`（或不帶輸入的 `graph.run()`）。回呼在發起呼叫的執行緒上執行。傳回 `True` 可繼續擷取，傳回 `False` 則停止。回呼會收到具有自身擁有權、與輸出共用儲存空間的 `Tensor` 值；只要保留該值，儲存空間就會維持有效。
+
+```python
+graph = pyneat.Graph()
+graph.custom_with_role(
+    "videotestsrc num-buffers=1 ! video/x-raw,format=RGB,width=320,height=240",
+    pyneat.InputRole.Source,
+)
+graph.add(pyneat.nodes.output("out"))
+
+def show_shape(tensor):
+    print(tensor.shape)
+    return False
+
+graph.set_tensor_callback(show_shape)
+try:
+    graph.run_source()
+finally:
+    graph.set_tensor_callback(None)
+```
+
+只能在兩次執行之間設定或清除回呼。請勿在回呼中重新啟動同一張圖的來源執行。使用完畢後傳入 `None` 清除回呼，尤其是回呼持有圖的參考時。回呼中的 Python 例外會傳回給呼叫端。圖不會儲存回呼，載入圖後請重新註冊。
 
 ### 保存和重新載入圖定義
 
@@ -740,7 +827,15 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-將儲存的圖形檔案視為建構產物，除非您的應用程式有意對其進行版本控制。這些檔案會記錄圖形的組成方式；它們不會取代模型合約、輸入資料或執行階段測量。
+儲存的圖形檔案是定義，而不是模型快照。請讓原始模型封存檔仍可透過記錄的 `source_path` 存取。相對路徑是以載入程序的工作目錄為基準，而不是已儲存圖形檔案所在的目錄。不需要先前的解壓縮目錄。儲存的 `model_id` 僅供參考。
+
+載入時，系統會根據封存檔及儲存的模型和路由選項重建模型節點。載入器會檢查節點數量、類型順序以及模型節點之間的連線，並保留儲存的端點名稱和連線。載入器不會使用檔案中產生的節點選項、標籤和啟動文字，也不會驗證封存檔是否與原始檔案相同。若更換封存檔或 Core 版本後無法重建相同的節點，請在程式碼中重新建立圖形並再次儲存。模型回報結構化錯誤時，會保留原本的診斷及復原建議，並指出儲存的圖形和相關片段。
+
+儲存含有 `Model` 片段的圖形時，系統會記錄包含該片段的圖形所設定的非預設 `kernel_runner_a65_workers` 值，而非片段自身的設定。有效範圍為 `1` 到 `64`，未記錄此設定的檔案會使用 `2`。不含模型片段的圖形不會儲存此設定。圖形檔案不會保留所有執行設定；請使用支援的值，或將無法儲存的設定留在應用程式程式碼中。
+
+0.7.0 之前儲存的檔案可能未記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及包含該片段的圖形所用的執行設定，例如 `kernel_runner_a65_workers`。未記錄的設定在載入時會使用預設值；若您的圖形設定了其中任何一項，請在程式碼中重新建立圖形一次，再重新儲存。
+
+只有模型片段會從封存檔重建。某些獨立節點，例如 `Preproc` 或 `SimaBoxDecode`，需要特定型別的設定，而圖形檔案不一定會保留這些設定。這種情況下，可能要先在程式碼中重新建立獨立節點，才能建置圖形。
 
 ## 最佳實務
 
@@ -765,6 +860,12 @@ nodes::Output("out");     // acceptable for small tests, but unclear in applicat
 ```
 
 直接連接三個未命名的 `Output()` 節點時，名稱依序為 `output`、`output_2` 和 `output_3`。如果 `Graph("classes")` 片段只包含使用 `add()` 新增的三個未命名輸出，名稱會是 `classes_0`、`classes_1` 和 `classes_2`。使用 `connect()` 時，具名片段中的輸出可能會保留預設名稱。明確指定的名稱和使用者命名的片段優先。
+
+僅由 `Input` 節點組成的具名片段，可以為開放且未命名的輸入提供備用名稱。明確指定的輸入名稱優先。儲存時會記錄解析後的輸入名稱，因此載入後仍可使用相同名稱。
+
+`Graph::inputs()` 和 `Graph::outputs()` 可能會列出用於組合的開放模型連接埠。若路由已在某一側加入 `Input` 或 `Output` 節點，探索結果不會再列出該側的模型連接埠提示。另一側仍可能有開放的連接埠。建置後，請用 `Run::input_names()` 和 `Run::output_names()` 查詢實際的執行階段端點。
+
+開放的模型彙總輸出會優先採用 `Model::RouteOptions::buffer_name`。若未指定，名稱取自模型資訊清單（`mpk.json` 或 `*_mpk.json`）最上層的 `name`。若此欄位不存在或為空，則使用不含封存檔副檔名的基本檔名。衍生出的名稱會保留 `Model::Options::name_suffix`，並依照既有規則整理端點名稱。若不同執行個體需要不同的預設名稱，請指定不同的模型後綴。這不會重新命名 `Output` 節點、個別公開的模型輸出，或所擷取張量的 `tensor.route.name`。
 
 ### 實用規則
 

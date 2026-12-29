@@ -225,7 +225,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` і `RtspDecodedInput(...)` і надалі запитують у декодера NV12, тому підтримують лише потоки MJPEG 4:2:0.
+Для `HttpMjpegDecodedInput(...)` і `RtspDecodedInput(...)` з MJPEG залиште `decoder_raw_output` увімкненим (типово). Задайте `out_format` як `NV12` (типово) для 4:2:0 або `NV16` для 4:2:2. `I420` використовує перетворення й працює з обома. Для 4:2:2 і `NV16`, і `I420` потребують коефіцієнтів дискретизації Y=2x1, Cb=1x1 і Cr=1x1. Нативний декодер не підтримує інші схеми 4:2:2 і 4:4:4; налаштуйте джерело так, щоб воно надсилало 4:2:0 або 4:2:2 з цими коефіцієнтами.
 
 ### Збереження вхідного потоку RTSP закодованим
 
@@ -310,13 +310,19 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 | Потрібно | Група | Основні поля, які слід задати насамперед | Поширені поля для подальшого налаштування |
 | --- | --- | --- | --- |
 | Статичне зображення для тестування | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` з `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Відеофайл | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
+| Відеофайл | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
 | Декодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, декодовані ширина/висота, `out_format`, `output_caps` |
 | Потік HTTP multipart MJPEG | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, декодовані ширина/висота/FPS, `output_caps` |
 | Вихід сирого або закодованого відео H.264/H.265/MJPEG | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` або `Passthrough(codec)` | `host`, `channel`, `video_port_base`, параметри енкодера/RTP |
 | Вихід RTP/H.264 через UDP | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | цільовий хост/порт, коли значення за замовчуванням не підходять | `h264_caps`, `payload_type`, `config_interval` |
+
+:::note
+Статичне зображення зберігає сітку кольоровості свого вихідного формату: NV12 та I420 потребують парних ширини й висоти, NV16 та YUYV — парної ширини, а RGB, BGR і GRAY8 зберігають будь-який розмір. Якщо `output_caps` не задає потрібний розмір, задає формат `Auto` або вимкнено, `ImageInputGroup` один раз змінює розмір декодованого зображення перед його повторенням, тож фото 640x427 може надійти як 640x426. Для координат і збережених кадрів використовуйте розмір отриманого кадру. Додатне непарне значення `output_caps.width` або `output_caps.height`, яке формат не допускає, спричиняє `misconfig.caps` під час створення групи. Якщо `use_videoconvert` увімкнено, а формат не зафіксовано, група видає лише NV12, I420, NV16, YUYV, RGB, BGR або GRAY8. Для іншого формату, наприклад RGBA з PNG, задайте `use_videoconvert` значення `false` і виконайте перетворення після групи, наприклад за допомогою `videoconvert` у власному вузлі.
+:::
+
+MP4 може не оголошувати частоту кадрів (`framerate=0/1`), наприклад запис зі змінною частотою кадрів, і декодер такий потік відхиляє. Задайте в `VideoInputGroupOptions` поле `source_fps` рівним номінальній частоті кадрів файлу, наприклад `30` для запису, зробленого з частотою 30 fps. Частота, оголошена у файлі, має перевагу, а мітки часу кадрів зберігаються. `output_caps.fps` тут не допоможе: це поле застосовується після декодера, який уже відхилив потік. Збережений граф не зберігає ні цього параметра, ні ролі файлового джерела, тож після завантаження створіть групу заново з її параметрів, як і для груп RTSP.
 
 Граф із власним джерелом має іншу форму в середовищі виконання, ніж граф, у який дані надсилає застосунок:
 
@@ -615,7 +621,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 
 Використовуйте `nodes::Output`, коли споживачу потрібен повний [`Sample`](/develop-apps/development-workflow/core_types#use-sample-for-metadata): корисні дані плюс метадані потоку/кадру/часової мітки.
 
-Використовуйте `OutputOptions`, коли важлива поведінка, пов’язана з отриманням даних.
+Використовуйте `OutputOptions`, щоб налаштувати отримання даних або розміщення тензорів у пам’яті.
 
 | Мета | Використовуйте |
 | --- | --- |
@@ -623,6 +629,7 @@ def push_h265_access_unit(run: pyneat.Run, data: bytes) -> None:
 | Отримувати кожен кадр | `OutputOptions::EveryFrame(...)` / `pyneat.OutputOptions.every_frame(...)` |
 | Задавати темп виходу за годинником графа | `OutputOptions::Clocked(...)` / `pyneat.OutputOptions.clocked(...)` |
 | Об’єднувати кількох виробників | `combine_policy = CombinePolicy::ByFrame` або `ByPts` |
+| Передати тензор графу, що використовує DSP | `OutputPlacement::DSP` / `pyneat.OutputPlacement.DSP` |
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -658,7 +665,7 @@ run = graph.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions` має чотири регулятори, але пресети підходять для більшості застосунків:
+Готові набори параметрів `OutputOptions` охоплюють поширені способи отримання даних. За потреби налаштуйте окремі поля:
 
 | Поле | Що воно контролює | Чому віддавати перевагу |
 | --- | --- | --- |
@@ -666,6 +673,15 @@ run = graph.build()
 | `drop` | Чи відкидає переповнення найстаріший зразок у черзі замість блокування. | `Latest()` для виходу в стилі попереднього перегляду в реальному часі. |
 | `sync` | Чи синхронізується вихід із годинником графа. | `Clocked(...)` для виходу з темпом за годинником. |
 | `combine_policy` | Як один публічний `Output` об’єднує кількох виробників із попередніх етапів. | `CombinePolicy::ByFrame` застосовується лише з дійсним `frame_id`; `ByPts` застосовується лише з дійсним `pts_ns`. |
+| `placement` | Де Core виділяє пам’ять для вихідних тензорів. Параметр не змінює пристрій виконання вузлів. | За замовчуванням `OutputPlacement::Auto` дає Core змогу вибрати пам’ять з огляду на споживачів графа. |
+
+Щоб передати тензор іншому графу, який використовує DSP, перед побудовою задайте
+`placement` на вузлі `Output` графа-виробника рівним `OutputPlacement::DSP`
+(`pyneat.OutputPlacement.DSP`). Core виділяє пам’ять для вибраного виходу відразу
+в області, доступній DSP (CMA на Modalix), замість копіювання під час отримання даних.
+Використовуйте `OutputMemory::Auto` або `OutputMemory::ZeroCopy`, а не `OutputMemory::Owned`.
+Core не може перемістити імпортовану пам’ять. Правила володіння виходами й параметр
+`route.output.placement` описано на сторінці [Запуск графа](/develop-apps/development-workflow/pipeline).
 
 Використовуйте `EveryFrame(...)` для даних, які не можна втрачати. Використовуйте `Latest()`, коли важливіша актуальність, ніж історія. Не налаштовуйте попередній перегляд у режимі реального часу так, щоб він нагадував стенограму судового засідання.
 
@@ -755,8 +771,10 @@ GOP один означає лише внутрішньокадрове коду
 Їхні аргументи, getter-и та нативна поведінка входу залишаються підтримуваними.
 Як і `H264Decode`, виклики C++ попереджають, якщо перед включенням заголовків задано
 `SIMA_ENABLE_LEGACY_DEPRECATION`. Виклики Python видають `DeprecationWarning`.
-`H264EncodeSW` не змінено. Цей випуск змінює C++ ABI на версію 5;
-перезберіть C++ споживачів і використовуйте відповідне перезібране розширення Python.
+`H264EncodeSW` не змінено. Під час переходу на версію з іншим ABI C++ перезберіть споживачів C++
+із заголовками, що відповідають бібліотекам середовища виконання, і використовуйте відповідні
+прив’язки Python. Відповідність версій ABI C++ і випусків наведено в
+[Примітках до випуску Neat Library](/release-notes/neat/).
 
 ## Вибір кодека VideoSender
 

@@ -6,8 +6,10 @@
 #include "dmabuf_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "pipeline/ErrorCodes.h"
 
 #include <gst/gst.h>
+#include <gst/video/video.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <simaai/scheduler/client/dma_memory.h>
 #include <fcntl.h>
@@ -18,6 +20,8 @@
 #include <string>
 #include <limits>
 #include <array>
+#include <algorithm>
+#include <vector>
 
 namespace {
 
@@ -407,6 +411,8 @@ void test_dmabuf_mapping_lifetime(bool projected, bool logical_read) {
   Sample sample = sample_from_tensors(TensorList{tensor});
   internal::mark_sample_producer_stream_lifetime(sample, producer);
   require(internal::attach_zero_copy_loan_to_sample(sample, gate), "DMA loan attachment failed");
+  // The application only ever holds tensors of the exported (pulled) Sample.
+  tensor = sample.tensors.front();
   producer.reset();
   require(gate->inflight() == 1, "DMA map fixture did not acquire one output loan");
   Mapping mapping = logical_read ? internal::map_dense_tensor_read(tensor) : tensor.map_read();
@@ -460,6 +466,9 @@ void test_shared_dmabuf_read_views(bool release_first_view_first) {
   Sample sample = sample_from_tensors(TensorList{first, second});
   internal::mark_sample_producer_stream_lifetime(sample, producer);
   require(internal::attach_zero_copy_loan_to_sample(sample, gate), "shared DMA loan failed");
+  // The application only ever holds tensors of the exported (pulled) Sample.
+  first = sample.tensors[0];
+  second = sample.tensors[1];
   producer.reset();
   require(gate->inflight() == 1, "shared output storage must acquire only one producer loan");
 
@@ -517,6 +526,114 @@ void test_shared_dmabuf_read_views(bool release_first_view_first) {
           "final shared DMA reader must release storage and its producer loan exactly once");
 }
 
+// Wraps a system-memory frame of `size` bytes; `stride`/`offset` add a GstVideoMeta.
+simaai::neat::Tensor wrap_raw_frame(GstVideoFormat format, int w, int h, gsize size,
+                                    const std::vector<gint>& stride = {},
+                                    const std::vector<gsize>& offset = {}) {
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, size, nullptr);
+  GstMapInfo map;
+  require(gst_buffer_map(buffer, &map, GST_MAP_WRITE), "could not fill the raw frame");
+  for (gsize i = 0; i < size; ++i)
+    map.data[i] = static_cast<uint8_t>(i % 251U);
+  gst_buffer_unmap(buffer, &map);
+  if (!stride.empty()) {
+    std::array<gsize, GST_VIDEO_MAX_PLANES> offsets{};
+    std::array<gint, GST_VIDEO_MAX_PLANES> strides{};
+    std::copy(offset.begin(), offset.end(), offsets.begin());
+    std::copy(stride.begin(), stride.end(), strides.begin());
+    gst_buffer_add_video_meta_full(buffer, GST_VIDEO_FRAME_FLAG_NONE, format, w, h,
+                                   static_cast<guint>(stride.size()), offsets.data(),
+                                   strides.data());
+  }
+  GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
+                                      gst_video_format_to_string(format), "width", G_TYPE_INT, w,
+                                      "height", G_TYPE_INT, h, nullptr);
+  GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
+  gst_caps_unref(caps);
+  gst_buffer_unref(buffer);
+  simaai::neat::Tensor tensor;
+  try {
+    tensor = simaai::neat::from_gst_sample(sample);
+  } catch (...) {
+    gst_sample_unref(sample);
+    throw;
+  }
+  gst_sample_unref(sample);
+  return tensor;
+}
+
+gsize raw_frame_size(GstVideoFormat format, int w, int h) {
+  GstVideoInfo info;
+  gst_video_info_set_format(&info, format, static_cast<guint>(w), static_cast<guint>(h));
+  return GST_VIDEO_INFO_SIZE(&info);
+}
+
+void require_plane(const simaai::neat::Tensor& tensor, std::size_t index,
+                   simaai::neat::PlaneRole role, std::vector<int64_t> shape, int64_t stride,
+                   int64_t offset, const std::string& label) {
+  require(tensor.planes.size() > index, label + ": missing plane");
+  const auto& plane = tensor.planes[index];
+  require(plane.role == role && plane.shape == shape && plane.strides_bytes.size() == 2U &&
+              plane.strides_bytes[0] == stride && plane.strides_bytes[1] == 1 &&
+              plane.byte_offset == offset,
+          label + ": plane " + std::to_string(index) + " does not describe the stored samples");
+}
+
+// GStreamer stores ceil(w/2) and ceil(h/2) chroma samples; the planes must describe all of them
+// and refuse storage that cannot hold the last one (#1606).
+void test_odd_raw_chroma_planes() {
+  using namespace simaai::neat;
+  const auto nv12_640x427 = wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 640, 427, 410880);
+  require(nv12_640x427.storage->size_bytes == 410880U, "NV12 carrier size changed");
+  require_plane(nv12_640x427, 0, PlaneRole::Y, {427, 640}, 640, 0, "NV12 640x427");
+  require_plane(nv12_640x427, 1, PlaneRole::UV, {214, 640}, 640, 273920, "NV12 640x427");
+  require(!nv12_640x427.validate(nullptr), "an odd NV12 frame must stay off the chroma grid");
+
+  // Caps-only 5x3 frames: GStreamer pads rows to 4 bytes.
+  const auto nv12 =
+      wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 5, 3, raw_frame_size(GST_VIDEO_FORMAT_NV12, 5, 3));
+  require_plane(nv12, 0, PlaneRole::Y, {3, 5}, 8, 0, "NV12 5x3");
+  require_plane(nv12, 1, PlaneRole::UV, {2, 6}, 8, 32, "NV12 5x3");
+  const auto i420 =
+      wrap_raw_frame(GST_VIDEO_FORMAT_I420, 5, 3, raw_frame_size(GST_VIDEO_FORMAT_I420, 5, 3));
+  require_plane(i420, 1, PlaneRole::U, {2, 3}, 4, 32, "I420 5x3");
+  require_plane(i420, 2, PlaneRole::V, {2, 3}, 4, 40, "I420 5x3");
+  const auto nv16 = wrap_raw_frame(GST_VIDEO_FORMAT_NV16, 5, 3, 46, {8, 8}, {0, 24});
+  require_plane(nv16, 1, PlaneRole::UV, {3, 6}, 8, 24, "NV16 5x3");
+  const auto even =
+      wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 8, 6, raw_frame_size(GST_VIDEO_FORMAT_NV12, 8, 6));
+  require_plane(even, 1, PlaneRole::UV, {3, 8}, 8, 48, "NV12 8x6");
+  require(even.validate(nullptr), "an even NV12 frame must stay valid");
+
+  // GstVideoMeta offsets and pitches take precedence; the last UV pair ends at 64 + 16 + 6.
+  const auto padded = wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 5, 3, 86, {16, 16}, {0, 64});
+  require_plane(padded, 0, PlaneRole::Y, {3, 5}, 16, 0, "padded NV12 5x3");
+  require_plane(padded, 1, PlaneRole::UV, {2, 6}, 16, 64, "padded NV12 5x3");
+  {
+    auto mapped = padded.storage->map(MapMode::Read);
+    require(mapped.data && mapped.size_bytes == 86U &&
+                static_cast<const uint8_t*>(mapped.data)[85] == 85U,
+            "the wrapped frame lost its last chroma byte after the sample was released");
+  }
+
+  const auto require_refused = [](const std::function<void()>& wrap, const std::string& what) {
+    require_neat_error(wrap, error_codes::kInputShape, what);
+  };
+  require_refused([] { (void)wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 5, 3, 85, {16, 16}, {0, 64}); },
+                  "from_gst_sample: invalid NV12 plane layout for 5x3; check the plane count, "
+                  "offsets, strides and buffer size");
+  require_refused([] { (void)wrap_raw_frame(GST_VIDEO_FORMAT_NV12, 5, 3, 86, {16, 5}, {0, 64}); },
+                  "from_gst_sample: invalid NV12 plane layout for 5x3");
+  require_refused(
+      [] {
+        (void)wrap_raw_frame(GST_VIDEO_FORMAT_I420, 5, 3,
+                             raw_frame_size(GST_VIDEO_FORMAT_I420, 5, 3) - 2);
+      },
+      "from_gst_sample: invalid I420 plane layout for 5x3");
+  require_refused([] { (void)wrap_raw_frame(GST_VIDEO_FORMAT_NV16, 5, 3, 45, {8, 8}, {0, 24}); },
+                  "from_gst_sample: invalid NV16 plane layout for 5x3");
+}
+
 } // namespace
 
 RUN_TEST("unit_tensor_image_mapping_test", ([] {
@@ -534,6 +651,7 @@ RUN_TEST("unit_tensor_image_mapping_test", ([] {
            test_custom_logical_read_contract();
            test_shared_dmabuf_read_views(true);
            test_shared_dmabuf_read_views(false);
+           test_odd_raw_chroma_planes();
 
            // Reject malformed offsets before choosing direct or ordinary storage mapping.
            Tensor invalid_offset = make_i420_tensor(8, 6);

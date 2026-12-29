@@ -192,13 +192,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images = [image_tensor]
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -399,6 +403,41 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 Для GPT-OSS `GenerationRequest.reasoning_effort` задає `low` (за замовчуванням), `medium` або `high`; інші значення відхиляються. `enable_thinking` визначає, чи повертати міркування.
 
 Ці правила дозволяють Neat одразу повертати чітку помилку запиту, замість того щоб надсилати неоднозначний промпт до середовища виконання.
+
+### Редагування запиту перед надсиланням {#edit-a-request-before-submitting-it}
+
+У PyNeat зміни списків у полях `GenerationRequest.images`, `GenerationRequest.messages`, `GenerationRequest.tools`, `ChatMessage.images`, `ChatMessage.parts` і `ChatMessage.tool_calls` відразу відображаються в запиті. До надсилання можна додавати елементи, розширювати список, замінювати зрізи або змінювати порядок. Присвоєння нового списку від’єднує попередній. Під час вставлення повідомлення його значення копіюється, тому редагування вставленого повідомлення не змінює оригіналу. Повторення списку на місці додає незалежні копії повідомлень.
+
+Щоб перевести запит із промпту на повідомлення, очистьте обидва промпти, а системний текст додайте як повідомлення:
+
+```python
+import pyneat as neat
+
+model = neat.genai.GenAIModel(
+    "/media/nvme/llima/models/Qwen2.5-0.5B-Instruct-Autoround-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.system_prompt = "You are concise."
+request.prompt = "What is the capital of France?"
+request.max_new_tokens = 32
+print(model.run(request).text)
+
+request.prompt = None
+request.system_prompt = None
+system = neat.genai.ChatMessage()
+system.role = "system"
+system.content = "You are concise."
+question = neat.genai.ChatMessage()
+question.role = "user"
+question.content = "What is the capital of Germany?"
+request.messages.extend([system, question])
+print(model.run(request).text)
+```
+
+Запит із повідомленнями відхиляє зображення, кешовані зображення й аудіо верхнього рівня, тому передавайте медіа в повідомленні: `ChatMessage.images`, `ChatMessage.use_cached_images` або аудіо в `ChatMessage.parts`.
+
+`run(request)` і `stream(request)` фіксують стан запиту в момент надсилання. Подальші зміни списків не впливають на запит, що виконується. Сховище тензора може залишатися спільним, тому не змінюйте його вміст під час генерації. Якщо потрібно лише змінити набір елементів у локальному списку, створіть окремий список через `list(request.images)`.
 
 ## Наступні кроки
 

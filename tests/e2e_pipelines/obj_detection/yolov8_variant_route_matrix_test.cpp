@@ -3120,7 +3120,6 @@ simaai::neat::Sample run_preproc_probe_sample_local(const cv::Mat& img_bgr,
   pre_opt.scaling_type = "BILINEAR";
   pre_opt.padding_type = "CENTER";
   pre_opt.output_dtype = output_dtype;
-  pre_opt.next_cpu = "APU";
   pre_opt.upstream_name = "decoder";
   pre_opt.graph_input_name = "input_image";
 

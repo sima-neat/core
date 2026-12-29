@@ -1,8 +1,9 @@
 #include "nodes/io/RTSPInput.h"
 
+#include "contracts/ConfigurationError.h"
+
 #include <memory>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,9 +20,9 @@ RTSPInput::RTSPInput(std::string url, int latency_ms, bool tcp, bool drop_on_lat
       buffer_mode_(std::move(buffer_mode)), reconnect_interval_sec_(reconnect_interval_sec),
       reconnect_attempts_(reconnect_attempts) {
   if (reconnect_interval_sec < 0)
-    throw std::invalid_argument("RTSPInput: reconnect_interval_sec must be nonnegative");
+    contracts::throw_invalid_option("RTSPInput: reconnect_interval_sec must be nonnegative");
   if (reconnect_attempts < -1)
-    throw std::invalid_argument("RTSPInput: reconnect_attempts must be -1 or nonnegative");
+    contracts::throw_invalid_option("RTSPInput: reconnect_attempts must be -1 or nonnegative");
 }
 
 std::string RTSPInput::backend_fragment(int node_index) const {

@@ -37,14 +37,16 @@ struct BoxDecodeGeometryOptions {
   bool frame_affine_optional = false;
   // Reject frames that cover only part of the source image.
   bool full_frame_only = false;
+  // Pose, segmentation and 91-class SSD: an identity affine counts only where the placement
+  // confirms it, and a decode in explicit coordinates passes the full-frame guard.
+  bool strict_identity = false;
   std::string profile;
 };
-// Axis-aligned ordinary boxes only; proposals and auxiliary payloads are not
-// implicitly admitted when a new decode type is added.
-bool boxdecode_supports_detection_transform(BoxDecodeType);
-// The same for one admitted payload: multiclass SSD shares BoxDecodeType::Ssd with the
-// detection recipe, but its kernel profile accepts no transform.
-bool boxdecode_payload_supports_detection_transform(const BoxDecodeStagePayload&);
+// Axis-aligned profiles that can consume a producer affine, subject to numerical admission.
+bool boxdecode_supports_axis_aligned_transform(const BoxDecodeStagePayload&);
+// Pose, segmentation and 91-class multiclass SSD: whether the installed kernel takes the affine
+// is known only at admission, which retries a refused transform as a guarded whole-frame decode.
+bool boxdecode_transform_is_kernel_dependent(const BoxDecodeStagePayload&);
 // Segment Anything: the resize each model was trained on (MobileSAM a top-left
 // letterbox, the others a stretch).
 ResizeMode sam_required_resize(BoxDecodeType);
@@ -63,6 +65,8 @@ SamMaskSelection resolve_sam_mask_selection(BoxDecodeType, int masks, bool multi
 struct BoxDecodeKernelRecipeResult {
   CompiledKernelContract compiled;
   std::size_t decode_member = 0;
+  // The executable has no transform: admission must guard every frame before use.
+  bool whole_frame_fallback = false;
 };
 // Cold lowering only: immutable numerical admission, explicit format transforms
 // and Core wire publication. No input bytes, device connection or per-frame math.

@@ -11,29 +11,31 @@
 
 ## Concept
 
-Triage a pipeline with three checks — `graph.validate()`, one measured `run.run()`, and `MeasureReport` diagnostics — to answer whether it is wired correctly and how it is performing, before reaching for deep debugging.
+Triage a pipeline in three steps: check the graph with a representative input, run one measured frame, and inspect the `MeasureReport` diagnostics.
 
 ## Walkthrough
 
-When a pipeline misbehaves, the temptation is to jump straight into element-level debugging. This chapter teaches the cheaper first move: a repeatable triage pass that answers three questions in order — *Is the graph contract valid? Does one run succeed? What do the runtime diagnostics say?* It catches most misconfiguration in seconds, before it becomes a multi-hour session, and it works on the same minimal Input → Output graph you already know from chapter 004.
+Before debugging individual elements, check the same minimal Input → Output graph you built in chapter 004. Can the graph accept its input? Does one run succeed? What do the measurement counters show?
 
-By the end you will have validated a graph's contract, run a single measured frame, and printed the measurement report that tells you whether the pipeline is healthy.
+### Check the graph with an input {#step-validate-graph}
 
-### Validate the contract {#step-validate-graph}
+This linear graph starts with an application-fed `Input()` node, so the check needs a representative frame. Use validation without an input for a source that can preroll while paused. For a live source, call `build()` and check for a frame with a bounded `pull()` instead.
 
-`validate()` is a contract-level check that runs *before* `build()`. It exercises the node order, caps, and backend parse path without streaming any data, and returns a report carrying a canonical `error_code`. An empty/`ok` code means the graph is structurally sound; anything else buckets the failure (see the error taxonomy below) so you know where to look. Running this first means you never waste time debugging runtime behavior on a graph that was never going to build.
+**C++:** Before building the run, call `graph.validate(ValidateOptions{}, rgb)`. Validation with a frame checks caps and preroll only for a non-live input, so the example sets `is_live = false`. With the default live input it times out with `runtime.pull`, even for a working graph. An empty `error_code` means validation succeeded. If the code is nonempty, the example prints the report's `repro_note` and exits before building or measuring the run.
+
+**Python:** `graph.build([tensor], ropt)` uses the frame to check the graph: the build pushes it once and drops the output. A failure raises an error before measurement; the example prints no separate validation line.
 
 ### Run one measured frame {#step-run-with-measurement}
 
-Next, build and run a single deterministic frame inside a `start_measurement()` window. `output_memory = Owned` asks for owned output buffers so the result stays valid after the call. One frame is enough: if it succeeds, the pipeline is live; if it throws, the exception carries a structured report you can bucket the same way as `validate()`.
+Once the run is built, pass one deterministic frame to `run.run()` inside a `start_measurement()` window. `output_memory = Owned` asks for owned output buffers so the result stays valid after the call. The build stays outside the measurement window. If a `NeatError` occurs, inspect its structured diagnostics before profiling further.
 
 ### Read the runtime diagnostics {#step-read-diagnostics}
 
-With one run on record, the `MeasureReport` summarizes the pipeline's health: counters (`inputs_enqueued`, `outputs_pulled`, drops), end-to-end latency, node metrics, plugin/kernel timing, edge timing, and optional power. `MeasureReport::to_text()` is the baseline you capture before escalating to probes and DOT graphs described in [In Practice](#in-practice).
+The example prints two `MeasureReport` counters (`inputs_enqueued` and `outputs_pulled`) and the length of the text report. For further diagnosis, capture the full report from `measured.to_text()` before escalating to the probes and DOT graphs described in [In Practice](#in-practice).
 
 ## Run
 
-Run it and you should see the validate code and measurement report printed to stdout. Run the **Python** and **C++ (prebuilt)** commands from the **Neat install root** (the directory that contains `share/` and `lib/`); run the **build from source** commands from the **repo root**. This chapter needs no model archive.
+Run the **Python** and **C++ (prebuilt)** commands from the **Neat install root** (the directory that contains `share/` and `lib/`); run the **build from source** commands from the **repo root**. This chapter needs no model archive.
 
 **Python:**
 ```bash
@@ -51,7 +53,7 @@ python3 share/sima-neat/tutorials/012_diagnose_a_pipeline/diagnose_a_pipeline.py
 ./build/tutorials-standalone/tutorial_012_diagnose_a_pipeline
 ```
 
-Expected output (counter values and the summary string vary by run):
+Expected **C++** output (the report length varies by run):
 
 ```text
 validate.error_code=
@@ -60,7 +62,14 @@ measure.text_size=...
 [OK] 012_diagnose_a_pipeline
 ```
 
-(The Python build prints `validate_error_code=`, `inputs_enqueued=... outputs_pulled=...`, and `measure_text_size=...`.) To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
+Expected **Python** output:
+
+```text
+inputs_enqueued=1 outputs_pulled=1
+measure_text_size=...
+```
+
+To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
 
 ## In Practice
 
@@ -84,7 +93,7 @@ Framework errors use stable code families:
 
 | Error code | Meaning | Typical fix |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | Node order/shape contract violation | Ensure `Input()` first for push pipelines and `Output()` last for pull pipelines |
+| `misconfig.pipeline_shape` | Graph structure or entry point does not match the pipeline | Check node order (`Input()` first for push pipelines, `Output()` last for pull pipelines). For a linear push graph, use input-taking validation with `is_live = false` in C++, or a seeded build in Python. |
 | `misconfig.caps` | Framework caps-override or adjacent Node contract mismatch | Align `caps_override` and declared Node contracts |
 | `misconfig.media_caps` | Runtime GStreamer media negotiation mismatch | Align format, resolution, and frame rate or insert conversion |
 | `misconfig.input_shape` | Input tensor/frame/sample shape/layout mismatch | Validate width/height/depth, layout, dtype, storage |
@@ -106,7 +115,11 @@ the migration from the previous coarse runtime and build codes.
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // may check the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);
