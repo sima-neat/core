@@ -864,6 +864,10 @@ RUN_TEST(
             [&] { (void)nodes::Preproc(managed); }, error_codes::kPipelineShape,
             "[misconfig.pipeline_shape] Preproc: unsupported output_dtype token 'INT9'",
             "Preproc: unsupported output_dtype token 'INT9'");
+        // Only a standalone node falls back to BF16 for an unset dtype.
+        managed.output_dtype = "";
+        require_neat_error([&] { (void)nodes::Preproc(managed); }, error_codes::kOptionOutOfRange,
+                           "requires explicit output_dtype");
 
         PreprocOptions standalone;
         standalone.input_img_type = "RGB";
@@ -1424,6 +1428,55 @@ RUN_TEST(
             frag, "stage-id=", "Preproc identity travels through the typed Runtime context");
         require_not_contains(
             frag, "config=", "standalone Preproc fragment must not emit a legacy config path");
+      }
+
+      {
+        // Default options form a configuration that runs (#1398): dense output, which the
+        // MLA stage tiles itself, and BF16, which needs no quantization parameters.
+        PreprocOptions opt;
+        require(!opt.tessellate, "default PreprocOptions must not ask for tessellation");
+        require(opt.output_dtype == "BF16", "default PreprocOptions output dtype must be BF16");
+
+        Preproc node(opt);
+        const OutputSpec out = node.output_spec(make_rgb_input_spec(1280, 720));
+        require(out.width == 1280 && out.height == 720,
+                "default standalone Preproc keeps the upstream geometry");
+        require(out.media_type == "application/vnd.simaai.tensor" && out.dtype == "BFloat16",
+                "default standalone Preproc must publish the BF16 tensor it emits");
+        require(out.byte_size == std::size_t{1280} * 720 * 3 * 2,
+                "default standalone Preproc byte size must count two bytes per element");
+        const OutputSpec again = node.output_spec(make_rgb_input_spec(1280, 720));
+        require(again.media_type == out.media_type && again.dtype == out.dtype &&
+                    again.byte_size == out.byte_size,
+                "repeated output_spec() on a standalone Preproc must describe the same output");
+        require(node.options().output_dtype == "EVXX_BFLOAT16",
+                "default standalone Preproc output dtype must resolve to the BF16 kernel token");
+        require(!node.options().has_slice_shape(),
+                "default standalone Preproc must not carry tile geometry");
+        const auto described = node.contract_definition().outputs.front();
+        require(described.media_type == out.media_type && described.format == out.format,
+                "contract_definition() must describe the same output as output_spec()");
+        // An unset dtype is described the same way whichever query comes first.
+        opt.output_dtype = "";
+        for (const bool definition_first : {false, true}) {
+          Preproc unset(opt);
+          if (definition_first) {
+            const auto early = unset.contract_definition().outputs.front();
+            require(early.media_type == "application/vnd.simaai.tensor" && early.format == "BF16" &&
+                        early.dtype == "EVXX_BFLOAT16",
+                    "an empty output dtype must be described as BF16 before output_spec()");
+          }
+          const OutputSpec unset_out = unset.output_spec(make_rgb_input_spec(1280, 720));
+          require(unset_out.dtype == "BFloat16" && unset.options().output_dtype == "EVXX_BFLOAT16",
+                  "an empty output dtype must resolve to the BF16 kernel token");
+          require(unset_out.byte_size == std::size_t{1280} * 720 * 3 * 2,
+                  "an empty output dtype must count two bytes per element");
+          const auto unset_described = unset.contract_definition().outputs.front();
+          require(unset_described.media_type == unset_out.media_type &&
+                      unset_described.format == unset_out.format &&
+                      unset_described.dtype == "EVXX_BFLOAT16",
+                  "an empty output dtype must be described the same way by both");
+        }
       }
 
       {
