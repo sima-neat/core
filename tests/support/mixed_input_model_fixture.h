@@ -171,9 +171,11 @@ inline ModelArchiveFixture quantized_inputs_archive(const std::string& tag,
 enum class MlaInputLayout {
   PackedReversed, // one packed MLA input; the public inputs are in the reverse order
   Separate,       // one MLA input per model input
-  LastDirect,     // Separate, and the last model input is INT8 and goes to the MLA as it is
+  FirstDirect,    // Separate, and the first model input is INT8 and goes to the MLA as it is
+  LastDirect,     // the same for the last model input
   LastSeparate,   // a packed MLA input, and one of its own for the last model input
   Bf16,           // Separate, and the EV74 casts the inputs to BF16
+  LastBf16,       // Separate, and the EV74 casts only the last input to BF16
 };
 
 // The same model with another MLA input layout.
@@ -205,14 +207,16 @@ quantized_inputs_layout_archive(const std::string& tag, const std::vector<Quanti
     for (const auto& input : inputs)
       types.push_back({{"scalar", "int8"}, {"shape", input.shape}});
     plugins.erase(inputs.size());
-    if (layout == MlaInputLayout::LastDirect) {
-      plugins.erase(inputs.size() - 1U);
-      plugins.back()["input_nodes"].back()["name"] = inputs.back().name;
-      manifest["input_nodes"].back()["size"] = inputs.back().elements();
+    if (layout == MlaInputLayout::FirstDirect || layout == MlaInputLayout::LastDirect) {
+      const auto direct = layout == MlaInputLayout::FirstDirect ? 0U : inputs.size() - 1U;
+      plugins.erase(direct);
+      plugins.back()["input_nodes"][direct]["name"] = inputs[direct].name;
+      manifest["input_nodes"][direct]["size"] = inputs[direct].elements();
     }
-    if (layout == MlaInputLayout::Bf16) {
+    if (layout == MlaInputLayout::Bf16 || layout == MlaInputLayout::LastBf16) {
       auto& mla = plugins.back();
-      for (std::size_t i = 0; i < inputs.size(); ++i) {
+      for (std::size_t i = layout == MlaInputLayout::Bf16 ? 0U : inputs.size() - 1U;
+           i < inputs.size(); ++i) {
         const auto shapes = nlohmann::json::array({inputs[i].shape});
         plugins[i]["config_params"]["kernel"] = "cast_transform";
         plugins[i]["config_params"]["params"] = {{"in_dtype", "float32"},

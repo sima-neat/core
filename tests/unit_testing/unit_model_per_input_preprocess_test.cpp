@@ -237,8 +237,12 @@ void test_model_errors() {
           "input 'tokens' cannot take image preprocessing: its shape [1,4,8]");
   refused(layout("per_input_direct", kInputs, Layout::LastDirect), {"aux_b"},
           "the model does not prepare it with a cast, quantize or tessellate step of its own");
+  refused(layout("per_input_last_direct", kInputs, Layout::LastDirect), {"image"},
+          "does not support how this model passes input 'aux_b' to the MLA");
   refused(layout("per_input_partly_packed", kInputs, Layout::LastSeparate), {"image"},
           "does not support how this model passes input");
+  refused(layout("per_input_two_casts", kInputs, Layout::LastBf16), {"image"},
+          "needs one common conversion for the inputs that it does not list");
   // A packed MLA input has no padding between its parts.
   const sima_test::QuantizedInput narrow{"narrow", {1, 5, 1, 1}, 2.0, 3};
   refused(sima_test::quantized_inputs_archive("per_input_narrow", {kInputs[0], narrow}).tar_path,

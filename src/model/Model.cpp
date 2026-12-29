@@ -78,6 +78,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -347,7 +348,8 @@ InputOptions image_ingress_input_options(const internal::PreprocessPlannerResult
                                          const PreprocOptions& preproc);
 std::vector<std::shared_ptr<Node>>
 build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>& input_names,
-                              std::vector<std::size_t>* inputs);
+                              std::vector<std::size_t>* inputs,
+                              std::map<std::string, std::size_t>* outputs);
 QuantOptions make_quant_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
     const std::string& element_name, bool sync, const internal::OrderedRouteOp* route_op = nullptr,
@@ -3489,7 +3491,8 @@ std::vector<MlaInputSlot> mla_input_slots(const Model& model,
     // Either every input has an MLA input of its own, or one MLA input holds them all. The parts
     // of a packed batch are interleaved, so they do not follow each other.
     const bool first = k == 0U || !packed;
-    if (slots[k].offset != (first ? 0U : end) ||
+    // The session selects a direct input by its model input index, and the others by position.
+    if (slots[k].offset != (first ? 0U : end) || (slots[k].direct && slots[k].input != k) ||
         (!packed && k > 0U && slots[k].mla_input == slots[k - 1U].mla_input))
       refuse(input_names[slots[k].input]);
     end = slots[k].offset + slots[k].bytes;
@@ -4048,7 +4051,8 @@ private:
       branch.add(simaai::neat::nodes::Output());
       branch_graphs_[i] = std::move(branch);
     }
-    auto nodes = build_remainder_ingress_nodes(model_, names, &remainder_inputs_);
+    auto nodes =
+        build_remainder_ingress_nodes(model_, names, &remainder_inputs_, &remainder_outputs_);
     if (nodes.empty())
       return;
     InputOptions source = source_options_.at(remainder_inputs_.front());
@@ -4146,6 +4150,7 @@ private:
       for (const auto i : remainder_inputs_) {
         subset.push_back(inputs[i]);
         contracts.push_back(ingress_contracts_[i]);
+        contracts.back().ingress_index = static_cast<int>(contracts.size() - 1U);
       }
       TensorList sources = prepare_ingress_tensors(subset, contracts, where);
       for (std::size_t k = 0; k < sources.size(); ++k)
@@ -4166,9 +4171,18 @@ private:
                                  ": the branch for the tensor inputs returned " +
                                  std::to_string(tensors.size()) + " tensors for " +
                                  std::to_string(remainder_inputs_.size()) + " inputs");
-      for (std::size_t k = 0; k < tensors.size(); ++k) {
-        const auto i = remainder_inputs_[k];
-        outputs[i] = one_branch_tensor(sample_from_tensors(TensorList{tensors[k]}), i, where);
+      // The branch returns its outputs in MLA order. A single output has no name of its own.
+      for (auto& tensor : tensors) {
+        const auto found = tensors.size() == 1U ? remainder_outputs_.begin()
+                                                : remainder_outputs_.find(tensor.route.name);
+        if (found == remainder_outputs_.end() || prepared[found->second])
+          throw std::runtime_error(std::string(where) +
+                                   ": the branch for the tensor inputs returned an unknown or "
+                                   "repeated output '" +
+                                   tensor.route.name + "'");
+        const auto i = found->second;
+        outputs[i] =
+            one_branch_tensor(sample_from_tensors(TensorList{std::move(tensor)}), i, where);
         prepared[i] = true;
       }
     }
@@ -4462,6 +4476,7 @@ private:
   bool mixed_ = false;
   std::vector<std::optional<InputOptions>> image_source_options_;
   std::vector<std::size_t> remainder_inputs_;
+  std::map<std::string, std::size_t> remainder_outputs_;
   std::vector<MlaInputSlot> mla_slots_;
   mutable std::mutex mixed_mutex_;
   mutable Graph remainder_graph_;
@@ -5470,8 +5485,13 @@ Model::Model(const std::string& model_path, const Options& opt)
       refuse_image_ingress(image_ingress_name(image.plan), error.what());
     }
   }
-  if (!impl_->image_ingress.empty())
-    (void)mla_input_slots(*this, ingress_names_from_contracts(normalized_ingress_contracts(route)));
+  if (!impl_->image_ingress.empty()) {
+    const auto names = ingress_names_from_contracts(normalized_ingress_contracts(route));
+    (void)mla_input_slots(*this, names);
+    std::vector<std::size_t> inputs;
+    std::map<std::string, std::size_t> outputs;
+    (void)build_remainder_ingress_nodes(*this, names, &inputs, &outputs);
+  }
 }
 
 Model::Model(Model&&) noexcept = default;
@@ -6178,10 +6198,12 @@ CastTessOptions make_model_managed_casttess_options_base(const Model& model, boo
 }
 
 // The model's fused pre-MLA transforms for the inputs preprocess_by_input does not list: one
-// node per remaining ingress stage. `inputs` receives the public input indices they read.
+// node per remaining ingress stage. `inputs` receives the public input indices they read, and
+// `outputs` the public input index of each output name.
 std::vector<std::shared_ptr<Node>>
 build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>& input_names,
-                              std::vector<std::size_t>* inputs) {
+                              std::vector<std::size_t>* inputs,
+                              std::map<std::string, std::size_t>* outputs) {
   namespace sc = pipeline_internal::sima::static_contract;
   const auto& pack = internal::ModelAccess::pack(model);
   pack.prepare_for_execution();
@@ -6208,9 +6230,16 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
     return {};
   };
   std::vector<std::shared_ptr<Node>> out;
-  std::vector<bool> read(input_names.size(), false);
+  const auto input_index = [&](const std::string& name) {
+    const auto found = std::find(input_names.begin(), input_names.end(), name);
+    if (found == input_names.end())
+      throw std::runtime_error("Model: a pre-process stage reads no model input");
+    return static_cast<std::size_t>(found - input_names.begin());
+  };
   for (std::size_t i = 0; i < pre.size(); ++i) {
     std::size_t listed = 0U, members = 0U;
+    std::vector<std::size_t> reads;
+    std::map<std::string, std::size_t> writes;
     for (const auto command : pre[i].physical_command_ids) {
       for (const auto& member : source->physical.commands.at(command).members) {
         const auto name = root_input(member.outer_inputs.front());
@@ -6219,11 +6248,8 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
           ++listed;
           continue;
         }
-        const auto found = std::find(input_names.begin(), input_names.end(), name);
-        if (found == input_names.end())
-          throw std::runtime_error("Model: pre-process stage '" + pre[i].stage_name +
-                                   "' reads no model input");
-        read[static_cast<std::size_t>(found - input_names.begin())] = true;
+        reads.push_back(input_index(name));
+        writes[semantic.value(member.outer_outputs.front())->name] = reads.back();
       }
     }
     if (listed == members)
@@ -6231,8 +6257,32 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
     if (listed != 0U || !facts[i].processcvu_contract)
       throw std::runtime_error("Model: pre-process stage '" + pre[i].stage_name +
                                "' mixes listed and other inputs");
+    std::sort(reads.begin(), reads.end());
+    if (writes.size() != reads.size() || (!out.empty() && reads != *inputs))
+      throw_model_error(
+          error_codes::kPipelineShape,
+          "Model: preprocess_by_input needs one common conversion for the inputs that "
+          "it does not list; stage '" +
+              pre[i].stage_name + "' converts only some of them.");
+    *inputs = std::move(reads);
+    *outputs = std::move(writes);
     const auto contract =
-        std::make_shared<const CompiledProcessCvuContract>(*facts[i].processcvu_contract);
+        std::make_shared<CompiledProcessCvuContract>(*facts[i].processcvu_contract);
+    // The contract counts every model input; the frame of this branch holds only the ones it reads.
+    auto& runtime = contract->runtime_contract;
+    for (std::size_t k = 0; k < runtime.input_bindings.size(); ++k) {
+      auto& physical = runtime.physical_inputs.at(k);
+      if (physical.address_source !=
+          pipeline_internal::sima::PhysicalAddressSource::RuntimePhysicalBinding)
+        continue;
+      const auto source = semantic.model_inputs().at(physical.source_physical_index);
+      const auto position =
+          std::find(inputs->begin(), inputs->end(), input_index(semantic.value(source)->name)) -
+          inputs->begin();
+      auto& binding = runtime.input_bindings[k];
+      physical.source_physical_index = binding.src_physical_output_index =
+          binding.src_logical_output_index = binding.src_output_slot = static_cast<int>(position);
+    }
     const std::string name = "remainder_" + std::to_string(out.size());
     const auto configure = [&](auto opt) {
       opt.element_name = name;
@@ -6271,11 +6321,6 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
                         "Model: preprocess_by_input cannot run the model's '" + pre[i].stage_name +
                             "' stage for its other inputs.");
     }
-  }
-  inputs->clear();
-  for (std::size_t i = 0; i < read.size(); ++i) {
-    if (read[i])
-      inputs->push_back(i);
   }
   return out;
 }
