@@ -23,6 +23,10 @@ If `metadata_port_base + channel` is outside 1 to 65535, each send fails and
 nothing is sent. In C++, `send_raw_json()` and `send_metadata()` return `false`
 and `err` gives the reason. In Python, they raise `RuntimeError`.
 
+Some sums outside the range, such as -1, fail when you create the sender. In C++,
+`ok()` returns `false` and the constructor's `err` gives the reason. In Python,
+the constructor raises `RuntimeError`.
+
 `MetadataSender` keeps each UDP payload at or below 1200 bytes. JSON payloads
 up to 1200 bytes remain one unchanged datagram. Larger payloads are split into
 chunks with this 12-byte binary header:

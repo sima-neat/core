@@ -21,6 +21,8 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 
 `metadata_port_base + channel`が1～65535の範囲外の場合、各送信は失敗し、何も送信されません。C++では`send_raw_json()`と`send_metadata()`が`false`を返し、`err`に理由が設定されます。Pythonではこれらが`RuntimeError`を送出します。
 
+-1など、範囲外の一部の値では、送信側の作成時に失敗します。C++では`ok()`が`false`を返し、コンストラクターの`err`に理由が設定されます。Pythonではコンストラクターが`RuntimeError`を送出します。
+
 `MetadataSender`は、各UDPペイロードを1200バイト以下に保ちます。1200バイトまでのJSONペイロードは、変更されていない1つのデータグラムのままです。より大きなペイロードは、この12バイトのバイナリヘッダーを持つチャンクに分割されます。
 
 | バイト | サイズ | 値 |

@@ -70,8 +70,9 @@ public:
   /// Return a concurrent diagnostic snapshot; fields need not represent one transaction.
   MetadataSenderStats stats() const;
 
-  /// Sends return false with `err` set, sending nothing, when the destination port is outside
-  /// [1, 65535]; such refusals count in `send_failures` with `last_errno` set to `EINVAL`.
+  /// When the sender is `ok()` but the destination port is outside [1, 65535], sends return false
+  /// with the range error in `err` and send nothing; these refusals count in `send_failures` with
+  /// `last_errno` set to `EINVAL`. Sends on a sender that is not `ok()` return false, uncounted.
   bool send_raw_json(const std::string& payload, std::string* err = nullptr) const;
   bool send_metadata(const std::string& type, const std::string& data_json, int64_t timestamp_ms,
                      const std::string& frame_id, std::string* err = nullptr) const;

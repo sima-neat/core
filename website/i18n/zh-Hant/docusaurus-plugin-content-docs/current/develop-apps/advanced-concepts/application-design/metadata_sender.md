@@ -21,6 +21,8 @@ slug: /develop-apps/advanced-concepts/metadata_sender
 
 若 `metadata_port_base + channel` 超出 1 到 65535 的範圍，每次傳送都會失敗，且不會送出任何資料。在 C++ 中，`send_raw_json()` 和 `send_metadata()` 會傳回 `false`，且 `err` 會說明原因。在 Python 中，這些方法會引發 `RuntimeError`。
 
+部分超出範圍的總和（例如 -1）會在建立傳送器時失敗。在 C++ 中，`ok()` 會傳回 `false`，且建構函式的 `err` 會說明原因。在 Python 中，建構函式會引發 `RuntimeError`。
+
 `MetadataSender` 將每個 UDP 負載限制在 1200 位元組或更少。最多 1200 位元組的 JSON 負載將保持為一個未變更的資料包。較大的負載會分割成多個區塊，每個區塊都帶有這個 12 位元組的二進位標頭：
 
 | 位元組 | 大小 | 值 |
