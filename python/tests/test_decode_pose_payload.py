@@ -83,6 +83,12 @@ def test_untagged_tensor_that_is_not_a_byte_buffer_is_a_type_error(array):
              "(no detection tag and not a rank-1 UInt8 buffer)")
   with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
     pyneat.decode_pose([tensor])
+  for name, kind in (("decode_segmentation", "segmentation"),
+                     ("decode_segmentation_pose", "segmentation-pose")):
+    message = (f"{name}: input tensor 0: {kind} tensor is not a {kind} tensor "
+               "(no detection tag and not a rank-1 UInt8 buffer)")
+    with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+      getattr(pyneat, name)([tensor])
 
 
 def test_payload_that_fits_no_slot_count_is_a_runtime_error():
