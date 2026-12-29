@@ -34,6 +34,7 @@ struct WirePlan {
   std::vector<k::TensorRequirements> inputs;
   FeaturePointsHeaderV1 feature_header;
   SegmentationMasksHeaderV1 masks_header;
+  SegmentationPoseHeaderV1 masks_pose_header;
 };
 std::size_t checked_add(std::size_t a, std::size_t b) {
   if (b > std::numeric_limits<std::size_t>::max() - a)
@@ -79,6 +80,29 @@ template <class T> void store(std::byte* target, const T& value) {
 bool overlaps(const void* a, std::size_t na, const void* b, std::size_t nb) {
   const auto aa = reinterpret_cast<std::uintptr_t>(a), bb = reinterpret_cast<std::uintptr_t>(b);
   return aa <= bb ? bb - aa < na : aa - bb < nb;
+}
+void store_box_records(std::byte* target, std::span<const k::ConstBytes> inputs, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) {
+    auto* row = target + i * 24;
+    std::memcpy(row, inputs[0].data + i * 16, 16);
+    std::memcpy(row + 16, inputs[1].data + i * 4, 4);
+    std::memcpy(row + 20, inputs[2].data + i * 4, 4);
+  }
+}
+// Public wire capacity is fixed at 17 points, independently of canonical P.
+// Copy only the shared survivor rows and clear their unused points.
+void store_pose_rows(std::byte* target, const std::byte* source, std::size_t points,
+                     std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t point = 0; point < points; ++point) {
+      const auto* from = source + (i * points + point) * 12;
+      auto* to = target + i * 204 + point * 12;
+      store(to, static_cast<std::uint32_t>(load<float>(from)));
+      store(to + 4, static_cast<std::uint32_t>(load<float>(from + 4)));
+      std::memcpy(to + 8, from + 8, 4);
+    }
+    std::memset(target + i * 204 + points * 12, 0, 204 - points * 12);
+  }
 }
 k::HostStatus publish(const WirePlan& plan, k::HostBuffers buffers) {
   if (buffers.input_count() != plan.inputs.size() || buffers.input_count() > 6 ||
@@ -150,12 +174,7 @@ k::HostStatus publish(const WirePlan& plan, k::HostBuffers buffers) {
     header.count = static_cast<std::uint32_t>(n);
     std::memset(output, 0, plan.bytes);
     store(output, header);
-    for (std::size_t i = 0; i < n; ++i) {
-      auto* row = output + header.records_offset + i * 24;
-      std::memcpy(row, inputs[0].data + i * 16, 16);
-      std::memcpy(row + 16, inputs[1].data + i * 4, 4);
-      std::memcpy(row + 20, inputs[2].data + i * 4, 4);
-    }
+    store_box_records(output + header.records_offset, inputs, n);
     return {};
   }
   if (plan.format == BoxDecodeWireFormat::RcnnProposals) {
@@ -243,13 +262,19 @@ k::HostStatus publish(const WirePlan& plan, k::HostBuffers buffers) {
                               "pose coordinate cannot be encoded"};
       }
   }
-  store(output, count);
-  for (std::size_t i = 0; i < n; ++i) {
-    auto* row = output + 4 + i * 24;
-    std::memcpy(row, inputs[0].data + i * 16, 16);
-    std::memcpy(row + 16, inputs[1].data + i * 4, 4);
-    std::memcpy(row + 20, inputs[2].data + i * 4, 4);
+  if (plan.format == BoxDecodeWireFormat::MasksPoseV1) {
+    // As for MasksV1, the masks after this prefix are already written in place.
+    auto header = plan.masks_pose_header;
+    header.count = static_cast<std::uint32_t>(n);
+    std::memset(output, 0, plan.bytes);
+    store(output, header);
+    store_box_records(output + header.records_offset, inputs, n);
+    store_pose_rows(output + header.poses_offset, inputs[plan.pose_input].data, plan.pose_points,
+                    n);
+    return {};
   }
+  store(output, count);
+  store_box_records(output + 4, inputs, n);
   std::memset(output + 4 + n * 24, 0, (plan.capacity - n) * 24);
   auto* auxiliary = output + 4 + plan.capacity * 24;
   if (plan.format == BoxDecodeWireFormat::Masks || plan.format == BoxDecodeWireFormat::MasksPose) {
@@ -258,18 +283,7 @@ k::HostStatus publish(const WirePlan& plan, k::HostBuffers buffers) {
     auxiliary += plan.capacity * plan.auxiliary_row;
   }
   if (plan.pose_points) {
-    // Public wire capacity is fixed at 17 points, independently of canonical P.
-    // Copy only the shared survivor rows and clear every unused point/tail.
-    for (std::size_t i = 0; i < n; ++i) {
-      for (std::size_t point = 0; point < plan.pose_points; ++point) {
-        const auto* from = inputs[plan.pose_input].data + (i * plan.pose_points + point) * 12;
-        auto* to = auxiliary + i * 204 + point * 12;
-        store(to, static_cast<std::uint32_t>(load<float>(from)));
-        store(to + 4, static_cast<std::uint32_t>(load<float>(from + 4)));
-        std::memcpy(to + 8, from + 8, 4);
-      }
-      std::memset(auxiliary + i * 204 + plan.pose_points * 12, 0, 204 - plan.pose_points * 12);
-    }
+    store_pose_rows(auxiliary, inputs[plan.pose_input].data, plan.pose_points, n);
     std::memset(auxiliary + n * 204, 0, (plan.capacity - n) * 204);
   }
   return {};
@@ -282,19 +296,24 @@ BoxDecodePublication prepare_boxdecode_publication(BoxDecodeWireFormat format,
                         format == BoxDecodeWireFormat::LegacyFeaturePointsV0;
   const bool rcnn = format == BoxDecodeWireFormat::RcnnProposals;
   const bool oriented = format == BoxDecodeWireFormat::OrientedBoxesV1;
-  const bool combined = format == BoxDecodeWireFormat::MasksPose;
-  const bool pose = format == BoxDecodeWireFormat::Pose || combined;
-  const bool masks = format == BoxDecodeWireFormat::Masks || combined;
-  const bool auxiliary = rcnn || pose || masks;
   const bool masks_v1 = format == BoxDecodeWireFormat::MasksV1;
+  const bool masks_pose_v1 = format == BoxDecodeWireFormat::MasksPoseV1;
+  const bool in_place_masks = masks_v1 || masks_pose_v1;
+  const bool combined = format == BoxDecodeWireFormat::MasksPose || masks_pose_v1;
+  const bool pose = format == BoxDecodeWireFormat::Pose || combined;
+  const bool masks =
+      format == BoxDecodeWireFormat::Masks || format == BoxDecodeWireFormat::MasksPose;
+  const bool auxiliary = rcnn || pose || masks;
   if ((!features && !auxiliary && !oriented && !masks_v1 && format != BoxDecodeWireFormat::Boxes) ||
       inputs.size() != (combined                ? 6u
                         : auxiliary || masks_v1 ? 5u
                                                 : 4u) ||
       inputs[0].shape.size() != 2)
     throw std::invalid_argument("BoxDecode wire format or port count is invalid");
-  // MasksV1 serializes only the prefix; its fifth spec is never a task input.
-  const auto host_inputs = masks_v1 ? inputs.first(4) : inputs;
+  // V1 formats serialize only the prefix; the mask spec is never a task input.
+  std::vector<k::TensorSpec> host_inputs(inputs.begin(), inputs.end());
+  if (in_place_masks)
+    host_inputs.erase(host_inputs.begin() + 4);
   const auto capacity = inputs[0].shape[0];
   if (capacity < 1 || capacity > 65536)
     throw std::invalid_argument("BoxDecode wire capacity must be 1..65536");
@@ -345,8 +364,8 @@ BoxDecodePublication prepare_boxdecode_publication(BoxDecodeWireFormat format,
   } else {
     require_spec(inputs[2], k::DType::Int32, {capacity});
     if (pose) {
-      plan->pose_input = combined ? 5 : 4;
-      const auto& points = inputs[plan->pose_input];
+      plan->pose_input = format == BoxDecodeWireFormat::MasksPose ? 5 : 4;
+      const auto& points = host_inputs[plan->pose_input];
       if (points.shape.size() != 3)
         throw std::invalid_argument("BoxDecode keypoints must have shape [K,P,3]");
       const auto count = points.shape[1];
@@ -361,27 +380,40 @@ BoxDecodePublication prepare_boxdecode_publication(BoxDecodeWireFormat format,
       const auto shape = inputs[4].shape;
       if (shape[1] < 1 || shape[2] < 1 || (combined && (shape[1] != 160 || shape[2] != 160)))
         throw std::invalid_argument(
-            "BoxDecode mask extents must be positive; combined wire requires 160x160");
+            "BoxDecode mask extents must be positive; headerless combined wire requires 160x160");
       require_spec(inputs[4], k::DType::UInt8, {capacity, shape[1], shape[2]});
       plan->auxiliary_row = checked_mul(shape[1], shape[2]);
     }
-    if (masks_v1) {
+    if (in_place_masks) {
       const auto shape = inputs[4].shape;
       if (shape.size() != 3 || shape[1] < 1 || shape[2] < 1)
         throw std::invalid_argument("BoxDecode V1 masks must have positive shape [K,H,W]");
       require_spec(inputs[4], k::DType::UInt8, {capacity, shape[1], shape[2]});
-      auto& h = plan->masks_header;
       const auto mask_bytes = checked_mul(shape[1], shape[2]);
-      const auto masks_offset = aligned16(checked_add(sizeof(h), checked_mul(plan->capacity, 24)));
+      const auto records_offset =
+          masks_v1 ? sizeof(SegmentationMasksHeaderV1) : sizeof(SegmentationPoseHeaderV1);
+      const auto records_end =
+          aligned16(checked_add(records_offset, checked_mul(plan->capacity, 24)));
+      const auto masks_offset =
+          masks_v1 ? records_end
+                   : aligned16(checked_add(records_end, checked_mul(plan->capacity, 204)));
       const auto total = checked_add(masks_offset, checked_mul(plan->capacity, mask_bytes));
       if (total > UINT32_MAX)
         throw std::invalid_argument("BoxDecode V1 masks exceed the uint32 header extent");
-      h.total_bytes = static_cast<std::uint32_t>(total);
-      h.capacity = static_cast<std::uint32_t>(capacity);
-      h.mask_height = static_cast<std::uint32_t>(shape[1]);
-      h.mask_width = static_cast<std::uint32_t>(shape[2]);
-      h.masks_offset = static_cast<std::uint32_t>(masks_offset);
-      h.mask_stride = static_cast<std::uint32_t>(mask_bytes);
+      const auto fill = [&](auto& h) {
+        h.total_bytes = static_cast<std::uint32_t>(total);
+        h.capacity = static_cast<std::uint32_t>(capacity);
+        h.mask_height = static_cast<std::uint32_t>(shape[1]);
+        h.mask_width = static_cast<std::uint32_t>(shape[2]);
+        h.masks_offset = static_cast<std::uint32_t>(masks_offset);
+        h.mask_stride = static_cast<std::uint32_t>(mask_bytes);
+      };
+      if (masks_v1) {
+        fill(plan->masks_header);
+      } else {
+        fill(plan->masks_pose_header);
+        plan->masks_pose_header.poses_offset = static_cast<std::uint32_t>(records_end);
+      }
       plan->bytes = masks_offset;
     }
     if (oriented) {
@@ -391,7 +423,7 @@ BoxDecodePublication prepare_boxdecode_publication(BoxDecodeWireFormat format,
         throw std::invalid_argument("RCNN wire capacity must be four times per-level top-K");
       require_spec(inputs[4], k::DType::Int32, {capacity});
       plan->bytes = checked_mul(4, checked_add(4, checked_mul(plan->capacity / 4, 12)));
-    } else if (!masks_v1)
+    } else if (!in_place_masks)
       plan->bytes = checked_add(
           4, checked_mul(plan->capacity,
                          checked_add(checked_add(24, plan->auxiliary_row), pose ? 204 : 0)));
