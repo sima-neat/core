@@ -28,6 +28,11 @@ def test_sample_sequence_protocol():
   assert bundle[-1].payload_tag == "scores"  # negative indexing
   assert [child.payload_tag for child in bundle] == ["boxes", "scores"]  # __iter__
 
+  single = pyneat.make_text_sample("metadata", "{}")
+  assert len(single) == 1
+  assert [item.port_name for item in single] == ["metadata"]
+  assert single[0].port_name == "metadata"
+
 
 def test_sample_getitem_is_bounds_checked():
   bundle = pyneat.Sample()

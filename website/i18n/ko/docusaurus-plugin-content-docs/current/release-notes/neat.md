@@ -24,6 +24,14 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 - 이제 BoxDecode 헤드는 `decode_type`, `decode_type_option`, `num_classes`에 대해 해당 역할이 요구하는 채널 수를 가져야 합니다. 그렇지 않으면 파이프라인을 빌드할 때 `misconfig.pipeline_shape`가 발생합니다. 이전에는 이런 헤드가 잘못된 레이아웃으로 디코딩되었습니다. YOLOv6, YOLOX, CenterNet, YOLOv8/9/10(분할 포함)과 SSD300에서는 학습된 클래스 수보다 작은 `num_classes`가 계속 처음 클래스만 디코딩합니다. 디코딩된 `Yolo` 헤드에는 `num_classes`를 학습된 클래스 수로 설정하고 박스 헤드를 먼저 나열하세요. [역할 깊이](/reference/boxdecode_decode_types#role-depths)를 참고하세요.
 
+### EV74 펌웨어 {#v070-ev74-firmware}
+
+- Neat Library와 EV74 펌웨어를 함께 업데이트하세요. 전체 Core 번들을 설치하면 됩니다. 이제 Neat Library는 EV74 요청의 레이아웃을 펌웨어에서 읽습니다. [Neat Library 설치 또는 업데이트](/getting-started/neat-library/install-or-update/)를 참조하세요.
+- Neat Library 0.6은 0.7 펌웨어를 거부합니다. 0.6으로 되돌리려면 해당 릴리스의 전체 Core 번들을 설치하세요.
+- 당분간 Neat Library 0.7은 버전이 바뀌지 않은 연산에 한해 0.6 펌웨어도 사용할 수 있습니다. `Preproc`은 변경되었으므로 0.7 펌웨어가 필요합니다.
+- DevKit에서는 이제 EV74 스테이지가 있는 모델이나 그래프를 준비할 때 EV74에 접근합니다. `Graph::validate()`도 마찬가지입니다. 애플리케이션에는 `/dev/cvu` 및 `/dev/dma_heap/linux,cma`에 대한 접근 권한과 일치하는 펌웨어가 필요합니다. EV74가 없는 컴퓨터에는 필요하지 않습니다.
+- Neat가 일치하지 않는 펌웨어를 발견하면 커널 오류가 이제 `infra.accelerator_execution_failed` 대신 `misconfig.kernel_unsupported`로 보고되며, 전체 Core 번들을 설치하라고 안내합니다. [문제 해결](/reference/troubleshooting#firmware-mismatch)을 참조하세요.
+
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
 - 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
