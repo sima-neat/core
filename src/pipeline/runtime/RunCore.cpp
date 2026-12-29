@@ -960,7 +960,7 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
                                           std::memory_order_relaxed);
     {
       std::lock_guard<std::mutex> lock(pipe.transport.mu);
-      pipe.run_core = std::move(run_core);
+      std::atomic_store_explicit(&pipe.run_core, std::move(run_core), std::memory_order_release);
       pipe.transport.built.store(true, std::memory_order_release);
       pipe.transport.building = false;
     }

@@ -346,6 +346,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // Set only by stop(), unlike stop_requested, which end of stream also sets. Atomic so a
   // pull can read it without stop_mu, which stop() holds while it joins streaming threads.
   std::atomic<bool> stop_started{false};
+  std::mutex close_and_wait_mu; // See run_internal::close_and_wait().
   std::unordered_map<GraphSampleIdentityKey, GraphSampleTimingState, GraphSampleIdentityKeyHash>
       graph_sample_timing_by_key;
   std::deque<GraphSampleTimingOrderEntry> graph_sample_timing_order;

@@ -4,6 +4,7 @@
 #endif
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -38,7 +39,7 @@ void construct_graph_source_pipeline(Pipeline& pipeline, Construct&& construct) 
   auto child = std::forward<Construct>(construct)();
   {
     std::lock_guard lock(pipeline.transport.mu);
-    pipeline.run_core = std::move(child);
+    std::atomic_store_explicit(&pipeline.run_core, std::move(child), std::memory_order_release);
     pipeline.transport.built.store(true, std::memory_order_release);
   }
   pipeline.transport.cv.notify_all();

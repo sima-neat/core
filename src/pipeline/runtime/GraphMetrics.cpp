@@ -171,7 +171,8 @@ void collect_graph_node_metrics(
     }
     // A live child may already have closed its stream, nulling diag_ctx(); fall back to
     // the snapshot stop_graph() took.
-    auto diag = pipe->run_core ? pipe->run_core->pipeline.stream.diag_ctx() : nullptr;
+    const auto run_core = std::atomic_load_explicit(&pipe->run_core, std::memory_order_acquire);
+    auto diag = run_core ? run_core->pipeline.stream.diag_ctx() : nullptr;
     if (!diag) {
       diag = pipe->retained_diag;
     }
