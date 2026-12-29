@@ -33,7 +33,13 @@ namespace simaai::neat::nodes::groups {
  */
 struct VideoInputGroupOptions {
   std::string path;              ///< Filesystem path to the video file to read.
-  int demux_video_pad_index = 0; ///< Index of the demuxed video pad to follow.
+  int demux_video_pad_index = 0; ///< Index of the demuxed video pad to follow: the file's video
+                                 ///< tracks numbered from 0 in file order. Refused at
+                                 ///< construction with `misconfig.option_out_of_range` when
+                                 ///< negative, or past the video tracks of an MP4/MOV file whose
+                                 ///< track list can be read in full. For any other file, the
+                                 ///< same code is reported at `build()` or by the run, once
+                                 ///< the demuxer has found the file's tracks.
   bool insert_queue = true;      ///< Insert a queue between demux and the parser.
   /// If true, omit the group's queues. It does not pace output in real time; use
   /// `OutputOptions::Clocked()` on the output for that.
