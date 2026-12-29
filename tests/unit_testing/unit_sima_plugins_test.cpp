@@ -759,6 +759,22 @@ int main() {
         rejected = true;
       }
       require(rejected, "ArgMax silently ignored retired JSON configuration");
+      opt.config_path.clear();
+      opt.sima_allocator_type = 0;
+      simaai::neat::SimaArgMax allocator_zero(opt);
+      std::array<simaai::neat::SimaArgMaxOptions, 3> retired{opt, opt, opt};
+      retired[0].sima_allocator_type = 1;
+      retired[1].emit_signals = true;
+      retired[2].transmit = true;
+      for (const auto& retired_opt : retired) {
+        rejected = false;
+        try {
+          simaai::neat::SimaArgMax unsupported(retired_opt);
+        } catch (const std::invalid_argument&) {
+          rejected = true;
+        }
+        require(rejected, "ArgMax silently ignored a retired allocator or transport option");
+      }
 
       auto* provider = dynamic_cast<simaai::neat::OutputSpecProvider*>(node.get());
       require(provider != nullptr, "argmax OutputSpecProvider missing");
