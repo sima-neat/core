@@ -310,6 +310,21 @@ int main() {
       require(compiled.dequant->runtime_contract.logical_inputs.front().quant->zero_points ==
                   std::vector<std::int64_t>{-7},
               "standalone dequant quant zero-point mismatch");
+
+      auto scale_only = opt;
+      scale_only.q_zp.reset();
+      auto zero_point_only = opt;
+      zero_point_only.q_scale.reset();
+      for (const auto& incomplete : {scale_only, zero_point_only}) {
+        std::string error;
+        try {
+          (void)simaai::neat::nodes::Dequant(incomplete);
+        } catch (const std::runtime_error& e) {
+          error = e.what();
+        }
+        require_contains(error, "q_scale and q_zp",
+                         "standalone dequant must require both q_scale and q_zp");
+      }
     }
 
     {
