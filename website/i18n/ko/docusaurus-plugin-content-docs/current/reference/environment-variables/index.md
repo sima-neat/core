@@ -60,7 +60,7 @@ Palette SDK 3.0 이상에서는 `sima-cli sdk setup`이 컨테이너 환경에 `
 - `SIMA_ALLOW_GST_INIT=1` — 이미 초기화된 경우 수동으로 `gst_init`를 수행할 수 있도록 허용합니다.
 - `SIMA_GST_SUPPRESS_JSON_WARNINGS=0/1` — JSON 경고 메시지 표시를 억제합니다(기본값: true).
 - `SIMA_GST_SUPPRESS_GOBJECT_ASSERTS=0/1` — GLib 어설션 로그를 억제합니다(기본값: true).
-- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — 장치 로그를 비활성화합니다(기본값: true).
+- `SIMA_GST_SUPPRESS_DEVICE_LOGS=0/1` — 장치 로그를 비활성화합니다(기본값: true). 정상 종료 시 stdio 버퍼에 남아 있는 출력은 필터를 거치지 않고 기록됩니다. 종료 시 자식 프로세스나 복제된 디스크립터가 stdout 또는 stderr를 열어 둔 상태이면 종료가 최대 1초 더 걸릴 수 있고, 줄바꿈으로 끝나지 않은 마지막 줄이 손실될 수 있습니다.
 
 ## GStreamer 시간 초과
 
