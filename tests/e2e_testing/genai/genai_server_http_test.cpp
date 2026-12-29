@@ -496,9 +496,8 @@ void request_pinned_weather_tool_call(int port) {
                                         message.at("tool_calls").dump());
 }
 
-// The pinned scenario above on the Ollama route. /api/chat must return the same assistant
-// message with and without streaming: each call's arguments as a JSON object and content as an
-// empty string. Both replies are printed before any check, so a failing run shows both forms.
+// The pinned scenario above on /api/chat, streaming and not: both must return the same message,
+// with each call's arguments as a JSON object and content as an empty string.
 void request_pinned_ollama_weather_tool_call(int port) {
   const std::string label = "pinned Ollama weather tool call";
   Json request = {
