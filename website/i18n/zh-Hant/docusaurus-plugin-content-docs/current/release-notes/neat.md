@@ -24,6 +24,14 @@ SiMa.ai Neat Library 的版本資訊。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 - `Graph::run`（Python 中為 `graph.run([sample])`）現在會傳回其單一輸入項目的完整結果，也就是與 `Run::run` 相同的 `Sample`，而不只是第一個元素；直通的 `Bundle` 會保留每個欄位與連接埠名稱。對於直接接收張量輸入且具有多個輸入的模型，`Graph::build`、`Model::build` 和 `Model::run` 現在與 `Run::run` 一樣，接受一個每個模型輸入各有一個欄位的 `Bundle`。每個進入點都會如同個別傳入般檢查各欄位，並檢查 `Bundle` 本身的屬性，因此 `Graph::run`、`Run::run`、`Run::push` 和 `Model::run` 現在會拒絕帶有先前被忽略之無效屬性的 `Bundle`。對於多個輸入的模型，`Graph::run` 現在也與 `Run::run` 相同，會拒絕單一欄位容納整個輸入清單的單欄位 `Bundle`；請改為傳入該欄位。對於直接接收單一輸入的模型（以 MLA 開頭），`Graph::build`、`Model::build`、`Model::run`、`Run::run` 和 `Run::push` 現在會與 `Graph::run` 一樣檢查欄位的形狀，使用欄位而非 `Bundle` 的影格 ID、時間戳記與串流 ID，並拒絕具有多個欄位的 `Bundle`；`Graph::run` 現在也會拒絕帶有無效屬性的 `Bundle`。對於直接接收張量輸入的任何模型，每個進入點現在都會拒絕為單一模型輸入容納多個張量的輸入項目或 `Bundle` 欄位；先前只會送出第一個張量。容納所有模型輸入的單一 `TensorSet` 項目仍會被接受。
 
+### EV74 韌體 {#v070-ev74-firmware}
+
+- 請同時更新 Neat Library 與 EV74 韌體：安裝完整的 Core 套件組。Neat Library 現在會從韌體讀取 EV74 要求的佈局。請參閱[安裝或更新 Neat Library](/getting-started/neat-library/install-or-update/)。
+- Neat Library 0.6 會拒絕 0.7 的韌體。若要回到 0.6，請安裝該版本的完整 Core 套件組。
+- 目前，對於版本未變更的運算，Neat Library 0.7 仍可使用 0.6 的韌體。`Preproc` 已變更，需要 0.7 的韌體。
+- 在 DevKit 上，準備含有 EV74 階段的模型或圖時，現在會存取 EV74，`Graph::validate()` 也是如此。應用程式需要 `/dev/cvu` 與 `/dev/dma_heap/linux,cma` 的存取權限，以及相符的韌體。沒有 EV74 的電腦則不需要。
+- 當 Neat 發現韌體不相符時，核心錯誤現在是 `misconfig.kernel_unsupported`，而不是 `infra.accelerator_execution_failed`，並會提示您安裝完整的 Core 套件組。請參閱[疑難排解](/reference/troubleshooting#firmware-mismatch)。
+
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
 - 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。

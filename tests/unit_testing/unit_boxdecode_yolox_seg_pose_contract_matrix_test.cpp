@@ -52,6 +52,7 @@ struct Case {
   int channel_slice_depth = 0;
   bool model_managed = false;
   std::string dtype = "BF16";
+  std::string keypoint_dtype; // empty: same as dtype
   BoxDecodeSourceStorageKind storage = BoxDecodeSourceStorageKind::DenseHwcPhysical;
   std::vector<int> grid_h = {80, 40, 20};
   std::vector<int> grid_w = {80, 40, 20};
@@ -80,11 +81,11 @@ BoxDecodeStaticContract build_contract(const Case& c) {
   contract.input_dtype = c.dtype;
   contract.quant_needed = c.dtype == "INT8";
 
-  auto add = [&](const std::string& name, int h, int w, int depth) {
+  auto add = [&](const std::string& name, int h, int w, int depth, const std::string& dtype) {
     BoxDecodeTensorStaticContract t;
     t.logical_name = name;
     t.backend_name = name;
-    t.data_type = c.dtype;
+    t.data_type = dtype;
     t.layout = "HWC";
     // Padding models align_channels(): storage rounds up to a 16-channel stripe while
     // slice_shape keeps the logical depth the decoder must stride by.
@@ -98,6 +99,9 @@ BoxDecodeStaticContract build_contract(const Case& c) {
     contract.tensors.push_back(std::move(t));
   };
 
+  auto role_dtype = [&](std::size_t role) {
+    return role == 3U && !c.keypoint_dtype.empty() ? c.keypoint_dtype : c.dtype;
+  };
   auto head_name = [&](const char* role, std::size_t level, std::size_t index) {
     return c.descriptive_names ? std::string(role) + "_" + std::to_string(level)
                                : "output_" + std::to_string(index);
@@ -107,19 +111,19 @@ BoxDecodeStaticContract build_contract(const Case& c) {
     for (std::size_t role = 0; role < roles.size(); ++role) {
       for (std::size_t level = 0; level < levels; ++level) {
         add(head_name(roles[role].first, level, contract.tensors.size()), c.grid_h[level],
-            c.grid_w[level], roles[role].second);
+            c.grid_w[level], roles[role].second, role_dtype(role));
       }
     }
   } else {
     for (std::size_t level = 0; level < levels; ++level) {
       for (std::size_t role = 0; role < roles.size(); ++role) {
         add(head_name(roles[role].first, level, contract.tensors.size()), c.grid_h[level],
-            c.grid_w[level], roles[role].second);
+            c.grid_w[level], roles[role].second, role_dtype(role));
       }
     }
   }
   add(c.descriptive_names ? "mask_proto" : "output_" + std::to_string(contract.tensors.size()), 160,
-      160, c.heads.proto);
+      160, c.heads.proto, c.dtype);
 
   if (c.tensor_count_override > 0 &&
       static_cast<std::size_t>(c.tensor_count_override) < contract.tensors.size()) {
@@ -130,9 +134,10 @@ BoxDecodeStaticContract build_contract(const Case& c) {
     if (contract.quant_needed) {
       // An INT8 source must author quantization for every logical port. Merely
       // changing the dtype of an otherwise floating fixture is not a valid
-      // quantized contract.
-      contract.dq_scale.push_back(8.0);
-      contract.dq_zp.push_back(-3);
+      // quantized contract. Float ports beside them carry the identity.
+      const bool quantized = tensor.data_type == "INT8";
+      contract.dq_scale.push_back(quantized ? 8.0 : 1.0);
+      contract.dq_zp.push_back(quantized ? -3 : 0);
     }
   }
   return contract;
@@ -193,9 +198,11 @@ void check(const Case& c) {
           label + "compiled layout mismatch");
   require(compiled.payload.score_activation == BoxDecodeScoreActivation::Sigmoid,
           label + "compiled activation mismatch");
-  require(compiled.payload.input_dtype == c.dtype, label + "compiled input dtype must be " +
-                                                       c.dtype + ", got " +
-                                                       compiled.payload.input_dtype);
+  const std::string expected_dtype =
+      c.keypoint_dtype.empty() || c.keypoint_dtype == c.dtype ? c.dtype : "MIXED";
+  require(compiled.payload.input_dtype == expected_dtype, label + "compiled input dtype must be " +
+                                                              expected_dtype + ", got " +
+                                                              compiled.payload.input_dtype);
   const std::vector<int>& expected_gate =
       c.expect_pose_classes.empty() ? c.pose_classes : c.expect_pose_classes;
   require(compiled.payload.pose_classes == expected_gate,
@@ -203,7 +210,13 @@ void check(const Case& c) {
   require(compiled.payload.slice_shapes.size() == contract.tensors.size(),
           label + "compiled payload must carry one slice shape per head");
   if (c.dtype == "INT8") {
-    for (const auto& logical : compiled.runtime_contract.logical_inputs) {
+    for (std::size_t i = 0; i < compiled.runtime_contract.logical_inputs.size(); ++i) {
+      const auto& logical = compiled.runtime_contract.logical_inputs[i];
+      require(logical.dtype == contract.tensors[i].data_type,
+              label + "compiled port must keep its own dtype");
+      if (logical.dtype != "INT8") {
+        continue;
+      }
       require(logical.quant.has_value() &&
                   logical.quant->granularity == QuantGranularity::PerTensor &&
                   logical.quant->axis == -1 && logical.quant->scales == std::vector<double>{8.0} &&
@@ -229,6 +242,14 @@ RUN_TEST(
       // Public supported input dtypes; numerical admission is covered by recipe tests.
       for (const char* dtype : {"BF16", "INT8", "FP32"}) {
         cases.push_back({.name = std::string("dtype/") + dtype, .dtype = dtype});
+      }
+      for (const char* keypoint_dtype : {"BF16", "FP32"}) {
+        for (const bool managed : {false, true}) {
+          cases.push_back({.name = std::string("dtype/INT8+") + keypoint_dtype + "-keypoints",
+                           .model_managed = managed,
+                           .dtype = "INT8",
+                           .keypoint_dtype = keypoint_dtype});
+        }
       }
       for (const bool managed : {false, true}) {
         cases.push_back({.name = "unsupported/uint8",

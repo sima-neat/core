@@ -24,6 +24,14 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - JSON을 내보낼 때 들여쓰기가 1024를 초과하면 이제 `misconfig.option_out_of_range` 오류가 발생합니다. 이전에는 JSON이 손상되거나 프로세스가 중단될 수 있었습니다. 측정한 Run을 내보내면 각 플러그인이 해당 노드 아래에 한 번만 표시되므로 이 행들의 합계가 달라질 수 있습니다.
 - 이제 `Graph::run`(Python에서는 `graph.run([sample])`)은 첫 번째 요소만이 아니라 하나의 입력 항목에 대한 전체 결과를 `Run::run`과 같은 `Sample`로 반환합니다. 패스스루 `Bundle`은 모든 필드와 포트 이름을 유지합니다. 텐서 입력을 직접 받고 입력이 여러 개인 모델에서는 이제 `Graph::build`, `Model::build`, `Model::run`이 `Run::run`과 마찬가지로 모델 입력마다 필드가 하나씩 있는 `Bundle` 하나를 받습니다. 모든 진입점은 필드를 따로 전달한 것처럼 검사하고 `Bundle` 자체의 속성도 검사하므로, `Graph::run`, `Run::run`, `Run::push`, `Model::run`은 이전에 무시하던 잘못된 속성이 있는 `Bundle`을 이제 거부합니다. 입력이 여러 개인 모델에서는 이제 `Graph::run`도 `Run::run`과 마찬가지로 하나의 필드에 전체 입력 목록을 담은 단일 필드 `Bundle`을 거부합니다. 해당 필드를 전달하세요. 입력을 직접 받고 입력이 하나인 모델(MLA가 먼저 오는 모델)에서는 이제 `Graph::build`, `Model::build`, `Model::run`, `Run::run`, `Run::push`가 `Graph::run`과 마찬가지로 필드의 형태를 검사하고, `Bundle`이 아닌 필드의 프레임 ID, 타임스탬프, 스트림 ID를 사용하며, 필드가 두 개 이상인 `Bundle`을 거부합니다. `Graph::run`은 이제 잘못된 속성이 있는 `Bundle`도 거부합니다. 텐서 입력을 직접 받는 모델에서는 이제 모든 진입점이 하나의 모델 입력에 텐서를 두 개 이상 담은 입력 항목이나 `Bundle` 필드를 거부합니다. 이전에는 첫 번째 텐서만 보냈습니다. 모든 모델 입력을 담은 `TensorSet` 항목 하나는 계속 받습니다.
 
+### EV74 펌웨어 {#v070-ev74-firmware}
+
+- Neat Library와 EV74 펌웨어를 함께 업데이트하세요. 전체 Core 번들을 설치하면 됩니다. 이제 Neat Library는 EV74 요청의 레이아웃을 펌웨어에서 읽습니다. [Neat Library 설치 또는 업데이트](/getting-started/neat-library/install-or-update/)를 참조하세요.
+- Neat Library 0.6은 0.7 펌웨어를 거부합니다. 0.6으로 되돌리려면 해당 릴리스의 전체 Core 번들을 설치하세요.
+- 당분간 Neat Library 0.7은 버전이 바뀌지 않은 연산에 한해 0.6 펌웨어도 사용할 수 있습니다. `Preproc`은 변경되었으므로 0.7 펌웨어가 필요합니다.
+- DevKit에서는 이제 EV74 스테이지가 있는 모델이나 그래프를 준비할 때 EV74에 접근합니다. `Graph::validate()`도 마찬가지입니다. 애플리케이션에는 `/dev/cvu` 및 `/dev/dma_heap/linux,cma`에 대한 접근 권한과 일치하는 펌웨어가 필요합니다. EV74가 없는 컴퓨터에는 필요하지 않습니다.
+- Neat가 일치하지 않는 펌웨어를 발견하면 커널 오류가 이제 `infra.accelerator_execution_failed` 대신 `misconfig.kernel_unsupported`로 보고되며, 전체 Core 번들을 설치하라고 안내합니다. [문제 해결](/reference/troubleshooting#firmware-mismatch)을 참조하세요.
+
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
 - 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
