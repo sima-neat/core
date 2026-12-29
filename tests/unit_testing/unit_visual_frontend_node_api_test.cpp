@@ -116,27 +116,27 @@ void test_visual_frontend_option_refusals() {
   };
 
   simaai::neat::FeatureHistogramOptions histogram;
+  histogram.height = 240;
   rejected(FeatureHistogram(histogram), "FeatureHistogram: width is out of range");
   histogram.width = 320;
-  histogram.height = 240;
   histogram.input_name.clear();
   rejected(FeatureHistogram(histogram), "FeatureHistogram: input_name must not be empty");
   histogram.input_name = histogram.output_name;
   rejected(FeatureHistogram(histogram), "FeatureHistogram: tensor port names must be distinct");
 
   simaai::neat::GriderFastOptions grider;
+  grider.height = 240;
   rejected(GriderFast(grider), "GriderFast: width is out of range");
   grider.width = 320;
-  grider.height = 240;
   grider.output_name.clear();
   rejected(GriderFast(grider), "GriderFast: output_name must not be empty");
   grider.output_name = grider.input_name;
   rejected(GriderFast(grider), "GriderFast: tensor port names must be distinct");
 
   simaai::neat::TrackDescriptorOptions descriptor;
+  descriptor.height = 240;
   rejected(TrackDescriptor(descriptor), "TrackDescriptor: width is out of range");
   descriptor.width = 320;
-  descriptor.height = 240;
   descriptor.descriptors_output_name.clear();
   rejected(TrackDescriptor(descriptor),
            "TrackDescriptor: descriptors_output_name must not be empty");
