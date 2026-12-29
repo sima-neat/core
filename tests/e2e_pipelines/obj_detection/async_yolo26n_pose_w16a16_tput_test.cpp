@@ -85,7 +85,6 @@ int main(int argc, char** argv) {
     const auto image = sima_yolov8_test::load_people_image_or_skip(root);
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
-    options.preprocess.enable = AutoFlag::On;
     // COCO_YOLO letterboxes with pad 114 and scales to [0, 1], as YOLO packages expect.
     options.preprocess.preset = NormalizePreset::COCO_YOLO;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;

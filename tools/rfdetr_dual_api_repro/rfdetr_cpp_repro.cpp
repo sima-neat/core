@@ -52,7 +52,6 @@ int main() {
 
   neat::Model::Options opt;
   opt.preprocess.kind = neat::InputKind::Tensor;
-  opt.preprocess.enable = neat::AutoFlag::Off;
   opt.processcvu.pre_run_target = run_target;
   opt.processcvu.post_run_target = run_target;
 

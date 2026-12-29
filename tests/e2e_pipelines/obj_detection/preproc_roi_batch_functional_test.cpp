@@ -159,7 +159,6 @@ simaai::neat::PreprocessRoi single_image_roi(simaai::neat::PreprocessRoi roi) {
 simaai::neat::Model::Options make_roi_batch_model_options() {
   simaai::neat::Model::Options model_opt;
   model_opt.preprocess.kind = simaai::neat::InputKind::Image;
-  model_opt.preprocess.enable = simaai::neat::AutoFlag::On;
   // This synthetic fixture only supplies 64x48 source images. Pin that known
   // admission envelope so INTERAREA is validated against reachable source
   // geometry rather than the public 1920x1080 default dynamic-image capacity.

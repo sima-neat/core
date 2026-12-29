@@ -95,7 +95,6 @@ Sample heads_for_image(const cv::Mat& image, const Model& model) {
 
 void check_executor_image_format(const std::string& archive, Model::Options options) {
   options.preprocess.kind = InputKind::Image;
-  options.preprocess.enable = AutoFlag::On;
   options.preprocess.resize.enable = AutoFlag::On;
   options.preprocess.normalize.enable = AutoFlag::On;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::Auto;

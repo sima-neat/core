@@ -1,9 +1,29 @@
 import os
+import sys
+import warnings
 
 import numpy as np
 import pytest
 
 import pyneatpcie as pcie
+
+
+def test_legacy_model_preprocess_enable_warning():
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    pre = pcie.ModelOptions().preprocess
+    assert pre.enable == pcie.AutoFlag.Auto
+    pre.enable = pcie.AutoFlag.Auto
+    assert not caught
+    for flag in (pcie.AutoFlag.On, pcie.AutoFlag.Off):
+      line = sys._getframe().f_lineno + 1
+      pre.enable = flag
+      assert pre.enable == flag
+      warning, = caught
+      assert warning.category is DeprecationWarning
+      assert "preprocess.enable" in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
+      caught.clear()
 
 
 def test_genai_surface_without_hardware():

@@ -202,7 +202,6 @@ int main(int argc, char** argv) {
     std::cerr << "[stage] model1 init\n";
     simaai::neat::Model::Options model1_opt;
     model1_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    model1_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model1_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
     model1_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     model1_opt.preprocess.normalize.mean = std::array<float, 3>{kMean[0], kMean[1], kMean[2]};
@@ -258,7 +257,6 @@ int main(int argc, char** argv) {
     std::cerr << "[stage] model2 init (parallel)\n";
     simaai::neat::Model::Options model2_opt;
     model2_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    model2_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model2_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
     model2_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     model2_opt.preprocess.normalize.mean = std::array<float, 3>{kMean[0], kMean[1], kMean[2]};

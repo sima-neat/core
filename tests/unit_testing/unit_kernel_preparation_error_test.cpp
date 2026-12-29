@@ -284,7 +284,6 @@ void model_builds() {
   const auto sam = sima_test::efficientsam3_fixture("kernel_preparation_error_sam");
   Model::Options sam_options;
   sam_options.preprocess.kind = InputKind::Tensor;
-  sam_options.preprocess.enable = AutoFlag::Off;
   sam_options.decode_type = BoxDecodeType::EfficientSam3;
   sam_options.top_k = 5;
   sam_options.score_threshold = 0.5f;

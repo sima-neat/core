@@ -89,7 +89,6 @@ int main(int argc, char** argv) {
 
     simaai::neat::Model::Options model_opt;
     model_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    model_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model_opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
     model_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
     model_opt.upstream_name = "decoder";

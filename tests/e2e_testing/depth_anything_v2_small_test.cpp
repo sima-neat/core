@@ -324,7 +324,6 @@ int main(int argc, char** argv) {
     // not its 720p letterbox frame, and from cv::imread's BGR, which Neat converts to RGB.
     simaai::neat::Model::Options image_opt;
     image_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    image_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
     image_opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;

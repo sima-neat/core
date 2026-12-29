@@ -24,7 +24,6 @@ simaai::neat::RunOptions graph_model_run_options() {
 simaai::neat::Model::Options graph_image_model_options() {
   auto opt = default_model_options();
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.resize.width = 640;

@@ -54,7 +54,6 @@ static simaai::neat::Model model_from_format(const std::string& tar_gz, int widt
   };
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = color_format_from_string(format);
   opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
   opt.upstream_name = upstream_name;
@@ -969,7 +968,6 @@ int main(int argc, char** argv) {
     {
       simaai::neat::Model::Options bad_opt;
       bad_opt.preprocess.kind = simaai::neat::InputKind::Image;
-      bad_opt.preprocess.enable = simaai::neat::AutoFlag::On;
       bad_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
       bad_opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
       bad_opt.inference_terminal.last_stage_name = "__definitely_missing_terminal_stage__";
@@ -986,7 +984,6 @@ int main(int argc, char** argv) {
       // Precedence check: index wins over invalid name.
       simaai::neat::Model::Options idx_opt;
       idx_opt.preprocess.kind = simaai::neat::InputKind::Image;
-      idx_opt.preprocess.enable = simaai::neat::AutoFlag::On;
       idx_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
       idx_opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
       idx_opt.inference_terminal.last_stage_index = 0;
@@ -1000,7 +997,6 @@ int main(int argc, char** argv) {
     {
       simaai::neat::Model::Options mla_opt;
       mla_opt.preprocess.kind = simaai::neat::InputKind::Image;
-      mla_opt.preprocess.enable = simaai::neat::AutoFlag::On;
       mla_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
       mla_opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
       mla_opt.inference_terminal.mla_only = true;
@@ -1043,7 +1039,6 @@ int main(int argc, char** argv) {
         const std::vector<cv::Mat> frames{rgb};
         Model::Options terminal;
         terminal.preprocess.kind = InputKind::Image;
-        terminal.preprocess.enable = AutoFlag::On;
         terminal.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
         terminal.preprocess.preset = NormalizePreset::ImageNet;
         terminal.inference_terminal.last_stage_index = 99;

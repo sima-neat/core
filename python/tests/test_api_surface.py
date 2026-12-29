@@ -2,6 +2,8 @@
 import importlib
 import json
 import socket
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -174,6 +176,35 @@ def _assert_not_type_error(call):
     call()
   except Exception as exc:
     assert not isinstance(exc, TypeError), str(exc)
+
+
+def test_card_builder_reads_legacy_preprocess_off(tmp_path):
+  options = tmp_path / "model-options.json"
+  options.write_text(json.dumps({"schema": 1, "preprocess": {"enable": False}}))
+  result = subprocess.run(
+      ["pcie-pipeline-builder", "--print-gst", "--queue", "0", "--model",
+       str(_strict_yolo_model_path()), "--model-options", str(options)],
+      capture_output=True, text=True, timeout=30)
+  assert result.returncode == 0, result.stderr
+  assert "preprocess.enable=Off is deprecated" in result.stderr
+
+
+def test_legacy_model_preprocess_enable_warning():
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    pre = pyneat.ModelOptions().preprocess
+    assert pre.enable == pyneat.AutoFlag.Auto
+    pre.enable = pyneat.AutoFlag.Auto
+    assert not caught
+    for flag in (pyneat.AutoFlag.On, pyneat.AutoFlag.Off):
+      line = sys._getframe().f_lineno + 1
+      pre.enable = flag
+      assert pre.enable == flag
+      warning, = caught
+      assert warning.category is DeprecationWarning
+      assert "preprocess.enable" in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
+      caught.clear()
 
 
 def test_superpoint_named_options_surface():
@@ -1576,7 +1607,6 @@ def test_preproc_unsupported_output_dtype_boundaries():
 def test_model_runner_pull_returns_none_without_output():
   options = pyneat.ModelOptions()
   options.preprocess.kind = pyneat.InputKind.Tensor
-  options.preprocess.enable = pyneat.AutoFlag.Off
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros(list(model.input_specs()[0].shape), np.float32),
                                    copy=True, memory=pyneat.TensorMemory.EV74)
@@ -1607,7 +1637,6 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.decode_type = pyneat.BoxDecodeType.YoloV8
   options.num_classes = 37  # Different from the fixture's 80-class export.
   options.preprocess.kind = pyneat.InputKind.Image
-  options.preprocess.enable = pyneat.AutoFlag.On
   options.preprocess.resize.enable = pyneat.AutoFlag.On
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
@@ -1644,7 +1673,6 @@ def test_distance_decoder_is_rejected_on_dfl_box_heads(decode_type):
   options.decode_type = decode_type
   options.top_k = 100
   options.preprocess.kind = pyneat.InputKind.Image
-  options.preprocess.enable = pyneat.AutoFlag.On
   options.preprocess.resize.enable = pyneat.AutoFlag.On
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
@@ -1666,7 +1694,6 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.decode_type = pyneat.BoxDecodeType.Detr
   options.inference_terminal.mla_only = True
   options.preprocess.kind = pyneat.InputKind.Image
-  options.preprocess.enable = pyneat.AutoFlag.On
   options.preprocess.resize.enable = pyneat.AutoFlag.On
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
@@ -2273,7 +2300,6 @@ def test_model_build_requires_explicit_image_semantic_for_image_tensor():
 
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.enable = pyneat.AutoFlag.On
   opt.preprocess.resize.enable = pyneat.AutoFlag.On
   opt.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(model_path), opt)

@@ -181,21 +181,19 @@ RUN_TEST(
                     transformed_plan.resolved_plan.effective.resize.scaling_type == "NEAREST" &&
                     transformed_plan.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                 "typed legacy transform must preserve explicit resize intent");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
           if (fault == 0)
             typed.preprocess.kind = InputKind::Tensor;
           if (fault == 1)
-            typed.preprocess.enable = AutoFlag::Off;
-          if (fault == 2)
             typed.preprocess.resize.enable = AutoFlag::Off;
-          if (fault == 3)
+          if (fault == 2)
             typed.preprocess.quantize.enable = AutoFlag::On;
           require_neat_error([&] { (void)plan_preprocess(typed, caps, kImageIngress); },
                              kPipelineShape,
-                             fault == 2   ? "resize.enable=Off"
-                             : fault == 3 ? "Preproc image route"
+                             fault == 1   ? "resize.enable=Off"
+                             : fault == 2 ? "Preproc image route"
                                           : "fixed image preprocessing");
         }
       }
@@ -217,7 +215,7 @@ RUN_TEST(
                       planned.resolved_plan.effective.resize.height == 0,
                   "Crop was ignored or replaced output contract authority");
         }
-        for (int fault = 0; fault < 7; ++fault) {
+        for (int fault = 0; fault < 6; ++fault) {
           auto bad = opt;
           if (fault == 0) {
             bad.preprocess.resize.mode = ResizeMode::Stretch;
@@ -232,14 +230,12 @@ RUN_TEST(
           if (fault == 4)
             bad.preprocess.kind = InputKind::Tensor;
           if (fault == 5)
-            bad.preprocess.enable = AutoFlag::Off;
-          if (fault == 6)
             bad.preprocess.quantize.enable = AutoFlag::On;
           require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
                              fault == 1 || fault == 2 ? kOptionOutOfRange : kPipelineShape,
                              fault < 3    ? "shorter_side requires Crop and a size in 1..4096"
                              : fault == 3 ? "resize.enable=Off"
-                             : fault == 6 ? "Preproc image route"
+                             : fault == 5 ? "Preproc image route"
                                           : "fixed image preprocessing");
         }
         Model::Options transformed;
@@ -265,19 +261,17 @@ RUN_TEST(
                     planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                     planned.resolved_plan.effective.rescale_factor == opt.preprocess.rescale_factor,
                 "fixed options disappeared during input planning");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           auto bad = opt;
           if (fault == 0)
-            bad.preprocess.enable = AutoFlag::Off;
-          if (fault == 1)
             bad.preprocess.kind = InputKind::Tensor;
-          if (fault == 2)
+          if (fault == 1)
             bad.preprocess.transforms.push_back(Transform{});
-          if (fault == 3)
+          if (fault == 2)
             bad.preprocess.resize.enable = AutoFlag::Off;
           require_neat_error([&] { (void)plan_preprocess(bad, caps, kImageIngress); },
                              kPipelineShape,
-                             fault == 3 ? "resize.enable=Off" : "fixed image preprocessing");
+                             fault == 2 ? "resize.enable=Off" : "fixed image preprocessing");
         }
         // Quant/Tess families cannot carry source image arithmetic. With
         // resize disabled this used to pass without applying the new factor.
@@ -393,12 +387,15 @@ RUN_TEST(
                 "planner: transform resize height should override simple flags");
       }
 
-      // preprocess.enable=Off + transforms => warn + apply transforms.
+      // The legacy master switch rejects fixed image settings, but a transform list takes priority.
       {
         Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
         opt.preprocess.enable = AutoFlag::Off;
+        opt.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
+        require_neat_error([&] { (void)plan_preprocess(opt, caps, kImageIngress); }, kPipelineShape,
+                           "fixed image preprocessing");
 
+        opt.preprocess.resize = {};
         Transform t;
         t.type = TransformType::Normalize;
         t.normalize.enable = AutoFlag::On;
@@ -661,6 +658,17 @@ RUN_TEST(
         require(normalize_of(plan_preprocess(explicit_tensor, caps, kImageIngress)).enable ==
                     AutoFlag::Off,
                 "planner: explicit tensor input must keep normalize Off");
+
+        Model::Options legacy_image;
+        legacy_image.preprocess.kind = InputKind::Image;
+        legacy_image.preprocess.enable = AutoFlag::On;
+        const auto legacy = plan_preprocess(legacy_image, caps, kImageIngress);
+        legacy_image.preprocess.enable = AutoFlag::Auto;
+        const auto migrated = plan_preprocess(legacy_image, caps, kImageIngress);
+        require(identity(legacy) && identity(migrated) &&
+                    legacy.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
+                    migrated.resolved_plan.graph_family == legacy.resolved_plan.graph_family,
+                "planner: dropping legacy On must preserve default image preprocessing");
 
         Model::Options disabled;
         disabled.preprocess.kind = InputKind::Image;

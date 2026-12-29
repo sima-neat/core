@@ -106,7 +106,6 @@ simaai::neat::Model::Options ssd300_options(int num_classes) {
   using namespace simaai::neat;
   Model::Options options;
   options.preprocess.kind = InputKind::Tensor;
-  options.preprocess.enable = AutoFlag::Off;
   options.decode_type = BoxDecodeType::Ssd;
   options.num_classes = num_classes;
   options.score_threshold = 0.001f;

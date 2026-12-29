@@ -27,7 +27,6 @@ RUN_TEST(
 
       Model::Options model_opt;
       model_opt.preprocess.kind = InputKind::Image;
-      model_opt.preprocess.enable = AutoFlag::On;
       model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
       model_opt.preprocess.preset = NormalizePreset::ImageNet;
       model_opt.inference_terminal.last_plugin_id = "processmla";
