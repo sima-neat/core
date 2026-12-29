@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -138,8 +139,11 @@ private:
 
 class PhysicalExecutionLowerer final {
 public:
+  // Ingress lanes that start at an isolated public input form their own cohort, so their
+  // transforms are separate commands from the fused transforms of the other inputs.
   static std::optional<PhysicalExecutionPlan> lower(const ModelExecutionPlan& semantic,
-                                                    std::string* error = nullptr);
+                                                    std::string* error = nullptr,
+                                                    std::span<const ValueId> isolated_inputs = {});
 };
 
 } // namespace simaai::neat::pipeline_internal::sima::static_contract

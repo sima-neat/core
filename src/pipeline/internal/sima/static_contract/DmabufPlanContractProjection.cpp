@@ -2102,42 +2102,107 @@ bool apply_dmabuf_plan_processcvu_command_projection(
   return true;
 }
 
-std::optional<std::vector<PhysicalCommandId>>
-resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
-                                               const PhysicalExecutionPlan& physical_plan,
-                                               std::string* error) {
+namespace {
+
+bool is_preproc_absorbable(const OpSpec& op) {
+  return op.kind == OpKind::Cast || op.kind == OpKind::Quantize || op.kind == OpKind::Tessellate;
+}
+
+// The selected input's prefix ends where its value meets the first MLA, directly or through
+// a Pack that only places it inside the MLA's packed input.
+std::optional<OpId> selected_ingress_prefix(const ModelExecutionPlan& plan, ValueId input,
+                                            OpId first_mla, std::vector<OpId>* ops,
+                                            ValueId* target) {
+  ValueId cursor = input;
+  for (std::size_t remaining = plan.ops().size() + 1U; remaining > 0U; --remaining) {
+    const OpSpec* consumer = nullptr;
+    std::size_t consumers = 0U;
+    for (const auto& op : plan.ops()) {
+      if (std::find(op.inputs.begin(), op.inputs.end(), cursor) != op.inputs.end()) {
+        consumer = &op;
+        ++consumers;
+      }
+    }
+    if (consumers != 1U)
+      return std::nullopt;
+    if (!is_preproc_absorbable(*consumer)) {
+      *target = cursor;
+      if (consumer->id == first_mla)
+        return consumer->id;
+      const auto* pack = std::get_if<PackOpConfig>(&consumer->config);
+      if (consumer->kind != OpKind::Pack || !pack || pack->materializes ||
+          consumer->outputs.size() != 1U)
+        return std::nullopt;
+      const auto& mla_inputs = plan.ops()[first_mla].inputs;
+      return std::find(mla_inputs.begin(), mla_inputs.end(), consumer->outputs.front()) !=
+                     mla_inputs.end()
+                 ? std::optional<OpId>(consumer->id)
+                 : std::nullopt;
+    }
+    if (consumer->inputs.size() != 1U || consumer->outputs.size() != 1U)
+      return std::nullopt;
+    ops->push_back(consumer->id);
+    cursor = consumer->outputs.front();
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::vector<PhysicalCommandId>> resolve_model_managed_preproc_ingress_commands(
+    const ModelExecutionPlan& plan, const PhysicalExecutionPlan& physical_plan, std::string* error,
+    std::optional<ValueId> selected_input, ValueId* selected_target) {
   const auto mla_inputs = plan.backend_ports(0U, BackendPortDirection::Input);
   const auto* first_mla = plan.mla_stage(0U);
-  if (!first_mla || mla_inputs.size() != 1U || plan.model_inputs().size() != 1U) {
-    fail(error,
-         "model-managed preproc absorption requires exactly one public input and one first-MLA "
-         "IFM");
-    return std::nullopt;
-  }
-
   std::vector<OpId> reversed_ops;
-  ValueId cursor = mla_inputs.front().value_id;
-  for (std::size_t remaining = plan.ops().size() + 1U; remaining > 0U; --remaining) {
-    const auto* producer = producer_of(plan, cursor);
-    if (!producer || (producer->kind != OpKind::Cast && producer->kind != OpKind::Quantize &&
-                      producer->kind != OpKind::Tessellate)) {
-      break;
-    }
-    if (producer->inputs.size() != 1U || producer->outputs.size() != 1U ||
-        producer->outputs.front() != cursor) {
-      fail(error, "model-managed preproc absorption found a non-linear ingress transform");
+  OpId last_consumer = 0U;
+  if (selected_input) {
+    const auto& inputs = plan.model_inputs();
+    ValueId target = 0U;
+    const auto consumer =
+        first_mla && std::find(inputs.begin(), inputs.end(), *selected_input) != inputs.end()
+            ? selected_ingress_prefix(plan, *selected_input, first_mla->key.op_id, &reversed_ops,
+                                      &target)
+            : std::nullopt;
+    if (!consumer || reversed_ops.empty()) {
+      fail(error, "model-managed preproc absorption has no exact transform chain from the "
+                  "selected input to the first MLA");
       return std::nullopt;
     }
-    reversed_ops.push_back(producer->id);
-    cursor = producer->inputs.front();
+    last_consumer = *consumer;
+    if (selected_target)
+      *selected_target = target;
+  } else {
+    if (!first_mla || mla_inputs.size() != 1U || plan.model_inputs().size() != 1U) {
+      fail(error,
+           "model-managed preproc absorption requires exactly one public input and one first-MLA "
+           "IFM");
+      return std::nullopt;
+    }
+
+    ValueId cursor = mla_inputs.front().value_id;
+    for (std::size_t remaining = plan.ops().size() + 1U; remaining > 0U; --remaining) {
+      const auto* producer = producer_of(plan, cursor);
+      if (!producer || !is_preproc_absorbable(*producer)) {
+        break;
+      }
+      if (producer->inputs.size() != 1U || producer->outputs.size() != 1U ||
+          producer->outputs.front() != cursor) {
+        fail(error, "model-managed preproc absorption found a non-linear ingress transform");
+        return std::nullopt;
+      }
+      reversed_ops.push_back(producer->id);
+      cursor = producer->inputs.front();
+    }
+    if (reversed_ops.empty() || cursor != plan.model_inputs().front()) {
+      fail(error,
+           "model-managed preproc absorption has no exact transform chain from the public input "
+           "to the first MLA");
+      return std::nullopt;
+    }
+    std::reverse(reversed_ops.begin(), reversed_ops.end());
+    last_consumer = first_mla->key.op_id;
   }
-  if (reversed_ops.empty() || cursor != plan.model_inputs().front()) {
-    fail(error,
-         "model-managed preproc absorption has no exact transform chain from the public input "
-         "to the first MLA");
-    return std::nullopt;
-  }
-  std::reverse(reversed_ops.begin(), reversed_ops.end());
 
   // Absorption is legal only for a private linear prefix. A published or
   // side-consumed intermediate is an observable barrier and must keep its
@@ -2152,7 +2217,7 @@ resolve_model_managed_preproc_ingress_commands(const ModelExecutionPlan& plan,
       return std::nullopt;
     }
     const OpId expected_consumer =
-        index + 1U < reversed_ops.size() ? reversed_ops[index + 1U] : first_mla->key.op_id;
+        index + 1U < reversed_ops.size() ? reversed_ops[index + 1U] : last_consumer;
     std::size_t consumers = 0U;
     for (const auto& consumer : plan.ops()) {
       if (std::find(consumer.inputs.begin(), consumer.inputs.end(), output) ==
@@ -2218,17 +2283,22 @@ bool project_model_managed_preproc_contract(const ModelExecutionPlan& plan,
                                             const PhysicalExecutionPlan& physical_plan,
                                             ::simaai::neat::CompiledProcessCvuContract* contract,
                                             std::vector<PhysicalCommandId>* absorbed_command_ids,
-                                            std::string* error) {
+                                            std::string* error,
+                                            std::optional<ValueId> selected_input) {
   if (!contract || !absorbed_command_ids) {
     return fail(error, "model-managed preproc projection received a null contract/output");
   }
-  auto commands = resolve_model_managed_preproc_ingress_commands(plan, physical_plan, error);
+  ValueId selected_target = 0U;
+  auto commands = resolve_model_managed_preproc_ingress_commands(plan, physical_plan, error,
+                                                                 selected_input, &selected_target);
   if (!commands) {
     return false;
   }
 
   const auto mla_inputs = plan.backend_ports(0U, BackendPortDirection::Input);
-  const auto* target = mla_inputs.size() == 1U ? plan.value(mla_inputs.front().value_id) : nullptr;
+  const auto* target = selected_input            ? plan.value(selected_target)
+                       : mla_inputs.size() == 1U ? plan.value(mla_inputs.front().value_id)
+                                                 : nullptr;
   if (!target || !target->logical_dtype || !target->logical_shape || !target->storage_binding) {
     return fail(error,
                 "model-managed preproc target has no exact typed first-MLA storage contract");

@@ -263,8 +263,17 @@ public:
   infer_block(const std::string& upstream_name = {},
               std::shared_ptr<const ModelLineageBinding> model_lineage = nullptr,
               bool absorb_model_managed_preproc = false) const;
+  // With input_name, projects the Preproc of that input of a multi-input model; the input
+  // must be listed in set_isolated_ingress_inputs().
   CompiledProcessCvuContract
-  project_model_managed_preproc_contract(const PreprocOptions& options) const;
+  project_model_managed_preproc_contract(const PreprocOptions& options,
+                                         const std::string& input_name = {}) const;
+  // Lowers the ingress transforms of these public inputs into their own commands, apart from
+  // the fused transforms of the other inputs. Set before the execution plan is prepared.
+  void set_isolated_ingress_inputs(std::vector<std::string> input_names);
+  const std::vector<std::string>& isolated_ingress_inputs() const {
+    return isolated_ingress_inputs_;
+  }
   // Resolve and validate the physical DMA-BUF execution contract. Descriptive
   // model APIs intentionally stay semantic-only until this boundary is crossed.
   void prepare_for_execution() const;
@@ -346,6 +355,7 @@ private:
   mutable std::optional<simaai::neat::pipeline_internal::sima::RouteGraph> route_graph_;
   std::optional<pipeline_internal::sima::ModelManagedRouteFlags> model_managed_route_flags_;
   std::vector<ExecutionStageKind> model_managed_post_kinds_;
+  std::vector<std::string> isolated_ingress_inputs_;
 };
 
 } // namespace simaai::neat::internal

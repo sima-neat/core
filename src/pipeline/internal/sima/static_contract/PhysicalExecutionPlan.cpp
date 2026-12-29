@@ -650,24 +650,34 @@ std::optional<std::vector<ReducedMember>> reduce_lane(const ModelExecutionPlan& 
   return result;
 }
 
-using CohortKey = std::tuple<std::size_t, std::string, std::int64_t, std::string, bool, bool, bool>;
+// The last key is the isolated input a lane starts at, or -1; it sorts after every other field.
+using CohortKey = std::tuple<std::size_t, std::string, std::int64_t, std::string, bool, bool, bool,
+                             std::ptrdiff_t>;
 
 bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes,
                          const bool align_from_boundary_end, const PhysicalCommandRole role,
                          std::unordered_set<OpId>* claimed, std::vector<DraftCommand>* drafts,
-                         PhysicalCohortId* next_cohort_id, std::string* error) {
+                         PhysicalCohortId* next_cohort_id, std::string* error,
+                         std::span<const ValueId> isolated_inputs = {}) {
   std::map<CohortKey, std::vector<ReducedMember>> cohorts;
   for (const auto& lane : lanes) {
     auto reduced = reduce_lane(plan, lane, error);
     if (!reduced) {
       return false;
     }
+    std::ptrdiff_t isolation = -1;
+    if (!lane.operations.empty() && !plan.ops()[lane.operations.front()].inputs.empty()) {
+      const auto found = std::find(isolated_inputs.begin(), isolated_inputs.end(),
+                                   plan.ops()[lane.operations.front()].inputs.front());
+      if (found != isolated_inputs.end())
+        isolation = found - isolated_inputs.begin();
+    }
     for (std::size_t index = 0; index < reduced->size(); ++index) {
       auto& member = (*reduced)[index];
       const auto boundary_distance = align_from_boundary_end ? reduced->size() - index - 1U : index;
       cohorts[{boundary_distance, std::string(member.rule.operation), member.batch,
                member.processor, member.align_c16, member.cblock,
-               member.physical.pad_output_channels}]
+               member.physical.pad_output_channels, isolation}]
           .push_back(std::move(member));
     }
   }
@@ -805,7 +815,8 @@ bool resolve_exact_private_ordered_relation_path(const ModelExecutionPlan& plan,
 }
 
 std::optional<PhysicalExecutionPlan>
-PhysicalExecutionLowerer::lower(const ModelExecutionPlan& semantic, std::string* error) {
+PhysicalExecutionLowerer::lower(const ModelExecutionPlan& semantic, std::string* error,
+                                std::span<const ValueId> isolated_inputs) {
   const auto& ops = semantic.ops();
   ProducerTable producers(semantic.values().size());
   ConsumerTable consumers(semantic.values().size());
@@ -859,7 +870,7 @@ PhysicalExecutionLowerer::lower(const ModelExecutionPlan& semantic, std::string*
                         ingress_frontier[ordinal].expected_consumer, public_values)});
     }
     if (!add_aligned_cohorts(semantic, std::move(ingress), true, ingress_role, &claimed, &drafts,
-                             &next_cohort_id, error)) {
+                             &next_cohort_id, error, isolated_inputs)) {
       return std::nullopt;
     }
 

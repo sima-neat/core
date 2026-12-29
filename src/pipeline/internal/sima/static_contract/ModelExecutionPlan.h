@@ -352,6 +352,7 @@ public:
                                                  BackendPortDirection direction) const noexcept;
   const std::vector<ModelOutputSpec>& model_outputs() const noexcept;
   const ValueSpec* value(ValueId id) const noexcept;
+  std::optional<ValueId> model_input(std::string_view name) const noexcept;
   const CarrierSpec* carrier(CarrierId id) const noexcept;
 
 private:
