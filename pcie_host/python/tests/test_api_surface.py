@@ -1,4 +1,6 @@
 import os
+import pathlib
+import types
 
 import numpy as np
 import pytest
@@ -14,6 +16,74 @@ def test_genai_surface_without_hardware():
   request = genai.GenerationRequest()
   request.prompt = "Hello"
   assert request.prompt == "Hello"
+
+
+@pytest.mark.parametrize("owner,field,value,other", [
+    (pcie.genai.ChatMessage, "tool_call_id", "call-1", "call-2"),
+    (pcie.genai.ChatMessage, "name", "lookup", "search"),
+    (pcie.genai.GenerationRequest, "prompt", "Hello", "Goodbye"),
+    (pcie.genai.GenerationRequest, "system_prompt", "Be brief", "Be precise"),
+    (pcie.genai.GenerationRequest, "audio_file", pathlib.Path("a.wav"), pathlib.Path("b.wav")),
+    (pcie.genai.GenerationRequest, "tool_choice", "auto", {"type": "function"}),
+])
+def test_genai_optional_fields_can_be_cleared(owner, field, value, other):
+  options = owner()
+  for assigned in (value, None, other):
+    setattr(options, field, assigned)
+    assert getattr(options, field) == assigned
+
+
+# Its getter returns a reference into the optional, so clearing would destroy an object
+# Python may still hold. It keeps refusing None until the getter returns a copy.
+RETURNED_BY_REFERENCE = {(pcie.TensorInfo, "quant")}
+
+
+def _bound_classes():
+  bindings = pcie._pyneatpcie_core
+  pending = [bindings]
+  seen = set()
+  while pending:
+    scope = pending.pop()
+    if scope in seen:
+      continue
+    seen.add(scope)
+    for member in vars(scope).values():
+      if isinstance(member, types.ModuleType):
+        bound = member.__name__.startswith(bindings.__name__ + ".")
+      else:
+        bound = isinstance(member, type) and member.__module__.startswith(bindings.__name__)
+      if bound:
+        pending.append(member)
+  return [scope for scope in seen if isinstance(scope, type)]
+
+
+def test_writable_properties_accept_their_unset_value():
+  accepted = set()
+  refused = set()
+  for cls in _bound_classes():
+    names = [name for name, member in vars(cls).items()
+             if isinstance(member, property) and member.fset is not None]
+    if not names:
+      continue
+    try:
+      instance = cls()
+    except TypeError:  # needs constructor arguments
+      continue
+    for name in names:
+      field = (cls, name)
+      if getattr(instance, name) is not None:
+        continue
+      try:
+        setattr(instance, name, None)
+      except TypeError:
+        refused.add(field)
+        continue
+      assert getattr(instance, name) is None, f"{cls.__qualname__}.{name}"
+      accepted.add(field)
+
+  assert refused == RETURNED_BY_REFERENCE
+  assert {(pcie.genai.GenerationRequest, "tool_choice"),
+          (pcie.genai.GenerationRequest, "audio")} <= accepted
 
 
 def test_options_surface():

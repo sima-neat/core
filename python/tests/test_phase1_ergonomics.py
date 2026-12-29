@@ -68,6 +68,11 @@ def test_sample_tensor_read_is_independent_of_the_sample():
   sample.tensor = kept  # assigning the field is what changes the sample
   assert sample.tensor.route.name == "boxes"
 
+  sample.tensor = None
+  assert sample.tensor is None
+  assert kept.to_numpy().tolist() == [1, 2, 3, 4, 5, 6]
+  assert kept.route.name == "boxes"
+
 
 def test_sample_tensors_read_is_independent_of_the_sample():
   sample = pyneat.Sample()

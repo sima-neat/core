@@ -31,6 +31,9 @@ def test_advanced_execution_options_roundtrip():
   assert ae.inference_output_buffers == 8
   assert ae.defer_output_cache_sync is False
   assert ae.internal_queue_depth == 3
+  for field in FIELDS:
+    setattr(ae, field, None)
+    assert getattr(ae, field) is None, field
 
 
 def test_prepared_runner_options():
