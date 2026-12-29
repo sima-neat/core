@@ -151,9 +151,8 @@ std::string RemoteRuntime::unique_remote_upload_path(const std::string& local_pa
   if (filename.empty()) {
     throw std::invalid_argument("local upload path must have a filename");
   }
-  // OpenSSH clients before 9.0 send the scp destination through the card's shell, which splits
-  // and expands it; SFTP takes it literally. Only ASCII letters, digits, '.', '_' and '-' mean
-  // the same to both, so every other byte becomes '_'.
+  // Legacy scp (OpenSSH before 9.0) passes the destination through the card's shell; SFTP takes
+  // it literally. Bytes outside [A-Za-z0-9._-] become '_' so both read the same path.
   for (char& c : filename) {
     const bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
                       c == '.' || c == '_' || c == '-';
