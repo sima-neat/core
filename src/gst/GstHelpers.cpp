@@ -84,7 +84,7 @@ void require_tensordecoder(const char* context) {
     std::ostringstream ss;
     ss << (context ? context : "<unknown>")
        << ": required GStreamer element not found: neatdecoder. "
-       << "Run scripts/sync_tensordecoder.sh and source scripts/use_tensordecoder.sh";
+       << "Run scripts/sync_neatdecoder.sh and source scripts/use_neatdecoder.sh";
     throw std::runtime_error(ss.str());
   }
 }
