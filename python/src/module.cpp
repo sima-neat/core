@@ -1484,17 +1484,9 @@ tensor_batch_from_python_input(const nb::object& input, bool copy,
                                const std::optional<ByteFormat>& byte_format = std::nullopt,
                                TensorMemory memory = TensorMemory::DSP) {
   std::vector<Tensor> tensors;
-  if (PyList_Check(input.ptr())) {
-    nb::list items = nb::borrow<nb::list>(input);
-    tensors.reserve(items.size());
-    for (nb::handle h : items) {
-      tensors.emplace_back(tensor_from_python_input(nb::borrow<nb::object>(h), copy, layout,
-                                                    image_format, byte_format, memory));
-    }
-    return tensors;
-  }
-  if (PyTuple_Check(input.ptr())) {
-    nb::tuple items = nb::borrow<nb::tuple>(input);
+  if (PyList_Check(input.ptr()) || PyTuple_Check(input.ptr())) {
+    // Importing an item can release the GIL or run Python code that changes the caller's list.
+    const nb::tuple items(input);
     tensors.reserve(items.size());
     for (nb::handle h : items) {
       tensors.emplace_back(tensor_from_python_input(nb::borrow<nb::object>(h), copy, layout,
