@@ -1,12 +1,12 @@
 ---
 title: "Перелік змінних середовища"
-description: "Повний перелік змінних середовища, на які є посилання в цьому репозиторії"
+description: "Перелік змінних середовища, на які є посилання в цьому репозиторії"
 sidebar_position: 2
 ---
 
 # Перелік змінних середовища
 
-Це повний перелік змінних середовища, виявлених у початковому коді, тестах, навчальних посібниках, скриптах і CI.
+Це перелік назв змінних середовища, виявлених у початковому коді, тестах, навчальних посібниках, скриптах і CI. Його повнота не гарантується.
 
 ## Середовище виконання / бібліотека (`src/`)
 
@@ -23,16 +23,13 @@ sidebar_position: 2
 - `SIMA_APPSINK_PULL_DEBUG`
 - `SIMA_APPSRC_DEFAULT_MAX_BUFFERS`
 - `SIMA_ASYNC_TPUT_DIAG`
-- `SIMA_ASYNC_WARMUP`
 - `SIMA_BUILD_MODE_DEBUG`
-- `SIMA_CLAMP_DETESS_NUM_BUFFERS`
 - `SIMA_DEBUG_INPUT_POOL`
 - `SIMA_DEBUG_LEVEL`
 - `SIMA_DEBUG_PROFILE`
 - `SIMA_DETESS_ASSERT_ON_ZERO`
 - `SIMA_DETESS_FORCE_CPU_OUT`
 - `SIMA_DETESS_ZERO_COPY`
-- `SIMA_DISABLE_SYNC_NUMBUFFERS_CVU_MLA`
 - `SIMA_DISPATCHER_TRACE`
 - `SIMA_DISPATCHER_WATCHDOG`
 - `SIMA_DISPATCHER_WATCHDOG_PATH`
@@ -301,12 +298,9 @@ sidebar_position: 2
 
 - `SIMA_ALLOW_GST_INIT`
 - `SIMA_ASYNC_TPUT_DIAG`
-- `SIMA_ASYNC_WARMUP`
-- `SIMA_CLAMP_DETESS_NUM_BUFFERS`
 - `SIMA_DEBUG_LEVEL`
 - `SIMA_DEBUG_PROFILE`
 - `SIMA_DETESS_ASSERT_ON_ZERO`
-- `SIMA_DISABLE_SYNC_NUMBUFFERS_CVU_MLA`
 - `SIMA_DISPATCHER_TRACE`
 - `SIMA_GST_ALL_BUFFER_DEBUG`
 - `SIMA_GST_APPSINK_BUFFER_DEBUG`
@@ -340,8 +334,6 @@ sidebar_position: 2
 - `SIMA_INPUTSTREAM_POLL_MS`
 - `SIMA_INPUTSTREAM_PREFLIGHT_RUN`
 - `SIMA_INPUTSTREAM_PUSH_TIMING`
-- `SIMA_INPUTSTREAM_WARN`
-- `SIMA_KEEP_DETESS_CONFIG`
 - `SIMA_MODEL_TAR`
 - `SIMA_NEAT_CAPS_TRACE`
 - `SIMA_PIPELINE_DRAIN_BEFORE_TEARDOWN_MS`
