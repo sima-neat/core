@@ -18,6 +18,7 @@ RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);
 RunDiagSnapshot diag_snapshot(const Run& run);
 PowerSummary power_summary(const Run& run);
+MeasureLatencyStats summarize_samples(std::vector<double> samples);
 
 template <typename T> inline bool queue_full(const std::deque<T>& q, int max) {
   return max > 0 && static_cast<int>(q.size()) >= max;

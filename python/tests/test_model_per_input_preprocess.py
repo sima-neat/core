@@ -156,6 +156,35 @@ def test_preprocess_by_input_is_a_mutable_map():
     assert "image" not in options.preprocess_by_input
 
 
+@pytest.mark.parametrize("remove", ["del", "clear", "replace"])
+def test_an_entry_outlives_its_removal(remove):
+    options = pyneat.ModelOptions()
+    entries = options.preprocess_by_input
+    entries["image"] = _image_entry()
+    entry = entries["image"]
+    resize = entry.resize
+    resize.width = 320
+    if remove == "del":
+        del entries["image"]
+    elif remove == "clear":
+        entries.clear()
+    else:
+        options.preprocess_by_input = {"image": _image_entry()}
+    # Entries made after the removal would take the freed memory.
+    others = [pyneat.ModelOptions() for _ in range(64)]
+    for other in others:
+        other.preprocess_by_input["image"] = _image_entry()
+    assert (entry.resize.width, resize.width) == (320, 320)
+    resize.width = 640
+    assert entry.resize.width == 640
+    assert [other.preprocess_by_input["image"].resize.width for other in others] == [0] * 64
+    assert list(entries.keys()) == (["image"] if remove == "replace" else [])
+    if remove == "replace":
+        assert entries["image"].resize.width == 0
+        options.preprocess_by_input = options.preprocess_by_input
+        assert list(options.preprocess_by_input.keys()) == ["image"]
+
+
 def test_unknown_input_name_is_refused(mixed_model_path):
     options = pyneat.ModelOptions()
     options.preprocess_by_input["picture"] = _image_entry()

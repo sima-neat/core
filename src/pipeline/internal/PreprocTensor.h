@@ -16,4 +16,8 @@ Tensor preproc_tensor(const cv::Mat& input, const Model& model, PreprocOutput ou
 // `storage_bytes` makes that buffer larger than the tensor; 0 keeps the tensor's size.
 Tensor own_preproc_output(const Tensor& tensor, std::size_t storage_bytes = 0U);
 
+// When the buffer of `tensor` has preprocess metadata, returns a view of the same memory with
+// `geometry` in its place. The buffer itself does not change.
+Tensor with_frame_geometry(Tensor tensor, const PreprocessRuntimeMeta& geometry);
+
 } // namespace simaai::neat::stages::internal

@@ -99,7 +99,9 @@ MeasureInputStats delta_input_stats(const InputStreamStats& before, const InputS
   return out;
 }
 
-MeasureLatencyStats summarize_samples(std::vector<double> samples) {
+} // namespace
+
+MeasureLatencyStats run_internal::summarize_samples(std::vector<double> samples) {
   MeasureLatencyStats out;
   out.count = samples.size();
   if (samples.empty())
@@ -116,6 +118,8 @@ MeasureLatencyStats summarize_samples(std::vector<double> samples) {
   out.max_ms = samples.back();
   return out;
 }
+
+namespace {
 
 void validate_options(const MeasureOptions& opt) {
   if (opt.duration_ms <= 0)
@@ -558,8 +562,8 @@ MeasureReport MeasureScope::stop() {
   report.plugin_latency_source = collected && impl_->trace_plugins ? "lttng" : "none";
   report.message_latency_status = trace_status(impl_->trace_messages);
   report.message_latency_source = collected && impl_->trace_messages ? "lttng" : "none";
-  report.end_to_end = summarize_samples(std::move(latency_samples));
-  report.frame_gap = summarize_samples(std::move(frame_gap_samples));
+  report.end_to_end = run_internal::summarize_samples(std::move(latency_samples));
+  report.frame_gap = run_internal::summarize_samples(std::move(frame_gap_samples));
   report.latency_samples_collected = report.end_to_end.count > 0 || report.frame_gap.count > 0;
   report.node_metrics = delta_node_metrics(impl_->before_graph_metrics, after_graph_metrics);
 

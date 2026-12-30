@@ -492,8 +492,9 @@ public:
      * says, to that input's size. Every other input takes a tensor matching `input_specs()`.
      * Inputs are still passed as one `TensorList` in `input_specs()` order; `push()`, `try_push()`
      * and `run()` prepare them before they return, also when `overflow_policy` then drops the
-     * frame. Empty (default): `preprocess` applies to the whole model.
-     * The constructor throws `NeatError` for an unknown name, an input that cannot take an
+     * frame. They throw if one input, or the group of tensor inputs, takes longer than 10 seconds;
+     * `timeout_ms` does not change that limit. Empty (default): `preprocess` applies to the whole
+     * model. The constructor throws `NeatError` for an unknown name, an input that cannot take an
      * image, image settings in `preprocess` as well, or BoxDecode with more than one image input.
      */
     using PreprocessByInput = std::map<std::string, PreprocessOptions>;

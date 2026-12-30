@@ -2379,6 +2379,27 @@ Tensor own_preproc_output(const Tensor& tensor, std::size_t storage_bytes) {
   return owned;
 }
 
+Tensor with_frame_geometry(Tensor tensor, const PreprocessRuntimeMeta& geometry) {
+  if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample || !tensor.storage->holder)
+    return tensor;
+  auto* sample = static_cast<GstSample*>(tensor.storage->holder.get());
+  auto* source = gst_sample_get_buffer(sample);
+  if (!source || !has_simaai_preprocess_meta(source))
+    return tensor;
+  std::string error;
+  const std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> view(
+      simaai::gst::tensor_buffer_clone_envelope(source, &error), gst_buffer_unref);
+  if (!view || !gst_buffer_add_parent_buffer_meta(view.get(), source) ||
+      !write_simaai_preprocess_meta(view.get(), geometry))
+    throw std::runtime_error("cannot set the frame geometry of an input: " + error);
+  auto storage = std::make_shared<Storage>(*tensor.storage);
+  storage->holder = std::shared_ptr<void>(
+      gst_sample_new(view.get(), gst_sample_get_caps(sample), nullptr, nullptr),
+      [original = tensor.storage](void* held) { gst_sample_unref(static_cast<GstSample*>(held)); });
+  tensor.storage = std::move(storage);
+  return tensor;
+}
+
 Tensor select_preproc_output_for_stage(const Sample& sample, const PreprocOutputInfo& info) {
   return resolve_preproc_selected_tensor(sample, info);
 }

@@ -61,8 +61,8 @@ double difference(const Output& actual, const Output& expected) {
 }
 
 // Two frame sizes with the width of the model input, so letterboxing adds bars and does not scale.
-cv::Mat frame_pixels(int index, int width, int channels) {
-  cv::Mat pixels(index % 2 ? width * 3 / 4 : width * 9 / 16, width, CV_8UC(channels));
+cv::Mat frame_pixels(int index, int width, int height, int channels) {
+  cv::Mat pixels(index % 2 ? height * 3 / 4 : height * 9 / 16, width, CV_8UC(channels));
   for (int y = 0; y < pixels.rows; ++y) {
     for (int x = 0; x < width * channels; ++x)
       pixels.ptr(y)[x] =
@@ -83,13 +83,13 @@ Tensor letterboxed_on_the_cpu(const cv::Mat& pixels, const std::vector<std::int6
   return Tensor::from_vector(values, shape);
 }
 
-Tensor tensor_input(const std::vector<std::int64_t>& shape) {
+Tensor tensor_input(const std::vector<std::int64_t>& shape, int frame) {
   std::size_t count = 1;
   for (const auto dim : shape)
     count *= static_cast<std::size_t>(dim);
   std::vector<float> values(count);
   for (std::size_t i = 0; i < count; ++i)
-    values[i] = static_cast<float>(i % 17U) / 32.0F;
+    values[i] = static_cast<float>((i + static_cast<std::size_t>(frame)) % 17U) / 32.0F;
   return Tensor::from_vector(values, shape);
 }
 
@@ -104,7 +104,10 @@ void run_test(const std::string& path, const std::string& image_name) {
           "the model needs several inputs, one of them '" + image_name + "'");
   const auto specs = manual.input_specs();
   const auto shape = specs[image].shape;
+  require(shape.size() >= 3U, "the image input needs a height, a width and channels");
   const int channels = static_cast<int>(shape.back());
+  const int width = static_cast<int>(shape[shape.size() - 2U]);
+  const int height = static_cast<int>(shape[shape.size() - 3U]);
 
   Model::Options options;
   auto& entry = options.preprocess_by_input[image_name];
@@ -117,10 +120,10 @@ void run_test(const std::string& path, const std::string& image_name) {
 
   std::vector<TensorList> images, prepared;
   for (int index = 0; index < kFrames; ++index) {
-    const auto pixels = frame_pixels(index, static_cast<int>(shape[shape.size() - 2U]), channels);
+    const auto pixels = frame_pixels(index, width, height, channels);
     TensorList inputs;
     for (const auto& spec : specs)
-      inputs.push_back(tensor_input(spec.shape));
+      inputs.push_back(tensor_input(spec.shape, index));
     inputs[image] = letterboxed_on_the_cpu(pixels, shape);
     prepared.push_back(inputs);
     inputs[image] = Tensor::from_cv_mat(pixels, channels == 1 ? ImageSpec::PixelFormat::GRAY8

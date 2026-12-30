@@ -85,8 +85,10 @@ void run_test() {
   // Keep more frames than an input branch has outputs, as a queue in front of the MLA does.
   const auto route = sima_test::input_route(model);
   std::vector<Sample> queued;
+  const auto first_value = [](int frame) { return static_cast<std::size_t>(frame); };
   for (int frame = 0; frame < 8; ++frame) {
-    Sample pushed = sample_from_tensors({kAuxA.values(), frames[frame % 2], other, kAuxB.values()});
+    Sample pushed = sample_from_tensors({kAuxA.values(first_value(frame)), frames[frame % 2], other,
+                                         kAuxB.values(first_value(frame))});
     pushed.frame_id = frame;
     pushed.stream_id = "camera-3";
     pushed.pts_ns = 1000 + frame;
@@ -106,8 +108,8 @@ void run_test() {
             at + "the letterboxed image differs from the single-input model");
     require(int8_values(joined.tensors[2]) == second_alone,
             at + "the stretched image differs from the single-input model");
-    require(int8_values(joined.tensors[0]) == kAuxA.quantized_values() &&
-                int8_values(joined.tensors[3]) == kAuxB.quantized_values(),
+    require(int8_values(joined.tensors[0]) == kAuxA.quantized_values(first_value(frame)) &&
+                int8_values(joined.tensors[3]) == kAuxB.quantized_values(first_value(frame)),
             at + "a tensor input changed its values or its place");
     const auto& meta = joined.tensors[1].semantic.preprocess;
     const double width = frame % 2 ? 640 : 1280, height = frame % 2 ? 480 : 720;

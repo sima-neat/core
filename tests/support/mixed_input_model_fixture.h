@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sima_test {
@@ -34,19 +35,19 @@ struct QuantizedInput {
     return count;
   }
 
-  // FP32 values that fit this input and are exact in INT8.
-  simaai::neat::Tensor values() const {
+  // FP32 values that fit this input and are exact in INT8. `first` tells frames apart.
+  simaai::neat::Tensor values(std::size_t first = 0U) const {
     std::vector<float> out(static_cast<std::size_t>(elements()));
     for (std::size_t i = 0; i < out.size(); ++i)
-      out[i] = static_cast<float>(static_cast<double>(i % 16U) / scale);
+      out[i] = static_cast<float>(static_cast<double>((first + i) % 16U) / scale);
     return simaai::neat::Tensor::from_vector(out, shape);
   }
 
-  // What the MLA must receive for values().
-  std::vector<std::int8_t> quantized_values() const {
+  // What the MLA must receive for values(first).
+  std::vector<std::int8_t> quantized_values(std::size_t first = 0U) const {
     std::vector<std::int8_t> out(static_cast<std::size_t>(elements()));
     for (std::size_t i = 0; i < out.size(); ++i)
-      out[i] = static_cast<std::int8_t>(static_cast<int>(i % 16U) + zero_point);
+      out[i] = static_cast<std::int8_t>(static_cast<int>((first + i) % 16U) + zero_point);
     return out;
   }
 };
@@ -133,8 +134,10 @@ inline std::string quantized_inputs_manifest(const std::vector<QuantizedInput>& 
 
 // The part of a Model that turns pushed inputs into the MLA input.
 inline simaai::neat::pipeline_internal::InputRouteProcessorPtr
-input_route(const simaai::neat::Model& model) {
-  const auto plan = simaai::neat::runtime::compile_public_graph(model.graph(), {}, std::nullopt);
+input_route(const simaai::neat::Model& model,
+            const simaai::neat::Model::RouteOptions& options = {}) {
+  const auto plan =
+      simaai::neat::runtime::compile_public_graph(model.graph(options), {}, std::nullopt);
   for (const auto& segment : plan.pipeline_segments) {
     if (segment.boundary_hints && segment.boundary_hints->input_route_processor)
       return segment.boundary_hints->input_route_processor;
@@ -169,13 +172,15 @@ inline ModelArchiveFixture quantized_inputs_archive(const std::string& tag,
 }
 
 enum class MlaInputLayout {
-  PackedReversed, // one packed MLA input; the public inputs are in the reverse order
-  Separate,       // one MLA input per model input
-  FirstDirect,    // Separate, and the first model input is INT8 and goes to the MLA as it is
-  LastDirect,     // the same for the last model input
-  LastSeparate,   // a packed MLA input, and one of its own for the last model input
-  Bf16,           // Separate, and the EV74 casts the inputs to BF16
-  LastBf16,       // Separate, and the EV74 casts only the last input to BF16
+  PackedReversed,   // one packed MLA input; the public inputs are in the reverse order
+  Separate,         // one MLA input per model input
+  SeparateReversed, // Separate, and the public inputs are in the reverse order
+  PortsReversed,    // Separate, and the MLA program lists its inputs in the reverse order
+  FirstDirect,      // Separate, and the first model input is INT8 and goes to the MLA as it is
+  LastDirect,       // the same for the last model input
+  LastSeparate,     // a packed MLA input, and one of its own for the last model input
+  Bf16,             // Separate, and the EV74 casts the inputs to BF16
+  LastBf16,         // Separate, and the EV74 casts only the last input to BF16
 };
 
 // The same model with another MLA input layout.
@@ -184,8 +189,10 @@ quantized_inputs_layout_archive(const std::string& tag, const std::vector<Quanti
                                 MlaInputLayout layout) {
   auto manifest = nlohmann::json::parse(quantized_inputs_manifest(inputs));
   auto& plugins = manifest["plugins"];
-  if (layout == MlaInputLayout::PackedReversed) {
+  if (layout == MlaInputLayout::PackedReversed || layout == MlaInputLayout::SeparateReversed)
     std::reverse(manifest["input_nodes"].begin(), manifest["input_nodes"].end());
+  if (layout == MlaInputLayout::PackedReversed) {
+    // The MLA input stays packed.
   } else if (layout == MlaInputLayout::LastSeparate) {
     auto& pack = plugins[inputs.size()];
     auto& mla = plugins.back();
@@ -239,7 +246,48 @@ quantized_inputs_layout_archive(const std::string& tag, const std::vector<Quanti
   // The MLA program reads its inputs in blocks of 16 bytes.
   for (auto& input : plugins.back()["input_nodes"])
     input["size"] = (input["size"].get<std::int64_t>() + 15) / 16 * 16;
-  write_mpk_topology_elfs(fixture.root_dir, manifest.dump());
+  if (layout == MlaInputLayout::PortsReversed) {
+    std::vector<std::pair<std::string, std::uint64_t>> ports{{"data.ofm.b0", 16U}};
+    for (const auto& input : plugins.back()["input_nodes"])
+      ports.emplace(ports.begin(),
+                    "data.ifm.persistent.MLA_0/" + input["name"].get<std::string>() + ".b0",
+                    input["size"].get<std::uint64_t>());
+    write_topology_elf_sections(std::filesystem::path(fixture.root_dir) / "share/synthetic.elf",
+                                ports);
+  } else {
+    write_mpk_topology_elfs(fixture.root_dir, manifest.dump());
+  }
+  archive_fixture(fixture);
+  return fixture;
+}
+
+// Two inputs, packed for the MLA, and dense class scores that the EV74 dequantizes.
+inline ModelArchiveFixture segmenter_with_tensor_input(const std::string& tag,
+                                                       const std::vector<QuantizedInput>& inputs) {
+  auto manifest = nlohmann::json::parse(quantized_inputs_manifest(inputs));
+  auto& plugins = manifest["plugins"];
+  auto& mla = plugins.back();
+  const auto shape = nlohmann::json::array({1, 64, 64, 4});
+  mla["config_params"]["output_types"][0]["shape"] = shape;
+  mla["output_nodes"][0]["logical_shape"] = shape;
+  mla["output_nodes"][0]["size"] = 64 * 64 * 4;
+  auto dequantize = plugins.front();
+  dequantize["name"] = "dequantize_scores";
+  dequantize["sequence"] = plugins.size() + 1U;
+  dequantize["config_params"]["kernel"] = "dequantization_transform";
+  dequantize["config_params"]["params"] = {{"channel_params", {{4.0, 0}}},
+                                           {"input_data_type", "int8"},
+                                           {"input_shapes", {shape}},
+                                           {"output_shapes", {shape}}};
+  dequantize["input_nodes"] = mla["output_nodes"];
+  dequantize["output_nodes"] = {{{"name", "dequantize_scores"},
+                                 {"size", 64 * 64 * 4 * 4},
+                                 {"logical_shape", shape},
+                                 {"logical_dtype", "FP32"}}};
+  plugins.push_back(dequantize);
+  const std::string text = manifest.dump();
+  auto fixture = make_model_archive_fixture(tag, {{"etc/synthetic_inputs_mpk.json", text}}, false);
+  write_mpk_topology_elfs(fixture.root_dir, text);
   archive_fixture(fixture);
   return fixture;
 }

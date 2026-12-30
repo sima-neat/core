@@ -11,6 +11,7 @@
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/TelemetryMonitorInternal.h"
 #include "pipeline/internal/TensorMath.h"
+#include "pipeline/runtime/RunInternal.h"
 
 #include <glib.h>
 
@@ -584,17 +585,25 @@ BenchmarkReport internal::run_benchmark(Model& model, const BenchmarkOptions& op
         kTimeoutMs, include_plugin_latency, input_source, "NEAT Benchmark latency"));
     const auto min_end =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options.min_duration_ms);
+    std::vector<double> submission_ms;
     while (latency_batches < min_batches || std::chrono::steady_clock::now() < min_end) {
+      const auto start = std::chrono::steady_clock::now();
       if (!latency_runner.push(inputs)) {
         latency_runner.close();
         throw std::runtime_error("Model::benchmark: latency measured push failed");
       }
       Sample out = latency_runner.pull(kTimeoutMs);
+      submission_ms.push_back(
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+              .count());
       require_benchmark_output(out, "latency measured");
       ++latency_batches;
     }
 
     latency_measured = measure.stop();
+    // push() prepares the inputs of this route before the clock of the Run starts.
+    if (ModelAccess::has_image_ingress(model))
+      latency_measured.end_to_end = run_internal::summarize_samples(std::move(submission_ms));
     latency_runner.close();
   }
 

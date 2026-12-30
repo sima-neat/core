@@ -305,6 +305,44 @@ void test_defaults_and_json_round_trip() {
           "preprocess_by_input must survive a save/load round trip");
 }
 
+// The option takes the names of Graph::inputs(), which can differ from the ones in the archive.
+void test_public_input_names() {
+  const auto made = sima_test::quantized_inputs_archive(
+      "per_input_names",
+      {{"left_", {1, 4, 4, 3}, 0.5, 3}, {"left", {1, 4, 4, 1}, 0.25, -7}, {"Aux", {1, 16}, 2, 0}});
+  const auto names = neat::Model(made.tar_path).graph().inputs();
+  require(names == std::vector<std::string>{"left", "left_1", "aux"},
+          "the fixture needs names that differ from the archive");
+  for (std::size_t listed = 0; listed < 2U; ++listed) {
+    neat::Model::Options options;
+    options.preprocess_by_input[names[listed]] = image_entry();
+    const neat::Model model(made.tar_path, options);
+    for (std::size_t i = 0; i < 2U; ++i) {
+      const auto shape = model.input_specs()[i].shape;
+      require((shape.front() == -1) == (i == listed),
+              names[listed] + " must select input " + std::to_string(listed));
+    }
+    const auto dir = std::filesystem::path(sima_test::make_fixture_temp_dir("per_input_names"));
+    model.graph().save((dir / "a.json").string());
+    const std::string saved = read_file(dir / "a.json");
+    require(saved.find("\"preprocess_by_input\":{\"" + names[listed] + "\":{") != std::string::npos,
+            "the saved Graph must keep the public name");
+    neat::Graph::load((dir / "a.json").string()).save((dir / "b.json").string());
+    require(read_file(dir / "b.json") == saved, "a public name must survive a round trip");
+  }
+  neat::Model::Options unknown;
+  unknown.preprocess_by_input["left_"] = image_entry();
+  require_neat_error([&] { neat::Model model(made.tar_path, unknown); }, codes::kOptionOutOfRange,
+                     "unknown input 'left_' in preprocess_by_input; use one of 'left', 'left_1', "
+                     "'aux'");
+
+  const auto single =
+      sima_test::quantized_inputs_archive("per_input_one_name", {{"Image", {1, 4, 4, 3}, 0.5, 3}});
+  const neat::Model one(single.tar_path, image_options());
+  require(one.graph().inputs() == std::vector<std::string>{"image"},
+          "one input is named as in Graph::inputs() too");
+}
+
 void test_single_input_entry_matches_preprocess() {
   // On a one-input model an entry for that input is the same as Model::Options::preprocess.
   const auto made = sima_test::quantized_inputs_archive("per_input_single", {kInputs.front()});
@@ -327,5 +365,6 @@ RUN_TEST("unit_model_per_input_preprocess_test", ([] {
            test_model_errors();
            test_mixed_model_surface();
            test_defaults_and_json_round_trip();
+           test_public_input_names();
            test_single_input_entry_matches_preprocess();
          }));

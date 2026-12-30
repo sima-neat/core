@@ -4,6 +4,7 @@
 #include "dmabuf_test_utils.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
+#include "nodes/sima/internal/ResizeArgMax.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/Run.h"
@@ -31,9 +32,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <malloc.h>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -127,13 +133,20 @@ const std::vector<sima_test::QuantizedInput> kInputs{
 
 // What each input branch runs, in the order the frame reaches them.
 std::vector<std::shared_ptr<Preproc>> image_branches;
-std::vector<std::shared_ptr<Node>> branch;
-CompiledPipelineContracts branch_contracts;
-bool branch_needs_device_memory = false;
+// A started input branch. A timed-out frame completes late, ahead of the next one.
+struct Branch {
+  std::vector<std::shared_ptr<Node>> nodes;
+  CompiledPipelineContracts contracts;
+  bool needs_device_memory = false;
+  std::vector<Sample> late;
+};
+std::map<const runtime::RunCore*, Branch> started;
 bool repeat_output_name = false;
-bool any_values = false; // the inputs that build() makes
-int prepared_frames = 0; // by the branch for the tensor inputs
+bool any_values = false;     // the frames differ in their tensor inputs
+bool zeros_expected = false; // the inputs that build() makes
+int prepared_frames = 0;     // by the branch for the tensor inputs
 bool fail_next_branch = false;
+bool fail_image_branch = false; // or the branch for the tensor inputs
 int closed_branches = 0;
 int closed_before_failure = 0;
 std::size_t output_padding = 0U;
@@ -158,8 +171,16 @@ Tensor bf16(std::size_t count, const std::vector<std::int64_t>& shape) {
   return out;
 }
 
+void require_zeros(const Tensor& tensor) {
+  const auto bytes = tensor.copy_dense_bytes_tight();
+  require(!zeros_expected ||
+              std::all_of(bytes.begin(), bytes.end(), [](const auto byte) { return byte == 0; }),
+          "build() without inputs runs a branch on uninitialized memory");
+}
+
 // Stands in for the EV74: the image size decides the geometry, the first pixel the output bytes.
 Tensor preprocessed(const Tensor& image, const Input& source, const Preproc& preproc) {
+  require_zeros(image);
   const auto& shape = preproc.options().output_shape;
   std::vector<std::int64_t> dims(shape.begin(), shape.end());
   dims.back() += static_cast<std::int64_t>(output_padding);
@@ -178,20 +199,30 @@ Tensor preprocessed(const Tensor& image, const Input& source, const Preproc& pre
 }
 
 Tensor quantized(const Tensor& tensor, const std::string& name) {
-  if (bf16_outputs)
+  if (bf16_outputs) {
+    require_zeros(tensor);
     return bf16(tensor.copy_dense_bytes_tight().size() / sizeof(float), tensor.shape);
+  }
   const auto input = std::find_if(kInputs.begin(), kInputs.end(),
                                   [&](const auto& candidate) { return candidate.name == name; });
   require(input != kInputs.end(), "the compiled branch reads an unknown input: " + name);
-  require(any_values || tensor.copy_dense_bytes_tight() == input->values().copy_dense_bytes_tight(),
+  const auto bytes = tensor.copy_dense_bytes_tight();
+  require(any_values || zeros_expected || bytes == input->values().copy_dense_bytes_tight(),
           name + " did not reach its own branch input");
-  return Tensor::from_vector(input->quantized_values(), input->shape, TensorMemory::CPU);
+  std::vector<float> values(bytes.size() / sizeof(float));
+  std::memcpy(values.data(), bytes.data(), bytes.size());
+  require_zeros(tensor);
+  std::vector<std::int8_t> out(values.size());
+  std::transform(values.begin(), values.end(), out.begin(), [&](float value) {
+    return static_cast<std::int8_t>(std::lround(value * input->scale) + input->zero_point);
+  });
+  return Tensor::from_vector(out, input->shape, TensorMemory::CPU);
 }
 
 // Runs the compiled stages as the runtime does: a binding index selects a tensor of the frame,
 // and the outputs have the names and the order of the contract.
-TensorList run_compiled_stages(TensorList tensors) {
-  for (const auto& stage : branch_contracts.stages) {
+TensorList run_compiled_stages(const Branch& branch, TensorList tensors) {
+  for (const auto& stage : branch.contracts.stages) {
     if (!stage.processcvu)
       continue;
     const auto& runtime = stage.processcvu->runtime_contract;
@@ -228,54 +259,59 @@ TensorList run_compiled_stages(TensorList tensors) {
 namespace simaai::neat {
 
 Run Graph::build_seeded_internal(const Sample& inputs, RunMode, const RunOptions&) {
-  branch_needs_device_memory = needs_device_memory(*this);
-  if (branch_needs_device_memory)
+  Branch branch;
+  branch.needs_device_memory = needs_device_memory(*this);
+  if (branch.needs_device_memory)
     (void)device_buffer(inputs.front());
   if (running_branches++ != 0)
     branches_overlapped = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  branch = graph_nodes(*this);
+  branch.nodes = graph_nodes(*this);
   ContractCompileInput input;
   input.ingress.ingress_sample = inputs.front();
+  GraphOptions execution = opt_;
+  execution.resolve_advanced_execution();
+  input.processcvu = execution.processcvu;
+  input.processcvu_requested_run_target = execution.processcvu_requested_run_target;
   pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
-  branch_contracts = compile_node_contracts(branch, input, &diagnostics);
+  branch.contracts = compile_node_contracts(branch.nodes, input, &diagnostics);
   require(diagnostics.errors.empty(),
           "the branch does not compile: " +
               (diagnostics.errors.empty() ? std::string() : diagnostics.errors.front()));
-  require_linked_caps(*this, inputs.front(), branch_contracts);
+  require_linked_caps(*this, inputs.front(), branch.contracts);
   --running_branches;
-  return {};
+  auto core = std::make_shared<runtime::RunCore>();
+  started[core.get()] = std::move(branch);
+  return Run(std::move(core));
 }
 
 void Run::close() {
   ++closed_branches;
+  started.erase(core_.get());
   if (std::exchange(fail_next_close, false))
     throw std::runtime_error("Run::close: failed");
 }
 
 Sample Run::run(const Sample& inputs, int) {
-  if (std::exchange(fail_next_branch, false)) {
-    closed_before_failure = closed_branches;
-    fail_next_close = true;
-    throw std::runtime_error("Run::run: timeout");
-  }
+  Branch& branch = started.at(core_.get());
   if (running_branches++ != 0)
     branches_overlapped = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
   --running_branches;
   const TensorList tensors = tensors_from_sample(inputs, true);
-  if (branch_needs_device_memory)
+  if (branch.needs_device_memory)
     (void)device_buffer(inputs);
   auto& lent = lent_outputs[tensors.at(0).route.name + "/" + std::to_string(tensors.size())];
   std::erase_if(lent, [](const auto& output) { return output.expired(); });
   if (lent.size() >= kBranchOutputs)
     throw std::runtime_error("Run::run: timeout, every output is in use");
   TensorList outputs;
-  if (const auto preproc = find_node<Preproc>(branch)) {
+  const auto preproc = find_node<Preproc>(branch.nodes);
+  if (preproc) {
     image_branches.push_back(preproc);
-    outputs.push_back(preprocessed(tensors.at(0), *find_node<Input>(branch), *preproc));
+    outputs.push_back(preprocessed(tensors.at(0), *find_node<Input>(branch.nodes), *preproc));
   } else {
-    outputs = run_compiled_stages(tensors);
+    outputs = run_compiled_stages(branch, tensors);
     ++prepared_frames;
   }
   lent.push_back(outputs.front().storage);
@@ -287,8 +323,47 @@ Sample Run::run(const Sample& inputs, int) {
   result.stream_id = "branch";
   Sample list;
   list.push_back(std::move(result));
-  return list;
+  branch.late.push_back(std::move(list));
+  if (fail_next_branch && (preproc != nullptr) == fail_image_branch) {
+    fail_next_branch = false;
+    closed_before_failure = closed_branches;
+    fail_next_close = true;
+    throw std::runtime_error("Run::run: timeout");
+  }
+  Sample first = std::move(branch.late.front());
+  branch.late.erase(branch.late.begin());
+  return first;
 }
+
+// The Run that benchmark() measures. Its own clock sees nothing of what push() prepares.
+constexpr double kRunLatencyMs = 0.001;
+
+Run Graph::build(const RunOptions&) {
+  auto core = std::make_shared<runtime::RunCore>();
+  core->pipeline.input_route_processor = input_route_processor_;
+  return Run(std::move(core));
+}
+
+Model::Runner internal::ModelAccess::build_benchmark_runner(Model& model, const TensorList&,
+                                                            const RunOptions& options,
+                                                            const Model::Options&) {
+  return Model::Runner(model.graph().build(options), model.graph().inputs());
+}
+
+bool Run::push(const TensorList& inputs) {
+  (void)core_->pipeline.input_route_processor->process_tensors(inputs, "Run::push");
+  return true;
+}
+
+std::optional<Sample> Run::pull(int) {
+  const std::lock_guard<std::mutex> lock(core_->latency_mu);
+  if (core_->measurement_active)
+    core_->measurement_latencies_ms.push_back(kRunLatencyMs);
+  ++core_->outputs_pulled;
+  return sample_from_tensors({Tensor::from_vector(std::vector<float>{1.0F}, {1})});
+}
+
+void Run::close_input() {}
 
 // Stands in for the DMA heap. Everything else sees a DMA-BUF tensor.
 Tensor pipeline_internal::transfer_to_device(const Tensor& src, const Device& target,
@@ -513,6 +588,22 @@ void test_pushed_sample_identity() {
   }
   require_identity(processor->process_samples(each, "test"), "one Sample per input");
 
+  Sample bundle;
+  bundle.kind = SampleKind::Bundle;
+  for (const auto& input : inputs)
+    bundle.fields.push_back(sample_from_tensors({input}));
+  identify(&bundle);
+  bundle.input_seq = 8;
+  Sample one_bundle;
+  one_bundle.push_back(bundle);
+  for (const Sample& prepared : {processor->process_samples(one_bundle, "test"),
+                                 processor->seed_samples(one_bundle, "test")}) {
+    require_identity(prepared, "a Bundle with one field per input");
+    require(prepared.input_seq == 8 && prepared.tensors.size() == 3U &&
+                int8_values(prepared.tensors[2]) == kInputs[3].quantized_values(),
+            "a Bundle with one field per input keeps its input_seq and its order");
+  }
+
   // Inputs of different frames have no common frame_id; the branches must not invent one.
   each[1].frame_id = 42;
   const Sample different = processor->process_samples(each, "test");
@@ -534,17 +625,38 @@ void test_failed_branch_is_not_reused() {
   options.preprocess_by_input["image"] = letterbox();
   const Model model(archive.tar_path, options);
   const auto processor = sima_test::input_route(model);
-  const TensorList inputs{image(1280, 720, 40, ImageSpec::PixelFormat::RGB), kInputs[2].values()};
-  fail_next_branch = true;
-  std::string failure;
-  try {
-    (void)processor->process_tensors(inputs, "test");
-  } catch (const std::runtime_error& error) {
-    failure = error.what();
+  const auto frame = [](int index) {
+    return TensorList{image(1280, 720, 40 + index, ImageSpec::PixelFormat::RGB),
+                      kInputs[2].values(static_cast<std::size_t>(index))};
+  };
+  const auto require_frame = [&](int index) {
+    const Sample joined = processor->process_tensors(frame(index), "test");
+    require(int8_values(joined.tensors[0]).front() == 40 + index &&
+                int8_values(joined.tensors[1]) ==
+                    kInputs[2].quantized_values(static_cast<std::size_t>(index)),
+            "frame " + std::to_string(index) + " has the output of another frame");
+  };
+  any_values = true;
+  require_frame(0);
+  int index = 1;
+  for (const bool image_fails : {true, false}) {
+    require(started.size() == 2U, "both branches must run before the timeout");
+    fail_image_branch = image_fails;
+    fail_next_branch = true;
+    std::string failure;
+    try {
+      (void)processor->process_tensors(frame(index++), "test");
+    } catch (const std::runtime_error& error) {
+      failure = error.what();
+    }
+    require(failure == "Run::run: timeout" && closed_branches >= closed_before_failure + 3 &&
+                started.empty(),
+            "after a timeout every branch must close, or a late output reaches the next frame: " +
+                failure);
+    require_frame(index++);
   }
-  require(failure == "Run::run: timeout" && closed_branches >= closed_before_failure + 3,
-          "after a timeout every branch must close, or a late output reaches the next frame: " +
-              failure);
+  any_values = false;
+  const TensorList inputs = frame(0);
 
   TensorList unlabelled = inputs;
   unlabelled[0].semantic.image.reset();
@@ -561,17 +673,22 @@ void test_queued_frames_release_their_branch() {
   const Model model(archive.tar_path, options);
   const auto processor = sima_test::input_route(model);
   std::vector<Sample> queued;
+  any_values = true;
   for (int frame = 0; frame < 8; ++frame)
     queued.push_back(processor->process_tensors(
         {image(frame % 2 ? 1280 : 320, frame % 2 ? 720 : 240, frame, ImageSpec::PixelFormat::RGB),
-         kInputs[2].values(), kInputs[3].values()},
+         kInputs[2].values(static_cast<std::size_t>(frame)),
+         kInputs[3].values(static_cast<std::size_t>(frame + 5))},
         "test"));
+  any_values = false;
   for (int frame = 0; frame < 8; ++frame) {
     const auto& tensors = queued[static_cast<std::size_t>(frame)].tensors;
     require(int8_values(tensors[0]).front() == frame &&
                 tensors[0].semantic.preprocess->original_width == (frame % 2 ? 1280 : 320) &&
-                int8_values(tensors[1]) == kInputs[2].quantized_values() &&
-                int8_values(tensors[2]) == kInputs[3].quantized_values(),
+                int8_values(tensors[1]) ==
+                    kInputs[2].quantized_values(static_cast<std::size_t>(frame)) &&
+                int8_values(tensors[2]) ==
+                    kInputs[3].quantized_values(static_cast<std::size_t>(frame + 5)),
             "a queued frame changed when later frames were prepared");
   }
 }
@@ -595,18 +712,23 @@ std::vector<std::int8_t> mla_input_values(const Model& model, const Sample& join
   std::vector<std::int8_t> out;
   for (const auto& input : manifest->stages.front().frame_layout->inputs) {
     const auto& source = std::get<simaai::scheduler::client::PhysicalBinding>(input.source);
-    const Tensor& tensor = joined.tensors.at(source.binding_index);
-    const Mapping bytes = tensor.storage->map(MapMode::Read);
     simaai::gst::TensorBufferPhysicalBinding pushed;
     std::string error;
     require(simaai::gst::tensor_buffer_physical_binding_at(buffer, source.binding_index, &pushed,
                                                            &error) &&
                 source.byte_offset + source.size_bytes <= pushed.size_bytes,
             "the pushed buffer is smaller than what the MLA reads: " + error);
-    const auto begin = static_cast<std::size_t>(tensor.byte_offset) + source.byte_offset;
-    require(begin + source.size_bytes <= bytes.size_bytes, "the MLA reads past its input buffer");
-    const auto* data = static_cast<const std::int8_t*>(bytes.data) + begin;
-    out.insert(out.end(), data, data + source.size_bytes);
+    auto* memory = gst_buffer_peek_memory(buffer, static_cast<guint>(pushed.memory_index));
+    GstMapInfo bytes{};
+    require(memory && gst_memory_map(memory, &bytes, GST_MAP_READ), "cannot map an MLA input");
+    const auto begin = pushed.byte_offset + source.byte_offset;
+    const bool fits = begin + source.size_bytes <= bytes.size;
+    if (fits) {
+      const auto* data = reinterpret_cast<const std::int8_t*>(bytes.data) + begin;
+      out.insert(out.end(), data, data + source.size_bytes);
+    }
+    gst_memory_unmap(memory, &bytes);
+    require(fits, "the MLA reads past its input buffer");
   }
   return out;
 }
@@ -694,8 +816,8 @@ void test_tensor_input_order() {
   Model::Options options;
   options.preprocess_by_input["image"] = letterbox();
   int number = 0;
-  for (const auto layout :
-       {MlaInputLayout::PackedReversed, MlaInputLayout::Separate, MlaInputLayout::FirstDirect}) {
+  for (const auto layout : {MlaInputLayout::PackedReversed, MlaInputLayout::Separate,
+                            MlaInputLayout::SeparateReversed, MlaInputLayout::FirstDirect}) {
     for (const std::vector<std::size_t>& order :
          {std::vector<std::size_t>{0, 2, 3}, {2, 0, 3}, {2, 3, 0}}) {
       const bool direct = layout == MlaInputLayout::FirstDirect;
@@ -728,6 +850,17 @@ void test_tensor_input_order() {
     }
   }
 
+  // The MLA program lists the 16-byte tensor ahead of the image.
+  const auto swapped = sima_test::quantized_inputs_layout_archive("push_ports", select({0, 2}),
+                                                                  MlaInputLayout::PortsReversed);
+  const Model ports(swapped.tar_path, options);
+  const auto read = mla_input_values(
+      ports, sima_test::input_route(ports)->process_tensors(
+                 {image(1280, 720, 40, ImageSpec::PixelFormat::RGB), kInputs[2].values()}, "test"));
+  auto expected = kInputs[2].quantized_values();
+  expected.insert(expected.end(), static_cast<std::size_t>(kInputs[0].elements()), 40);
+  require(read == expected, "the MLA reads its inputs in the order of its program");
+
   const auto archive = sima_test::quantized_inputs_archive("push_repeated", select({0, 2, 3}));
   const Model model(archive.tar_path, options);
   repeat_output_name = true;
@@ -743,6 +876,61 @@ void test_tensor_input_order() {
   repeat_output_name = false;
   require(message.find("unknown or repeated output 'quantize_aux_a'") != std::string::npos,
           "a branch output that names no input of its own must be refused: " + message);
+}
+
+// A direct input that is one memory of a buffer with several, as a model output can be, and that
+// has the geometry of another frame.
+void test_direct_view_of_a_shared_buffer() {
+  const auto values = kInputs[4].quantized_values();
+  const Tensor other = Tensor::from_vector(std::vector<std::int8_t>(16, 99), {16});
+  std::vector<std::int8_t> padded(16, 0);
+  std::copy(values.begin(), values.end(), padded.begin());
+  Tensor view = Tensor::from_vector(padded, {16});
+  const auto buffer_of = [](const Tensor& tensor) {
+    return gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
+  };
+  GstBuffer* both = gst_buffer_new();
+  gst_buffer_append_memory(both, gst_buffer_get_memory(buffer_of(other), 0U));
+  gst_buffer_append_memory(both, gst_buffer_get_memory(buffer_of(view), 0U));
+  PreprocessRuntimeMeta wrong;
+  wrong.original_width = wrong.original_height = 640;
+  wrong.resized_width = wrong.resized_height = 640;
+  wrong.scaled_width = wrong.scaled_height = 640;
+  wrong.resize_mode = "stretch";
+  require(write_simaai_preprocess_meta(both, wrong), "cannot write the metadata of the view");
+  const auto storage = std::make_shared<Storage>(*view.storage);
+  storage->holder =
+      std::shared_ptr<void>(gst_sample_new(both, nullptr, nullptr, nullptr),
+                            [first = other.storage, second = view.storage](void* held) {
+                              gst_sample_unref(static_cast<GstSample*>(held));
+                            });
+  gst_buffer_unref(both);
+  storage->sima_segments = {{"first", 16U}, {"second", 16U}};
+  view.storage = storage;
+  view.shape = kInputs[4].shape;
+  view.strides_bytes = pipeline_internal::contiguous_strides_bytes(view.shape, 1);
+  view.route.memory_index = 1;
+  view.route.segment_name = "second";
+  view.semantic.preprocess = wrong;
+
+  const auto archive = sima_test::quantized_inputs_layout_archive(
+      "push_direct_view", select({4, 0}), sima_test::MlaInputLayout::FirstDirect);
+  Model::Options options;
+  options.preprocess_by_input["image"] = letterbox();
+  const Model model(archive.tar_path, options);
+  const Sample joined = sima_test::input_route(model)->process_tensors(
+      {view, image(1280, 720, 40, ImageSpec::PixelFormat::RGB)}, "test");
+  const auto read = mla_input_values(model, joined);
+  require(std::equal(padded.begin(), padded.end(), read.begin()),
+          "the MLA reads another memory of the pushed buffer: " + std::to_string(read.front()));
+  const auto holder = device_buffer(joined);
+  const auto meta =
+      read_simaai_preprocess_meta(gst_sample_get_buffer(static_cast<GstSample*>(holder.get())));
+  require(meta && meta->original_width == 1280 && meta->original_height == 720 &&
+              meta->pad_top == 140,
+          "the frame must have the geometry of the listed image");
+  const auto kept = read_simaai_preprocess_meta(buffer_of(view));
+  require(kept && kept->original_width == 640, "the caller's buffer must not change");
 }
 
 // One tensor input has the caps of its own shape, several have those of a tensor set.
@@ -804,14 +992,16 @@ void test_input_memory() {
 
     image_branches.clear();
     prepared_frames = 0;
-    any_values = true;
+    zeros_expected = true;
+    ::mallopt(M_PERTURB, 0x5a); // no allocation is zero by chance
     std::string message;
     try {
       (void)model.build();
     } catch (const std::exception& error) { // The MLA session needs a device.
       message = error.what();
     }
-    any_values = false;
+    ::mallopt(M_PERTURB, 0);
+    zeros_expected = false;
     require(image_branches.size() == 1U && prepared_frames == 1,
             "build() without inputs must prepare one frame: " + message);
   }
@@ -914,6 +1104,46 @@ void test_boxdecode_uses_the_listed_image() {
               (diagnostics.errors.empty() ? std::string() : diagnostics.errors.front()));
 }
 
+// A class map of the frame's size leaves out the padding of the letterboxed image.
+void test_class_map_leaves_out_the_padding() {
+  const auto archive = sima_test::segmenter_with_tensor_input("push_segmenter", select({0, 2}));
+  Model::Options options;
+  options.preprocess_by_input["image"] = letterbox();
+  options.semantic_segmentation.enable = true;
+  options.semantic_segmentation.output_width = 1280;
+  options.semantic_segmentation.output_height = 720;
+  const Model model(archive.tar_path, options);
+  const auto& window = internal::ModelAccess::class_map_window(model);
+  require(window && window->full_width == 1280 && window->full_height == 1280 &&
+              window->first_element == 280 * 1280 && window->placed_x == 0 &&
+              window->placed_y == 140 && window->placed_width == 640 &&
+              window->placed_height == 360,
+          "the class map must be rows 280-999 of a 1280x1280 decode");
+}
+
+// The execution settings of the Model, or of its route, reach the Preproc of a listed input.
+void test_execution_settings_reach_the_branches() {
+  const auto archive = sima_test::quantized_inputs_archive("push_execution", select({0, 2}));
+  const TensorList inputs{image(1280, 720, 40, ImageSpec::PixelFormat::RGB), kInputs[2].values()};
+  const auto refusal = [&](const Model::Options& options, const Model::RouteOptions& route) {
+    const Model model(archive.tar_path, options);
+    try {
+      (void)sima_test::input_route(model, route)->process_tensors(inputs, "test");
+    } catch (const std::exception& error) {
+      return std::string(error.what());
+    }
+    return std::string();
+  };
+  Model::Options options;
+  options.preprocess_by_input["image"] = letterbox();
+  require(refusal(options, {}).empty(), "the default settings must run");
+  Model::RouteOptions cpu;
+  cpu.processcvu.pre_run_target = "CPU";
+  require_contains(refusal(options, cpu), "Supported target(s): DSP", "route setting");
+  options.advanced_execution.preprocess_target = "CPU";
+  require_contains(refusal(options, {}), "Supported target(s): DSP", "model setting");
+}
+
 void test_boxdecode_refuses_two_images() {
   const auto archive = sima_test::quantized_inputs_archive("push_two_boxes", select({0, 1}));
   Model::Options options;
@@ -944,6 +1174,23 @@ void test_benchmark_inputs() {
           "a tensor input keeps its shape");
 }
 
+// Each of the two branches takes at least 1 ms.
+void test_benchmark_latency_includes_the_input_branches() {
+  const auto archive = sima_test::quantized_inputs_archive("push_latency", select({1, 2}));
+  Model::Options options;
+  options.preprocess_by_input["second"] = stretch();
+  Model model(archive.tar_path, options);
+  BenchmarkOptions benchmark;
+  benchmark.num_samples = 5;
+  benchmark.min_duration_ms = 0;
+  any_values = true;
+  const auto report = model.benchmark(benchmark);
+  any_values = false;
+  require(report.latency_ms >= 2.0 && report.latency_p50_ms >= 2.0 &&
+              report.latency_p99_ms >= report.latency_p50_ms,
+          "the latency leaves out the input branches: " + std::to_string(report.latency_ms));
+}
+
 } // namespace
 
 RUN_TEST("unit_model_per_input_push_test", ([] {
@@ -954,12 +1201,16 @@ RUN_TEST("unit_model_per_input_push_test", ([] {
            test_queued_frames_release_their_branch();
            test_mla_input_layout();
            test_tensor_input_order();
+           test_direct_view_of_a_shared_buffer();
            test_input_memory();
            test_branch_caps();
            test_wrong_tensor_for_the_mla_is_refused();
            test_wrong_branch_output_is_refused();
            test_runs_that_share_a_graph();
            test_boxdecode_uses_the_listed_image();
+           test_class_map_leaves_out_the_padding();
+           test_execution_settings_reach_the_branches();
            test_boxdecode_refuses_two_images();
            test_benchmark_inputs();
+           test_benchmark_latency_includes_the_input_branches();
          }));

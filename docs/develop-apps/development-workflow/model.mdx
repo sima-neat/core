@@ -384,6 +384,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 - Set image preprocessing in `preprocess` or in `preprocess_by_input`, not both.
 - Do not set `quantize`, `tessellate`, `layout_convert`, or `transforms` in an entry. The model sets them for each input.
 - Push the inputs to the model's runner. Another `Graph` node cannot feed them, the model cannot be part of a `Graph` with branches, and `model.preprocess()` has no single fragment for this model.
+- `push()`, `try_push()`, and `run()` prepare the inputs before they return, and throw if one preparation step takes longer than 10 seconds. `timeout_ms` does not change this limit. The latency of `model.benchmark()` includes the preparation; `runner.start_measurement()` leaves it out.
 - `decode_type` box decoding accepts only one listed image input.
 
 ## Inspect the route plan
