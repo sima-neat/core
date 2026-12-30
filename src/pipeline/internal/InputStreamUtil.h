@@ -230,6 +230,9 @@ void validate_public_input(const Tensor&, const InputOptions&, const InputStream
                            const char*);
 void validate_public_input(const Sample&, const InputOptions&, const InputStreamOptions&,
                            const char*);
+// A Model whose image resize is Off accepts only frames of the model input size.
+void require_exact_frame_size(const char* where, int width, int height, int exact_width,
+                              int exact_height);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
 // fps_n/fps_d: stream framerate to describe in raw-video caps; 0/1 leaves it out.

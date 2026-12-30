@@ -160,6 +160,26 @@ std::vector<std::int64_t> public_model_input_shape(const View& view, std::size_t
   return shape.size() == 3U ? shape : std::vector<std::int64_t>{};
 }
 
+// Frame size (W, H) the direct Model image ingress accepts when that Model switched its resize
+// off; {0, 0} otherwise.
+template <typename View>
+std::pair<int, int> public_exact_frame_size(const View& view, std::size_t vertex) {
+  const auto consumer = direct_public_input_consumer(view, vertex);
+  if (!consumer)
+    return {0, 0};
+  const bool joined_ingress =
+      std::any_of(view.edges.begin(), view.edges.end(),
+                  [&](const auto& edge) { return edge.to == *consumer && edge.from != vertex; });
+  const auto& node = view.vertices.at(*consumer);
+  // Only a node with a Model lineage is dereferenced; a stage vertex carries no node.
+  const auto* lineage = internal::node_model_lineage_binding(node);
+  if (joined_ingress || !lineage ||
+      lineage->stage_role != internal::ModelLineageStageRole::Preprocess ||
+      node->kind() != "Preproc" || lineage->preproc_exact_input_shape.size() != 2U)
+    return {0, 0};
+  return {lineage->preproc_exact_input_shape[1], lineage->preproc_exact_input_shape[0]};
+}
+
 // Only the direct, unambiguous consumer of an application Input can author
 // this policy. Compilation here is cold metadata work only.
 template <typename View>

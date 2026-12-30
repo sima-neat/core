@@ -737,7 +737,7 @@ runner = model.build([tensor], route_options=route)
 
 請將「seeded build」用於驗證和及早發現問題，而不是將其視為一種習慣。如果預設建置已經證明符合規範，請保持範例的規模較小。
 
-對於影像輸入，種子提供目前的形狀與像素格式，不會取代 `preprocess.input_max_width`、`input_max_height` 或 `input_max_depth`。例如，宣告容量為 1920×1920 並使用 640×640 種子時，同一個執行器可接受後續的 800×800 與 1920×1080 影格。超過容量的影格會被拒絕。省略上限時，會保留與無種子建置相同的已解析容量。
+對於影像輸入，種子提供目前的形狀與像素格式，不會取代 `preprocess.input_max_width`、`input_max_height` 或 `input_max_depth`。例如，宣告容量為 1920×1920 並使用 640×640 種子時，同一個執行器可接受後續的 800×800 與 1920×1080 影格。超過容量的影格會被拒絕。省略上限時，會保留與無種子建置相同的已解析容量。設定 `preprocess.resize.enable = Off` 時，執行器在建置時以及每次推送時只接受與模型輸入大小相同的影格，其他大小會以 `misconfig.input_shape` 拒絕。
 
 ## 測量模型執行效能
 

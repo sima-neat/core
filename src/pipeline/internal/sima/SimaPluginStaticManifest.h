@@ -402,6 +402,10 @@ struct ProcessCvuStagePayload {
   /// Marks a Preproc stage built by a Model for itself, so the lowering can quantize with
   /// normalization off.
   bool model_managed_preproc = false;
+  /// The only frame size a Model-managed Preproc accepts when its resize was switched off;
+  /// zero admits any size within the input envelope.
+  int exact_input_width = 0;
+  int exact_input_height = 0;
   std::optional<int> shorter_side;
   std::optional<float> rescale_factor;
   /// Original positive FP32 INT8 step, never reconstructed from a reciprocal.

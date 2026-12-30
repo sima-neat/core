@@ -1558,6 +1558,18 @@ bool user_explicit_off(const PreprocessOptions& request, bool transforms_overrid
   return false;
 }
 
+// Frame size (W, H) the Model-managed image Preproc accepts when its resize was switched off;
+// nullopt when it fits frames of any size or the model input size is unknown.
+std::optional<std::pair<int, int>>
+required_image_frame_size(const internal::PreprocessPlannerResult& plan) {
+  if (!plan.requires_model_sized_frames)
+    return std::nullopt;
+  const auto& mla = plan.resolved_plan.mla_contract;
+  if (mla.width <= 0 || mla.height <= 0)
+    return std::nullopt;
+  return std::make_pair(mla.width, mla.height);
+}
+
 template <typename ContractT>
 bool populate_spec_from_route_contract(const ContractT& contract, TensorSpec* spec) {
   if (!spec || !contract.valid) {
@@ -4792,6 +4804,12 @@ struct Model::Impl {
     rp.mla_contract.max_height = mla_dims.height;
     rp.mla_contract.max_depth = mla_dims.depth;
 
+    if (preprocess_plan.resize_fit_inferred && (mla_dims.width <= 0 || mla_dims.height <= 0)) {
+      // Without a model input size there is no fit to declare; nothing was requested either.
+      preprocess_plan.resize_fit_inferred = false;
+      rp.effective.resize.enable = AutoFlag::Off;
+      rp.effective.resize.pad_value = ResizeSpec{}.pad_value;
+    }
     if (rp.enabled && rp.effective.resize.enable == AutoFlag::On &&
         (rp.effective.resize.width <= 0 || rp.effective.resize.height <= 0)) {
       if (mla_dims.width <= 0 || mla_dims.height <= 0) {
@@ -5475,8 +5493,11 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   const auto& effective = plan.resolved_plan.effective;
 
   opt->input_img_type = resolve_preproc_input_format(plan, input);
-  const int actual_input_height = resolve_preproc_input_height(plan, input);
-  const int actual_input_width = resolve_preproc_input_width(plan, input);
+  const auto required_frame = required_image_frame_size(plan);
+  const int actual_input_height =
+      required_frame ? required_frame->second : resolve_preproc_input_height(plan, input);
+  const int actual_input_width =
+      required_frame ? required_frame->first : resolve_preproc_input_width(plan, input);
   const int input_depth = resolve_preproc_input_depth(plan, input, opt->input_img_type);
   const int max_input_height = resolve_preproc_max_input_height(plan, input);
   const int max_input_width = resolve_preproc_max_input_width(plan, input);
@@ -5492,6 +5513,9 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   if (opt->model_lineage) {
     auto lineage = std::make_shared<internal::ModelLineageBinding>(*opt->model_lineage);
     lineage->preproc_max_input_shape = std::move(max_input_shape);
+    if (required_frame) {
+      lineage->preproc_exact_input_shape = {required_frame->second, required_frame->first};
+    }
     opt->model_lineage = std::move(lineage);
   }
 #endif
@@ -5500,7 +5524,7 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
     // envelope. Runtime caps/sample metadata still rebind the actual frame.
     const bool dynamic_image_preproc =
         effective.kind == InputKind::Image && effective.resize.enable == AutoFlag::On &&
-        max_input_height > 0 && max_input_width > 0 &&
+        !plan.resize_fit_inferred && max_input_height > 0 && max_input_width > 0 &&
         ((actual_input_height > 0 && max_input_height > actual_input_height) ||
          (actual_input_width > 0 && max_input_width > actual_input_width));
     std::vector<int> input_shape = {
@@ -7788,7 +7812,13 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   TensorList dummy_inputs;
   dummy_inputs.reserve(src_opts.size());
   for (std::size_t i = 0; i < src_opts.size(); ++i) {
-    const auto& src_opt = src_opts[i];
+    InputOptions src_opt = src_opts[i];
+    // The only frame size an image Preproc with resize Off accepts is the model input size.
+    if (const auto frame =
+            tensor_mode ? std::nullopt : required_image_frame_size(impl_->preprocess_plan)) {
+      src_opt.width = frame->first;
+      src_opt.height = frame->second;
+    }
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);

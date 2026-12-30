@@ -190,9 +190,9 @@ Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 
 | 選項 | 意義 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto` 依設定判斷是否縮放。`On` 即使使用預設值也會要求縮放；`Off` 停用這項縮放要求。 |
+| `opt.preprocess.resize.enable` | `Auto` 會在縮放欄位或 `COCO_YOLO` 預設組要求時進行縮放。在兩者皆無的影像路徑上，`Auto` 會回報 Model 無論如何都會套用的調整：對齊模型輸入的置中 letterbox，並以 `0` 填補。`On` 會依本表的設定進行縮放。`Off` 不執行縮放：無論由哪個節點或來源供應，Model 只接受模型輸入大小的影格。其他大小的建置種子或推送影格會以 `misconfig.input_shape` 拒絕；提供其他大小的來源則會在 caps 協商時失敗。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | 信箱式填充的填充值。模型的預設值為 `114`，獨立 `PreprocOptions` 的預設值為 `0`。若模型以黑色填充校準，請不要設定預設集，並設定 `pad_value = 0`。`COCO_YOLO` 預設集一律使用 `114`。|
+| `opt.preprocess.resize.pad_value` | 信箱式填充的填充值。模型的預設值為 `114`，獨立 `PreprocOptions` 的預設值為 `0`。若模型以黑色填充校準，請不要設定預設集，並設定 `pad_value = 0`。`COCO_YOLO` 預設集一律使用 `114`。當 `resize.enable = Auto` 時，`mode = Letterbox` 與 `pad_value = 114` 即為預設值，不構成任何要求：推斷出的 letterbox 會以 `0` 填補。若要以 `114` 填補，請設定 `resize.enable = On`。 |
 | `opt.preprocess.resize.placement` | 信箱式放置位置：`LetterboxPlacement::Center`（預設）或 `LetterboxPlacement::TopLeft`。僅適用於 `ResizeMode::Letterbox`。 |
 | `opt.preprocess.resize.interpolation` | 調整大小時的插值方式。可選擇 `Nearest`、`Bilinear`、`Bicubic`、`BoxAverage` 或 `BilinearAntialiased`。 |
 

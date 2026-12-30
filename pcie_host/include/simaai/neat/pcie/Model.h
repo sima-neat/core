@@ -94,7 +94,10 @@ enum class BoxDecodeTypeOption {
 struct ModelOptions {
   struct Preprocess {
     struct Resize {
-      /// Set On to resize to the model input dimensions, including with default letterbox settings.
+      /// Auto resizes when a resize field or the COCO_YOLO preset asks for it; on image input
+      /// without either it fits each frame into the model input with a centered letterbox padded
+      /// with 0. On resizes to the model input with these settings. Off accepts only model-sized
+      /// frames.
       AutoFlag enable = AutoFlag::Auto;
       /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int width = 0;
@@ -102,7 +105,8 @@ struct ModelOptions {
       int height = 0;
       /// Resize geometry used when resize is active.
       ResizeMode mode = ResizeMode::Letterbox;
-      /// Padding value used by letterbox resize.
+      /// Padding value used by letterbox resize. A letterbox inferred by Auto pads with 0; set
+      /// enable = On to pad with 114.
       int pad_value = 114;
       /// Core resize scaling type.
       std::string scaling_type = "BILINEAR";

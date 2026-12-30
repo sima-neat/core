@@ -897,6 +897,20 @@ PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult out,
       effective.rescale_factor = 1.0f / 255.0f;
   }
 
+  const bool explicit_off_resize =
+      has_transforms ? transform_has_explicit_enable(requested.transforms, TransformType::Resize,
+                                                     AutoFlag::Off)
+                     : requested.resize.enable == AutoFlag::Off;
+  // The route's Preproc stage fits a frame of any size into the model input even when no resize
+  // was requested, so an untouched Auto declares that fit. An explicit Off is not a fit that
+  // resolved Off: it restricts the stage to frames of the model input size.
+  const bool resize_fit_inferred =
+      image_route && effective.enable != AutoFlag::Off && !resize_enabled && !explicit_off_resize;
+  if (resize_fit_inferred)
+    resize_enabled = true;
+  out.resize_fit_inferred = resize_fit_inferred;
+  out.requires_model_sized_frames = image_route && explicit_off_resize;
+
   bool enabled = true;
   if (effective.enable == AutoFlag::Off) {
     enabled = false;
@@ -926,6 +940,10 @@ PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult out,
   const AutoFlag requested_tess_flag = effective.tessellate.enable;
 
   effective.resize.enable = resize_enabled ? AutoFlag::On : AutoFlag::Off;
+  // The Model-managed Preproc fills an inferred letterbox with its node default 0; the
+  // ResizeSpec default 114 applies to requested resizes.
+  if (resize_fit_inferred)
+    effective.resize.pad_value = 0;
   effective.color_convert.enable = color_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.layout_convert.enable = layout_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.normalize.enable = normalize_enabled ? AutoFlag::On : AutoFlag::Off;
@@ -974,10 +992,6 @@ PreprocessPlannerResult finalize_preprocess(PreprocessPlannerResult out,
                      quant_enabled, tess_enabled, family_name(family));
   }
 
-  const bool explicit_off_resize =
-      has_transforms ? transform_has_explicit_enable(requested.transforms, TransformType::Resize,
-                                                     AutoFlag::Off)
-                     : requested.resize.enable == AutoFlag::Off;
   const bool explicit_off_normalize =
       has_transforms ? transform_has_explicit_enable(requested.transforms, TransformType::Normalize,
                                                      AutoFlag::Off)

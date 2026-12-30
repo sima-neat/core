@@ -6,6 +6,7 @@
 #endif
 #include "model_archive_fixture_utils.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/groups/ModelGroups.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
@@ -13,13 +14,14 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/sima/CompiledProcessCvuContractQuery.h"
 #include "pipeline/internal/sima/ContractRender.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
-#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
 #include "graph/Compiler.h"
@@ -27,6 +29,7 @@
 #include "graph_test_utils.h"
 #include "gst/GstInit.h"
 #include "gst/SimaPluginStaticManifestAbi.h"
+#include "support/cold_contract_gst_init.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -144,12 +147,12 @@ std::vector<int> model_managed_preproc_max_input_shape(const simaai::neat::Prepr
 }
 
 // The MLA input canvas is canvas x canvas x channels (640 x 640 x 3 unless a test needs
-// another size).
+// another size); a non-zero canvas_height makes it canvas wide and canvas_height high.
 sima_test::ModelArchiveFixture
 make_preproc_fixture(const std::string& tag, int canvas = 640,
                      const nlohmann::json& input_range = nlohmann::json::array({0.0, 1.0}),
                      bool mpk_image_preproc = false, int channels = 3,
-                     const nlohmann::json& mpk_preproc_params = nullptr) {
+                     const nlohmann::json& mpk_preproc_params = nullptr, int canvas_height = 0) {
   const auto fixture = sima_test::make_model_archive_fixture(tag,
                                                              {
                                                                  {"etc/test_model_mpk.json",
@@ -277,18 +280,31 @@ make_preproc_fixture(const std::string& tag, int canvas = 640,
                                                              false);
   // Another canvas or channel count rescales the 640x640x3 shapes and their FP32/BF16 byte
   // sizes.
+  const int height = canvas_height > 0 ? canvas_height : canvas;
+  const std::size_t frame_pixels = static_cast<std::size_t>(canvas) * height;
+  const bool resized = canvas != 640 || height != 640 || channels != 3;
   for (const char* name : {"etc/test_model_mpk.json", "etc/0_preproc.json"}) {
-    if (canvas == 640 && channels == 3)
+    if (!resized)
       continue;
     const auto path = std::filesystem::path(fixture.root_dir) / name;
     std::ifstream in(path);
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    const std::pair<std::string, std::string> sizes[] = {
-        {"640, 3]", std::to_string(canvas) + ", " + std::to_string(channels) + "]"},
-        {"4915200", std::to_string(canvas * canvas * 4 * channels)},
-        {"2457600", std::to_string(canvas * canvas * 2 * channels)},
-        {"640", std::to_string(canvas)}};
+    const std::string c = std::to_string(channels);
+    std::vector<std::pair<std::string, std::string>> sizes;
+    if (height == canvas) {
+      sizes = {{"640, 3]", std::to_string(canvas) + ", " + c + "]"},
+               {"4915200", std::to_string(frame_pixels * 4 * channels)},
+               {"2457600", std::to_string(frame_pixels * 2 * channels)},
+               {"640", std::to_string(canvas)}};
+    } else {
+      sizes = {
+          {"640, 640, 3]", std::to_string(height) + ", " + std::to_string(canvas) + ", " + c + "]"},
+          {"\"output_width\": 640", "\"output_width\": " + std::to_string(canvas)},
+          {"\"output_height\": 640", "\"output_height\": " + std::to_string(height)},
+          {"4915200", std::to_string(frame_pixels * 4 * channels)},
+          {"2457600", std::to_string(frame_pixels * 2 * channels)}};
+    }
     for (const auto& [from, to] : sizes)
       for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
         text.replace(at, from.size(), to);
@@ -316,7 +332,7 @@ make_preproc_fixture(const std::string& tag, int canvas = 640,
   const auto share = std::filesystem::path(fixture.root_dir) / "share";
   std::filesystem::create_directories(share);
   sima_test::write_topology_elf(share / "stage0.elf", "data.ifm.b0",
-                                static_cast<std::uint64_t>(canvas) * canvas * 2U * channels,
+                                static_cast<std::uint64_t>(frame_pixels) * 2U * channels,
                                 "data.ofm.b0", 76800U);
   const std::string archive = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
                               " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) +
@@ -424,6 +440,301 @@ std::vector<int> shape3(int h, int w, int c) {
   out.push_back(w);
   out.push_back(c);
   return out;
+}
+
+simaai::neat::Tensor make_cpu_rgb_tensor(int width, int height) {
+  simaai::neat::Tensor t;
+  t.dtype = simaai::neat::TensorDType::UInt8;
+  t.layout = simaai::neat::TensorLayout::HWC;
+  t.shape = {height, width, 3};
+  t.device = {simaai::neat::DeviceType::CPU, 0};
+  t.storage = simaai::neat::make_cpu_owned_storage(static_cast<std::size_t>(width) * height * 3);
+  t.semantic.image = simaai::neat::ImageSpec{simaai::neat::ImageSpec::PixelFormat::RGB, ""};
+  return t;
+}
+
+simaai::neat::Model::Options image_options_with_capacity(int width, int height) {
+  simaai::neat::Model::Options options;
+  options.preprocess.kind = simaai::neat::InputKind::Image;
+  options.preprocess.input_max_width = width;
+  options.preprocess.input_max_height = height;
+  options.preprocess.input_max_depth = 3;
+  return options;
+}
+
+sima_test::ModelArchiveFixture make_wide_fixture(const std::string& tag) {
+  return make_preproc_fixture(tag, 640, nlohmann::json::array({0.0, 1.0}), false, 3, nullptr, 480);
+}
+
+simaai::neat::Model::Options auto_preset_options(int width, int height) {
+  auto options = image_options_with_capacity(width, height);
+  options.preprocess.kind = simaai::neat::InputKind::Auto;
+  options.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
+  return options;
+}
+
+simaai::neat::Graph input_model_output_graph(const simaai::neat::Model& model) {
+  simaai::neat::Graph graph;
+  graph.add(simaai::neat::nodes::Input());
+  graph.add(model);
+  graph.add(simaai::neat::nodes::Output());
+  return graph;
+}
+
+// The non-square fixture is 640 wide and 480 high, so a swapped axis cannot pass.
+void check_inferred_resize_targets_model_input() {
+  using namespace simaai::neat;
+  const auto fixture = make_wide_fixture("image_route_inferred_resize");
+  Model model(fixture.tar_path, image_options_with_capacity(700, 577));
+  const auto plan = model.resolved_preprocess_plan();
+  const auto& resize = plan.effective.resize;
+  require(resize.enable == AutoFlag::On, "image route under resize Auto must resolve resize On");
+  require(plan.enabled && plan.graph_family != PreprocessGraphFamily::Disabled,
+          "image route under resize Auto must not report preprocessing as disabled");
+  require(resize.mode == ResizeMode::Letterbox && resize.placement == LetterboxPlacement::Center,
+          "inferred resize must be a centered letterbox");
+  require(resize.pad_value == 0, "inferred letterbox must pad with 0");
+  require(resize.width == 640 && resize.height == 480,
+          "inferred resize must target the model input width and height");
+  require(!plan.explicit_knobs.resize, "inferred resize must not be reported as explicit");
+  require(model.preprocess_requirements().has_preproc_stage,
+          "image route with an inferred resize must report a Preproc stage");
+
+  const PreprocOptions stage(model);
+  require(stage.pad_value == resize.pad_value, "Preproc stage pad must match the resolved plan");
+  require(stage.output_width() == 640 && stage.output_height() == 480,
+          "Preproc stage must output the model input size");
+
+  // Under Auto the capacity stays the configured input_max.
+  const auto appsrc = model.input_appsrc_options(false);
+  require(appsrc.max_width == 700 && appsrc.max_height == 577,
+          "resize Auto must keep the configured input capacity");
+}
+
+// Any image route fits frames, so Auto declares the same letterbox without an explicit kind.
+void check_auto_kind_with_preset_declares_fit() {
+  using namespace simaai::neat;
+  const auto fixture = make_wide_fixture("image_route_auto_preset");
+  Model model(fixture.tar_path, auto_preset_options(700, 577));
+  const auto plan = model.resolved_preprocess_plan();
+  const auto& resize = plan.effective.resize;
+  require(resize.enable == AutoFlag::On, "kind Auto with a preset must resolve resize On");
+  require(resize.pad_value == 0, "kind Auto with a preset must declare a pad of 0");
+  require(resize.width == 640 && resize.height == 480,
+          "kind Auto with a preset must target the model input");
+  require(PreprocOptions(model).pad_value == 0, "Preproc stage must pad with 0");
+}
+
+// A seeded build sizes the Preproc envelope to the seed, not to the declared capacity.
+void check_inferred_fit_keeps_seed_envelope() {
+  using namespace simaai::neat;
+  const auto fixture = make_wide_fixture("image_route_seed_envelope");
+  Model model(fixture.tar_path, image_options_with_capacity(700, 577));
+  InputOptions seed;
+  seed.payload_type = PayloadType::Image;
+  seed.format = FormatTag::RGB;
+  seed.width = 320;
+  seed.height = 240;
+  seed.depth = 3;
+  const auto nodes = internal::ModelAccess::build_preprocess_nodes_for_input(model, seed, false);
+  std::shared_ptr<Preproc> preproc;
+  for (const auto& node : nodes)
+    if (!preproc)
+      preproc = std::dynamic_pointer_cast<Preproc>(node);
+  require(preproc != nullptr, "seeded model route must contain Preproc");
+  require(preproc->options().input_width() == 320 && preproc->options().input_height() == 240,
+          "an inferred fit keeps the seed-sized envelope, got " +
+              std::to_string(preproc->options().input_width()) + "x" +
+              std::to_string(preproc->options().input_height()));
+}
+
+void check_user_pad_is_kept() {
+  using namespace simaai::neat;
+  const auto fixture = make_wide_fixture("image_route_user_pad");
+  for (const int pad : {50, 0}) {
+    auto options = image_options_with_capacity(700, 577);
+    options.preprocess.resize.pad_value = pad;
+    Model model(fixture.tar_path, options);
+    const auto plan = model.resolved_preprocess_plan();
+    require(plan.effective.resize.pad_value == pad, "plan must keep the configured pad");
+    require(PreprocOptions(model).pad_value == pad, "Preproc stage must use the configured pad");
+  }
+}
+
+void check_image_route_declares_inferred_resize() {
+  check_inferred_resize_targets_model_input();
+  check_auto_kind_with_preset_declares_fit();
+  check_inferred_fit_keeps_seed_envelope();
+  check_user_pad_is_kept();
+}
+
+simaai::neat::Model::Options resize_off_options() {
+  auto options = image_options_with_capacity(700, 577);
+  options.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
+  return options;
+}
+
+// Resize Off restricts the frame size, not the configured capacity.
+void check_resize_off_keeps_capacity(const simaai::neat::Model& model) {
+  const auto appsrc = model.input_appsrc_options(false);
+  require(appsrc.max_width == 700 && appsrc.max_height == 577,
+          "resize Off must keep the configured input capacity, got " +
+              std::to_string(appsrc.max_width) + "x" + std::to_string(appsrc.max_height));
+}
+
+void check_seeded_build_refuses_other_sizes(simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  for (const auto& size : {std::pair<int, int>{700, 577}, std::pair<int, int>{320, 240}}) {
+    require_neat_error(
+        [&] { (void)model.build(TensorList{make_cpu_rgb_tensor(size.first, size.second)}); },
+        "misconfig.input_shape", "640x480");
+  }
+}
+
+// The Model's own Preproc refuses a seed of another size. With a stage between the Input and
+// the Model nothing else could: the Input contract then carries no frame size.
+void check_graph_seed_under_resize_off(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  sima_test::initialize_cold_contract_gstreamer();
+  for (const bool node_before_model : {false, true}) {
+    Graph graph;
+    graph.add(nodes::Input());
+    if (node_before_model)
+      graph.add(nodes::Queue());
+    graph.add(model);
+    graph.add(nodes::Output());
+    for (const auto& size : {std::pair<int, int>{700, 577}, std::pair<int, int>{320, 240}}) {
+      require_neat_error(
+          [&] { (void)graph.build(TensorList{make_cpu_rgb_tensor(size.first, size.second)}); },
+          "misconfig.input_shape", "640x480");
+    }
+  }
+}
+
+std::shared_ptr<simaai::neat::Preproc> model_preproc(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  InputOptions seed;
+  seed.payload_type = PayloadType::Image;
+  seed.format = FormatTag::RGB;
+  seed.width = 640;
+  seed.height = 480;
+  seed.depth = 3;
+  for (const auto& node :
+       internal::ModelAccess::build_preprocess_nodes_for_input(model, seed, false))
+    if (auto preproc = std::dynamic_pointer_cast<Preproc>(node))
+      return preproc;
+  throw std::runtime_error("model route must contain Preproc");
+}
+
+// A camera, RTSP or file source configures the Model's Preproc from its caps; no Input is there
+// to check the frame, so the stage itself refuses a size other than the model input.
+void check_preproc_boundary_under_resize_off(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  const auto preproc = model_preproc(model);
+  InputContract caps;
+  caps.media_type = "video/x-raw";
+  caps.format = "RGB";
+  caps.depth = 3;
+  std::string err;
+  for (const auto& size : {std::pair<int, int>{1280, 720}, std::pair<int, int>{320, 240}}) {
+    caps.width = size.first;
+    caps.height = size.second;
+    require_neat_error([&] { preproc->apply_input_contract(caps, &err); }, "misconfig.input_shape",
+                       "640x480");
+  }
+  caps.width = 640;
+  caps.height = 480;
+  preproc->apply_input_contract(caps, &err);
+  require(err.empty(), "a model-sized frame must configure the Preproc: " + err);
+}
+
+void check_push_under_resize_off(const simaai::neat::Model& model) {
+  using namespace simaai::neat;
+  const auto graph = input_model_output_graph(model);
+  const auto plan = runtime::compile_public_graph(graph, {});
+  const auto& stream = plan.pipeline_segments.at(plan.default_input->segment).stream_options;
+  const auto push = [&](int width, int height) {
+    validate_public_input(make_cpu_rgb_tensor(width, height), InputOptions{}, stream, "Run::push");
+  };
+  require_neat_error([&] { push(320, 240); }, "misconfig.input_shape", "640x480");
+  require_neat_error([&] { push(700, 577); }, "misconfig.input_shape", "640x480");
+  push(640, 480);
+}
+
+void check_resize_off_on_other_image_routes(const std::string& tar_path) {
+  using namespace simaai::neat;
+  auto options = auto_preset_options(700, 577);
+  options.preprocess.resize.enable = AutoFlag::Off;
+  Model auto_off(tar_path, options);
+  check_seeded_build_refuses_other_sizes(auto_off);
+
+  options = image_options_with_capacity(700, 577);
+  Transform off;
+  off.type = TransformType::Resize;
+  off.resize.enable = AutoFlag::Off;
+  options.preprocess.transforms.push_back(off);
+  Model transforms_off(tar_path, options);
+  check_seeded_build_refuses_other_sizes(transforms_off);
+
+  // In a disabled preprocess plan resize Auto resolves Off; that is not an explicit Off.
+  options = image_options_with_capacity(700, 577);
+  options.preprocess.enable = AutoFlag::Off;
+  Model disabled(tar_path, options);
+  InputContract caps;
+  caps.media_type = "video/x-raw";
+  caps.format = "RGB";
+  caps.width = 320;
+  caps.height = 240;
+  caps.depth = 3;
+  std::string err;
+  model_preproc(disabled)->apply_input_contract(caps, &err);
+  require(err.empty(), "resize that only resolved Off must not restrict the frame size: " + err);
+}
+
+// An explicit Off must not leave room for frames that would be fitted silently.
+void check_explicit_resize_off_refuses_other_sizes() {
+  using namespace simaai::neat;
+  const auto fixture = make_wide_fixture("image_route_resize_off");
+  Model model(fixture.tar_path, resize_off_options());
+  check_resize_off_keeps_capacity(model);
+  check_seeded_build_refuses_other_sizes(model);
+  check_graph_seed_under_resize_off(model);
+  check_preproc_boundary_under_resize_off(model);
+  check_push_under_resize_off(model);
+  check_resize_off_on_other_image_routes(fixture.tar_path);
+}
+
+// Behaviour that must stay as it is around the inferred resize.
+void check_resize_inference_leaves_other_routes_alone() {
+  using namespace simaai::neat;
+  const auto fixture = make_preproc_fixture("image_route_resize_guards");
+
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  require(Model(fixture.tar_path, options).resolved_preprocess_plan().effective.resize.enable ==
+              AutoFlag::Off,
+          "tensor route must not infer a resize");
+
+  options = {};
+  require(Model(fixture.tar_path, options).resolved_preprocess_plan().effective.resize.enable ==
+              AutoFlag::Off,
+          "default kind must not infer a resize");
+
+  // A pack whose own route starts with the image Preproc needs no option to be an image route.
+  const auto pack_route =
+      make_preproc_fixture("image_route_pack_owned", 640, nlohmann::json::array({0.0, 1.0}), true);
+  const auto pack_resize =
+      Model(pack_route.tar_path, Model::Options{}).resolved_preprocess_plan().effective.resize;
+  require(pack_resize.enable == AutoFlag::On && pack_resize.pad_value == 0 &&
+              pack_resize.width == 640 && pack_resize.height == 640,
+          "a pack-owned image route must declare its fit with default options");
+  options = image_options_with_capacity(700, 577);
+  options.preprocess.resize.enable = AutoFlag::On;
+  Model enabled(fixture.tar_path, options);
+  require(enabled.resolved_preprocess_plan().effective.resize.pad_value == 114,
+          "explicit resize On must keep the default pad");
+  require(enabled.input_appsrc_options(false).max_width == 700,
+          "explicit resize On must keep the configured capacity");
 }
 
 // The only use of the deprecated helpers: their names must still select the legacy values.
@@ -1698,4 +2009,8 @@ RUN_TEST(
 #endif
         }
       }
+
+      check_image_route_declares_inferred_resize();
+      check_explicit_resize_off_refuses_other_sizes();
+      check_resize_inference_leaves_other_routes_alone();
     }));

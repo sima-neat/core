@@ -3441,6 +3441,12 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     if (!shape.empty())
       model_input_shapes.emplace_back(vertex, std::move(shape));
   }
+  std::vector<std::pair<std::size_t, std::pair<int, int>>> exact_frames;
+  for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
+    const auto frame = pipeline_internal::public_exact_frame_size(view, vertex);
+    if (frame.first > 0 && frame.second > 0)
+      exact_frames.emplace_back(vertex, frame);
+  }
   std::vector<std::pair<std::size_t, pipeline_internal::OrderedPublicInputContract>> ordered_inputs;
   if (!public_graph.input_route_processor_) {
     for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
@@ -3459,6 +3465,16 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
         if (vertex < runtime_nodes.size() && endpoint.node == runtime_nodes[vertex] &&
             endpoint.segment < plan->pipeline_segments.size())
           plan->pipeline_segments[endpoint.segment].stream_options.model_input_shape = shape;
+      }
+    }
+    for (const auto& [vertex, frame] : exact_frames) {
+      for (const auto& endpoint : plan->input_endpoints) {
+        if (vertex < runtime_nodes.size() && endpoint.node == runtime_nodes[vertex] &&
+            endpoint.segment < plan->pipeline_segments.size()) {
+          auto& stream_options = plan->pipeline_segments[endpoint.segment].stream_options;
+          stream_options.exact_frame_width = frame.first;
+          stream_options.exact_frame_height = frame.second;
+        }
       }
     }
     for (const auto& [vertex, contract] : ordered_inputs) {

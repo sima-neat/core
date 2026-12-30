@@ -44,6 +44,11 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Попередня обробка {#v070-preprocessing}
+
+- Model, яка приймає зображення на вході й не має жодного поля масштабування, тепер повідомляє масштабування, яке виконує її попередня обробка: `preprocess.resize.enable = Auto` визначається як центрований letterbox до розміру входу моделі із заповненням `0`. Виходи моделі не змінюються; визначений план попередньої обробки, метадані попередньої обробки та BoxDecode тепер описують цей letterbox. Для декодерів SSD у такій Model потрібен `ResizeMode::Stretch`, а `boxdecode_resize_mode = ResizeMode::Stretch` там відхиляється. Див. [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio).
+- `preprocess.resize.enable = Off` на маршруті зображень тепер приймає лише кадри розміру входу моделі, хоч би який вузол чи джерело подавало їх у Model. Збірки та надсилання кадрів інших розмірів завершуються помилкою `misconfig.input_shape` замість тихого застосування letterbox. Залиште значення `Auto`, встановіть `On` або надсилайте кадри розміру моделі.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

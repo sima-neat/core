@@ -190,9 +190,9 @@ Core automatically detects the resize target resolution from the compiled model.
 
 | Option | Meaning |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto` infers resize from the recipe. `On` requests resizing even with default settings. `Off` disables this resize request. |
+| `opt.preprocess.resize.enable` | `Auto` resizes when a resize field or the `COCO_YOLO` preset asks for it. On an image route without either, `Auto` reports the fit the Model applies anyway: a centered letterbox into the model input, padded with `0`. `On` resizes with the settings in this table. `Off` performs no resize: the Model accepts only frames of the model input size, whichever node or source feeds it. A build seed or a pushed frame of another size is refused with `misconfig.input_shape`; a source that delivers another size fails caps negotiation. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | Letterbox fill value. Defaults to `114` for a model and `0` for standalone `PreprocOptions`. For a model calibrated with black padding, leave the preset unset and set `pad_value = 0`. The `COCO_YOLO` preset forces `114`. |
+| `opt.preprocess.resize.pad_value` | Letterbox fill value. Defaults to `114` for a model and `0` for standalone `PreprocOptions`. For a model calibrated with black padding, leave the preset unset and set `pad_value = 0`. The `COCO_YOLO` preset forces `114`. With `resize.enable = Auto`, `mode = Letterbox` and `pad_value = 114` are the defaults and request nothing: the inferred letterbox pads with `0`. Set `resize.enable = On` to pad with `114`. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |
 | `opt.preprocess.resize.interpolation` | Resize sampler. Choose `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage`, or `BilinearAntialiased`. |
 

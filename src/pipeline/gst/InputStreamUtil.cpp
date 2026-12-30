@@ -2177,6 +2177,23 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
                               ": unsupported media_type: " + std::string(geometry.media_type));
 }
 
+void require_exact_frame_size(const char* where, int width, int height, int exact_width,
+                              int exact_height) {
+  if (exact_width <= 0 || exact_height <= 0 || (width == exact_width && height == exact_height))
+    return;
+  const std::string model = std::to_string(exact_width) + "x" + std::to_string(exact_height);
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
+      std::string(where) +
+          ": preprocess.resize.enable is Off, so frames must match the model input size; got a " +
+          std::to_string(width) + "x" + std::to_string(height) + " frame for a " + model +
+          " model input.",
+      {},
+      "Send " + model +
+          " frames, or leave preprocess.resize.enable at Auto (centered letterbox, padding 0) or "
+          "set it On (padding preprocess.resize.pad_value, 114 by default) to fit other sizes.");
+}
+
 namespace {
 void validate_public_geometry(const InputGeometry& geometry, const InputOptions& opt,
                               const InputStreamOptions& stream, const char* where,
@@ -2196,6 +2213,8 @@ void validate_public_geometry(const InputGeometry& geometry, const InputOptions&
         pipeline_internal::shape_limit_fix_hint(axis, actual));
   };
   if (!envelope && geometry.kind != SampleMediaKind::Encoded) {
+    require_exact_frame_size(where, dims.width, dims.height, stream.exact_frame_width,
+                             stream.exact_frame_height);
     check("width", dims.width, limit(limits.max_width, explicit_limits.max_width));
     check("height", dims.height, limit(limits.max_height, explicit_limits.max_height));
     check("depth", dims.depth, limit(limits.max_depth, explicit_limits.max_depth));

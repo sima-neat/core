@@ -44,6 +44,11 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### 전처리 {#v070-preprocessing}
+
+- 이미지 입력을 받고 크기 조정 필드를 설정하지 않은 Model은 이제 전처리가 실제로 수행하는 크기 조정을 보고합니다. `preprocess.resize.enable = Auto`는 모델 입력에 맞춘 중앙 정렬 레터박스(패딩 값 `0`)로 결정됩니다. 모델 출력은 달라지지 않으며, 확정된 전처리 계획, 전처리 메타데이터, BoxDecode가 이 레터박스를 반영합니다. 이러한 Model에서 SSD 디코더를 사용하려면 `ResizeMode::Stretch`가 필요하며, `boxdecode_resize_mode = ResizeMode::Stretch`는 거부됩니다. [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio)을 참조하세요.
+- 이미지 경로에서 `preprocess.resize.enable = Off`는 이제 어떤 노드나 소스가 Model에 공급하든 모델 입력 크기와 같은 프레임만 허용합니다. 다른 크기로 빌드하거나 푸시하면 조용히 레터박스 처리되지 않고 `misconfig.input_shape`로 실패합니다. 설정을 `Auto`로 두거나 `On`으로 설정하거나, 모델 크기의 프레임을 전송하세요.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

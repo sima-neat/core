@@ -13,6 +13,7 @@
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/contract/KernelPreparationError.h"
 #include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 
@@ -716,6 +717,15 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
 }
 
 void Preproc::apply_input_contract(const InputContract& contract, std::string* err) {
+#ifdef SIMA_NEAT_INTERNAL
+  // A Model whose resize was switched off admits one frame size, whatever feeds this stage. The
+  // refusal is the Model's, so it is thrown with its own code instead of reported through err.
+  if (opt_.model_lineage && opt_.model_lineage->preproc_exact_input_shape.size() == 2U &&
+      contract.width > 0 && contract.height > 0)
+    require_exact_frame_size("Model input", contract.width, contract.height,
+                             opt_.model_lineage->preproc_exact_input_shape[1],
+                             opt_.model_lineage->preproc_exact_input_shape[0]);
+#endif
   try {
     materialize_config_from_input_contract(contract);
     if (err) {

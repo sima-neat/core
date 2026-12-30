@@ -73,6 +73,104 @@ void require_throws_contains(const std::function<void()>& fn, const std::string&
   throw std::runtime_error(msg + " (no exception)");
 }
 
+// Options that leave resize untouched on a route whose first stage is the image Preproc.
+void check_image_route_declares_fit(const PreprocessCapabilities& caps) {
+  using Configure = std::function<void(Model::Options&)>;
+  const std::pair<const char*, Configure> routes[] = {
+      {"image kind", [](Model::Options& o) { o.preprocess.kind = InputKind::Image; }},
+      {"pack-owned image stage", [](Model::Options&) {}},
+      {"preset", [](Model::Options& o) { o.preprocess.preset = NormalizePreset::ImageNet; }},
+      {"statistics", [](Model::Options& o) { o.preprocess.normalize.has_explicit_stats = true; }},
+      {"normalize off",
+       [](Model::Options& o) {
+         o.preprocess.kind = InputKind::Image;
+         o.preprocess.normalize.enable = AutoFlag::Off;
+       }},
+      {"color format",
+       [](Model::Options& o) {
+         o.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+       }},
+      {"rescale", [](Model::Options& o) { o.preprocess.rescale_factor = 1.f / 255.f; }}};
+  for (const auto& [label, configure] : routes) {
+    Model::Options opt;
+    configure(opt);
+    const auto out = plan_preprocess(opt, caps, kImageIngress);
+    const auto& resize = out.resolved_plan.effective.resize;
+    const std::string msg = std::string("planner: an image route must declare its fit: ") + label;
+    require(out.resize_fit_inferred && !out.requires_model_sized_frames, msg);
+    require(out.resolved_plan.enabled &&
+                out.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
+            msg);
+    require(resize.enable == AutoFlag::On && resize.pad_value == 0, msg);
+    require(resize.mode == ResizeMode::Letterbox && resize.placement == LetterboxPlacement::Center,
+            msg);
+  }
+}
+
+// A requested resize keeps its own settings; 114 is its default padding.
+void check_requested_resize_is_not_inferred(const PreprocessCapabilities& caps) {
+  using Configure = std::function<void(simaai::neat::ResizeSpec&)>;
+  const std::pair<int, Configure> requests[] = {
+      {114, [](auto& r) { r.enable = AutoFlag::On; }},
+      {114, [](auto& r) { r.mode = ResizeMode::Stretch; }},
+      {50, [](auto& r) { r.pad_value = 50; }},
+      {0, [](auto& r) { r.pad_value = 0; }}};
+  for (const auto& [pad, configure] : requests) {
+    Model::Options opt;
+    opt.preprocess.kind = InputKind::Image;
+    configure(opt.preprocess.resize);
+    const auto out = plan_preprocess(opt, caps, kImageIngress);
+    const auto& resize = out.resolved_plan.effective.resize;
+    require(!out.resize_fit_inferred && !out.requires_model_sized_frames &&
+                resize.enable == AutoFlag::On && resize.pad_value == pad,
+            "planner: a requested resize must keep its settings");
+  }
+}
+
+// Only an explicit Off restricts frames to the model input size; a resize that merely resolved
+// Off (disabled plan, tensor route) does not.
+void check_explicit_resize_off_is_distinct(const PreprocessCapabilities& caps) {
+  Model::Options opt;
+  opt.preprocess.kind = InputKind::Image;
+  opt.preprocess.resize.enable = AutoFlag::Off;
+  for (const auto enable : {AutoFlag::Auto, AutoFlag::Off}) {
+    opt.preprocess.enable = enable;
+    const auto out = plan_preprocess(opt, caps, kImageIngress);
+    require(out.requires_model_sized_frames && !out.resize_fit_inferred &&
+                out.resolved_plan.effective.resize.enable == AutoFlag::Off,
+            "planner: explicit resize Off on an image route requires model-sized frames");
+  }
+
+  Model::Options transforms;
+  transforms.preprocess.kind = InputKind::Image;
+  Transform off;
+  off.type = TransformType::Resize;
+  off.resize.enable = AutoFlag::Off;
+  transforms.preprocess.transforms.push_back(off);
+  require(plan_preprocess(transforms, caps, kImageIngress).requires_model_sized_frames,
+          "planner: a Resize transform switched Off requires model-sized frames");
+
+  Model::Options disabled;
+  disabled.preprocess.kind = InputKind::Image;
+  disabled.preprocess.enable = AutoFlag::Off;
+  const auto resolved_off = plan_preprocess(disabled, caps, kImageIngress);
+  require(!resolved_off.requires_model_sized_frames && !resolved_off.resize_fit_inferred &&
+              resolved_off.resolved_plan.effective.resize.enable == AutoFlag::Off &&
+              resolved_off.resolved_plan.effective.resize.pad_value == 114,
+          "planner: resize Auto in a disabled plan resolves Off and restricts nothing");
+
+  auto tensor_caps = caps;
+  tensor_caps.tensor_auto_family = PreprocessGraphFamily::QuantTess;
+  for (const auto requested : {AutoFlag::Auto, AutoFlag::Off}) {
+    Model::Options tensor;
+    tensor.preprocess.resize.enable = requested;
+    const auto out = plan_preprocess(tensor, tensor_caps, kTensorIngress);
+    require(!out.requires_model_sized_frames && !out.resize_fit_inferred &&
+                out.resolved_plan.effective.resize.enable == AutoFlag::Off,
+            "planner: a tensor route neither infers a fit nor restricts frame sizes");
+  }
+}
+
 void invalid_preprocess_options(const PreprocessCapabilities& caps) {
   using namespace simaai::neat;
   const auto check = [&](const char* code, const char* reason, auto change) {
@@ -438,6 +536,10 @@ RUN_TEST(
                 "planner: COCO_YOLO stddev must default to 1");
       }
 
+      check_image_route_declares_fit(caps);
+      check_requested_resize_is_not_inferred(caps);
+      check_explicit_resize_off_is_distinct(caps);
+
       // The EfficientSAM3 encoder recipe in the BoxDecode reference: on image ingress,
       // normalize Auto applies the authored statistics, as enable=On does.
       {
@@ -546,7 +648,8 @@ RUN_TEST(
         }
       }
 
-      // Disabling image operations must not silently change the input contract.
+      // Disabling image operations must not silently change the input contract. The untouched
+      // resize is the route's own fit unless the whole plan is disabled.
       {
         const auto check_image = [&](auto configure, bool normalize) {
           Model::Options opt;
@@ -556,7 +659,8 @@ RUN_TEST(
           require(plan.image_preprocess_requested &&
                       plan.resolved_plan.resolved_kind == InputKind::Image &&
                       effective.color_convert.enable == AutoFlag::Off &&
-                      effective.resize.enable == AutoFlag::Off && plan.normalize == normalize,
+                      plan.resize_fit_inferred == (opt.preprocess.enable != AutoFlag::Off) &&
+                      plan.normalize == normalize,
                   "disabled operations must preserve image input and stay disabled");
         };
         check_image(
