@@ -1568,6 +1568,41 @@ void require_close_interrupts_loan_wait(bool connected, bool release_held = fals
   }
 }
 
+void require_late_release_leaves_graph_frame_queued() {
+  using namespace simaai::neat;
+  auto core = std::make_shared<runtime::RunCore>();
+  core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  core->pipeline.stream_opt.copy_output = false;
+  core->graph_execution_ = std::make_unique<runtime::ExecutionGraphRuntime>();
+  runtime::Endpoint endpoint;
+  endpoint.kind = runtime::Endpoint::Kind::GraphSink;
+  endpoint.node = 7;
+  core->graph_execution_->plan.default_output = endpoint;
+  auto sink = std::make_shared<runtime::GraphSinkQueue>();
+  core->graph_execution_->sinks[endpoint.node] = sink;
+  for (const int id : {1, 2})
+    sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(id)});
+
+  Sample held;
+  Sample next;
+  PullError error;
+  require(core->pull(0, held, &error) == PullStatus::Ok, "the first graph output must be pulled");
+  static thread_local Sample* release = nullptr;
+  release = &held;
+  {
+    const run_internal::WaitInterruptScope interrupt([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      *release = Sample{};
+    });
+    const auto late = core->pull(350, next, &error);
+    release = nullptr;
+    require(late == PullStatus::Timeout && next.tensors.empty(),
+            "a loan released after the deadline must not satisfy the expired graph pull");
+  }
+  require(core->pull(1000, next, &error) == PullStatus::Ok,
+          "the next pull must return the frame the expired graph pull left queued");
+}
+
 // The output queue of a linear Run with one zero-copy loan credit, holding these frames.
 std::shared_ptr<simaai::neat::runtime::RunCore>
 one_loan_linear_core(std::initializer_list<int> frame_ids) {
@@ -2535,6 +2570,7 @@ RUN_TEST(
       require_close_interrupts_loan_wait(false);
       require_close_interrupts_loan_wait(true);
       require_close_interrupts_loan_wait(false, true);
+      require_late_release_leaves_graph_frame_queued();
       require_fanout_export_writes_no_shared_storage();
       require_kept_projected_head_holds_only_its_credit();
       require_pre_export_holder_copy_holds_no_credit();

@@ -183,12 +183,14 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     const auto paused_at = std::chrono::steady_clock::now();
     if (!runtime::pause_before_retry(deadline))
       return false;
-    paused += std::chrono::steady_clock::now() - paused_at;
-    if (paused >= run_internal::kWaitInterruptSlice) {
-      run_internal::check_wait_interrupt();
-      paused = std::chrono::steady_clock::duration::zero();
-    }
-    return true;
+    const auto now = std::chrono::steady_clock::now();
+    paused += now - paused_at;
+    if (paused < run_internal::kWaitInterruptSlice || (deadline && now >= *deadline))
+      return true;
+    run_internal::check_wait_interrupt();
+    paused = std::chrono::steady_clock::duration::zero();
+    // A handler can release a loan or publish an output after the wait has expired.
+    return !deadline || std::chrono::steady_clock::now() < *deadline;
   };
 
   for (;;) {
@@ -256,12 +258,13 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Error;
     }
     warn_if_graph_output_loan_stalled(core, node_id, message);
-    if (timeout_ms == 0 || !pause()) {
+    const bool retry = timeout_ms != 0 && pause();
+    if (core.stop_started.load())
+      return unavailable();
+    if (!retry) {
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
     }
-    if (core.stop_started.load())
-      return unavailable();
   }
 }
 
