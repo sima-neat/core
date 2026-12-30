@@ -50,7 +50,8 @@ std::uint64_t next_realtime_frame_credit_namespace();
 bool register_realtime_frame_credit(
     std::uint64_t namespace_id, const std::string& stream_id, std::int64_t frame_id,
     const RealtimeFrameCreditLanePtr& lane,
-    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes = {});
+    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes = {},
+    std::uint64_t* admitted_namespace = nullptr);
 bool alias_registered_realtime_frame_credits(const std::vector<RealtimeFrameCredit>& credits,
                                              const Sample& sample, const char* mode);
 bool retain_registered_realtime_frame_credits(const std::vector<RealtimeFrameCredit>& credits,
@@ -62,8 +63,9 @@ bool release_registered_realtime_frame_credit(const RealtimeFrameCredit& credit,
 void release_all_registered_realtime_frame_credits(std::uint64_t namespace_id, const char* mode);
 
 bool sample_has_attached_realtime_frame_credit(const Sample& sample);
-void attach_realtime_frame_credit_to_sample(const Sample& sample,
-                                            const RealtimeFrameCredit& credit);
+void attach_realtime_frame_credit_to_sample(Sample& sample, const RealtimeFrameCredit& credit);
+// After its sink released them: a pulled Sample pushed into another Run is not admitted there.
+void detach_realtime_frame_credits(Sample& sample);
 std::vector<RealtimeFrameCredit> attached_realtime_frame_credits_from_sample(const Sample& sample);
 
 std::vector<RealtimeFrameCredit> realtime_frame_credits_for_sample(const Sample& sample);

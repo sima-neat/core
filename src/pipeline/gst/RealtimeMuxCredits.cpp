@@ -66,6 +66,11 @@ std::vector<RealtimeFrameCredit> realtime_frame_credits_for_sample(const Sample&
   };
   const bool has_stamped_latest_mux_key = collect_stamped_keys(collect_stamped_keys, sample);
   auto add_fallback_key = [&](const Sample& s) {
+    // A downstream link can rename a stream. Releasing again by public
+    // sequence could consume a sibling branch's or another Run's credit.
+    if (sample_has_attached_realtime_frame_credit(s)) {
+      return;
+    }
     add_credit(RealtimeFrameCredit{0, s.stream_id, s.frame_id, s.input_seq, s.orig_input_seq});
   };
   auto walk = [&](auto&& self, const Sample& s) -> void {

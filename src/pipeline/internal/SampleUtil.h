@@ -54,6 +54,9 @@ struct ExportedStorage {
     loan.reset();
   }
 };
+// `storage` without the realtime admissions a routed Sample carries on its own alias of it.
+const std::shared_ptr<TensorBuffer>&
+storage_without_admissions(const std::shared_ptr<TensorBuffer>& storage);
 // The shared TensorBuffer behind `storage`, which is either that buffer or an export alias of it.
 const std::shared_ptr<TensorBuffer>&
 shared_storage_of(const std::shared_ptr<TensorBuffer>& storage);

@@ -547,6 +547,125 @@ void verify_failed_thread_start_releases_callbacks() {
   link.join();
 }
 
+// A one-credit realtime link whose dispatched frames stay held downstream.
+struct HeldLink {
+  explicit HeldLink(bool start = true) {
+    simaai::neat::GraphLinkOptions options;
+    options.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
+    options.max_inflight_per_stream = 1;
+    options.max_inflight_total = 1;
+    link = std::make_unique<simaai::neat::runtime::RealtimeLatestLink>(
+        simaai::neat::runtime::DownstreamTarget{
+            simaai::neat::runtime::DownstreamTarget::Kind::PipelineInput, 0U,
+            simaai::neat::graph::kInvalidPort, 0U},
+        options, "stream0");
+    if (!start) {
+      return;
+    }
+    link->start(
+        [this](const simaai::neat::runtime::DownstreamTarget&, simaai::neat::Sample&& sample,
+               std::size_t) {
+          {
+            std::lock_guard lock(mu);
+            held.push_back(std::move(sample));
+          }
+          cv.notify_all();
+          return true;
+        },
+        [] { return false; }, [](const std::string&) {});
+  }
+  ~HeldLink() {
+    link->close();
+    link->join();
+  }
+  void offer(simaai::neat::Sample sample) {
+    require(link->offer(std::move(sample), simaai::neat::runtime::invalid_edge_index()),
+            "held link refused a frame");
+  }
+  bool dispatched(std::size_t count, std::chrono::milliseconds wait = std::chrono::seconds(2)) {
+    std::unique_lock lock(mu);
+    return cv.wait_for(lock, wait, [&] { return held.size() >= count; });
+  }
+  void release(std::size_t index) {
+    std::lock_guard lock(mu);
+    simaai::neat::pipeline_internal::release_realtime_frame_credits_for_sample(held.at(index),
+                                                                               "unit-held-link");
+  }
+  std::size_t inflight() const {
+    return link->stats().credit_inflight;
+  }
+
+  std::unique_ptr<simaai::neat::runtime::RealtimeLatestLink> link;
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<simaai::neat::Sample> held;
+};
+
+void verify_pending_frames_release_only_carried_credits() {
+  constexpr auto kQuiet = std::chrono::milliseconds(200);
+  HeldLink link;
+  link.offer(make_raw_holder_sample("stream0", 0));
+  require(link.dispatched(1), "pending replacement: first frame was not admitted");
+  const auto held_inflight = link.inflight();
+  // A restarted source offers a fresh frame 0 while the first is held, then frame 1.
+  link.offer(make_raw_holder_sample("stream0", 0));
+  link.offer(make_raw_holder_sample("stream0", 1));
+  require(!link.dispatched(2, kQuiet) && link.inflight() == held_inflight,
+          "replacing a pending frame released the held frame's admission");
+  link.release(0);
+  require(link.dispatched(2) && link.held[1].frame_id == 1,
+          "the replacement frame was not admitted after the held frame was released");
+
+  const auto inflight = link.inflight();
+  HeldLink other(/*start=*/false);
+  other.offer(make_raw_holder_sample("stream0", 1));
+  other.link->close();
+  require(link.inflight() == inflight, "closing a link released another link's admission");
+  require(!other.link->offer(make_raw_holder_sample("stream0", 1),
+                             simaai::neat::runtime::invalid_edge_index()) &&
+              link.inflight() == inflight,
+          "offering to a closed link released another link's admission");
+}
+
+void verify_sibling_branches_keep_separate_admissions() {
+  // Each branch's link admits its own copy of one decoded frame.
+  {
+    HeldLink left;
+    HeldLink right;
+    auto frame = make_raw_holder_sample("stream0", 0);
+    auto copy = frame;
+    left.offer(std::move(frame));
+    require(left.dispatched(1), "sibling admission: left frame was not admitted");
+    const auto left_inflight = left.inflight();
+    right.offer(std::move(copy));
+    require(right.dispatched(1) && right.inflight() == left_inflight,
+            "a sibling branch reused another branch's admission");
+    require(right.held[0].tensors[0].storage.get() == left.held[0].tensors[0].storage.get(),
+            "sibling branches stopped sharing the frame payload");
+    right.release(0);
+    require(left.inflight() == left_inflight, "a sibling branch released another's admission");
+  }
+  // The right branch is full, so its copy is still pending when the left admits.
+  {
+    HeldLink left;
+    HeldLink right;
+    right.offer(make_raw_holder_sample("stream0", 5));
+    require(right.dispatched(1), "sibling admission: right frame was not admitted");
+    auto frame = make_raw_holder_sample("stream0", 6);
+    auto copy = frame;
+    right.offer(std::move(copy));
+    left.offer(std::move(frame));
+    require(left.dispatched(1), "sibling admission: left frame was not admitted");
+    const auto left_inflight = left.inflight();
+    right.offer(make_raw_holder_sample("stream0", 7));
+    require(left.inflight() == left_inflight,
+            "replacing a pending sibling frame released another branch's admission");
+    right.release(0);
+    require(right.dispatched(2) && right.held[1].frame_id == 7 && left.inflight() == left_inflight,
+            "the right branch did not admit its own replacement frame");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -558,6 +677,8 @@ int main() {
     verify_callbacks_retained_until_join();
     verify_failed_thread_start_releases_callbacks();
     verify_late_credit_wake_outlives_link();
+    verify_pending_frames_release_only_carried_credits();
+    verify_sibling_branches_keep_separate_admissions();
 
     simaai::neat::GraphLinkOptions default_options;
     default_options.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;

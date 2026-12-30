@@ -6,6 +6,7 @@
 #include "internal/InputStream.h"
 #include "ExecutionGraphPlan.h"
 #include "pipeline/internal/InputRouteProcessor.h"
+#include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/Run.h"
 
 #include <opencv2/core/mat.hpp>
@@ -179,6 +180,7 @@ struct PipelineSegmentRuntime {
       std::string stream_id;
       std::string stream_label;
       std::string port_name;
+      std::shared_ptr<const std::vector<pipeline_internal::RealtimeFrameCredit>> credits;
     };
 
     std::unordered_map<IdentitySeqKey, SampleIdentity, IdentitySeqKeyHash> identity_by_input_seq;

@@ -50,6 +50,7 @@ struct RuntimeStageQueueMsg {
 struct RuntimeSinkQueueMsg {
   Sample sample;
   std::size_t edge_index = invalid_edge_index();
+  bool release_credits_on_pull = true;
 };
 
 enum class FusedEncodedOutputEnqueueResult {
@@ -127,8 +128,10 @@ inline FusedEncodedOutputEnqueueResult enqueue_graph_sink_output(GraphSinkQueue&
     return FusedEncodedOutputEnqueueResult::DroppedIncoming;
   }
   if (result == QueueOffer::ReplacedOldest) {
-    pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
-                                                                 "graph-sink-latest-replace");
+    if (evicted->release_credits_on_pull) {
+      pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
+                                                                   "graph-sink-latest-replace");
+    }
     return FusedEncodedOutputEnqueueResult::ReplacedOldest;
   }
   return FusedEncodedOutputEnqueueResult::Enqueued;

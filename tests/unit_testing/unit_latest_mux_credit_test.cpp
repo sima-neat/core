@@ -1514,12 +1514,74 @@ void test_fanout_terminal_and_drop_release_retained_credit() {
   stop_latest_mux_pipeline(&fixture);
 }
 
+void test_repeated_frame_id_admissions() {
+  using namespace simaai::neat;
+  namespace credits = pipeline_internal;
+  GraphLinkOptions options;
+  options.max_inflight_per_stream = 2;
+  options.max_inflight_total = 2;
+  const runtime::DownstreamTarget target{runtime::DownstreamTarget::Kind::PipelineInput, 0U,
+                                         graph::kInvalidPort, 0U};
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<Sample> held;
+  std::string error;
+  runtime::RealtimeLatestLink link(target, options, "camera");
+  link.start(
+      [&](const runtime::DownstreamTarget&, Sample&& sample, std::size_t) {
+        std::lock_guard lock(mu);
+        held.push_back(std::move(sample));
+        cv.notify_one();
+        return true;
+      },
+      [] { return false; },
+      [&](const std::string& message) {
+        std::lock_guard lock(mu);
+        error = message;
+        cv.notify_one();
+      });
+
+  // A decoder restart can publish frame zero while the previous frame zero
+  // is still held downstream. Wait for each dispatch to avoid pending replacement.
+  for (std::size_t count = 1; count <= 2; ++count) {
+    auto sample = make_gst_sample_backed_sample(std::nullopt);
+    sample.stream_id = "camera";
+    sample.frame_id = 0;
+    require(link.offer(std::move(sample), 0U), "repeated frame zero was refused");
+    std::unique_lock lock(mu);
+    require(cv.wait_for(lock, std::chrono::seconds(2),
+                        [&] { return held.size() == count || !error.empty(); }),
+            "repeated frame zero did not dispatch");
+    require(error.empty(), error);
+  }
+
+  const auto first = credits::attached_realtime_frame_credits_from_sample(held[0]);
+  const auto second = credits::attached_realtime_frame_credits_from_sample(held[1]);
+  require(held[0].frame_id == 0 && held[1].frame_id == 0 && held[0].stream_id == "camera" &&
+              held[1].stream_id == "camera",
+          "admission changed public source identity");
+  require(first.size() == 1 && second.size() == 1 && first.front().graph_private &&
+              second.front().graph_private,
+          "each admission must carry one private credit");
+  // Each admission holds both the per-stream and total gates.
+  require(link.stats().credit_inflight == 4, "repeated frame zero displaced a live credit");
+  credits::release_realtime_frame_credits_for_sample(held[0], "unit-restart-output");
+  require(link.stats().credit_inflight == 2, "output must release only its own admission");
+  require(!credits::release_registered_realtime_frame_credit(first.front(), "unit-replay", true) &&
+              credits::retain_registered_realtime_frame_credits(second, 1, "unit-retain-restart"),
+          "the two admissions must have distinct private keys");
+  link.close();
+  link.join();
+  require(link.stats().credit_inflight == 0, "link close left a repeated frame credit in flight");
+}
+
 } // namespace
 
 int main() {
   try {
     simaai::neat::gst_init_once();
 
+    test_repeated_frame_id_admissions();
     test_graph_scoped_encoded_output_retains_au_and_timing_zero_copy();
     test_graph_scoped_encoded_output_owned_copy_releases_source();
     test_graph_scoped_encoded_output_queue_overflow_policy();
@@ -1578,15 +1640,13 @@ int main() {
             "attached graph realtime credit should be discoverable from TensorBuffer sidecar");
     credits =
         simaai::neat::pipeline_internal::realtime_frame_credits_for_sample(sidecar_credit_sample);
-    require(credits.size() == 2U,
-            "attached graph credit should be collected once plus the public fallback credit");
+    require(credits.size() == 1U,
+            "a private credit must suppress the public fallback after a stream rename");
     require(credits[0].namespace_id == 5678U,
             "attached graph credit should preserve private namespace");
     require(credits[0].stream_id == "attached-stream",
             "attached graph credit should preserve stream id");
     require(credits[0].frame_id == 99, "attached graph credit should preserve frame id");
-    require(credits[1].namespace_id == 0U,
-            "attached-credit sample should still expose public fallback release key");
 
     simaai::neat::Sample stamped_sidecar_sample =
         make_gst_sample_backed_sample(MuxLoanKey{1235, "mux-stream-b", 43});

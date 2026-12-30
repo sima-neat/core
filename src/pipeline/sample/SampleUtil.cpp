@@ -40,11 +40,35 @@ namespace simaai::neat::pipeline_internal {
 
 const char* storage_kind_name(simaai::neat::StorageKind kind);
 
+namespace {
+
+// Realtime admissions belong to the routed Sample, not to the shared payload: a sibling branch
+// that copied the frame before this one was admitted must neither see nor release them.
+struct AdmittedStorage {
+  std::shared_ptr<TensorBuffer> storage;
+  std::vector<RealtimeFrameCredit> credits;
+  void operator()(TensorBuffer* /*alias*/) noexcept {
+    storage.reset();
+  }
+};
+
+} // namespace
+
+const std::shared_ptr<TensorBuffer>&
+storage_without_admissions(const std::shared_ptr<TensorBuffer>& storage) {
+  const auto* admitted = std::get_deleter<AdmittedStorage>(storage);
+  return admitted && admitted->storage ? storage_without_admissions(admitted->storage) : storage;
+}
+
 const std::shared_ptr<TensorBuffer>&
 shared_storage_of(const std::shared_ptr<TensorBuffer>& storage) {
-  const auto* exported = std::get_deleter<ExportedStorage>(storage);
-  return exported && exported->storage ? exported->storage : storage;
+  const auto& unadmitted = storage_without_admissions(storage);
+  const auto* exported = std::get_deleter<ExportedStorage>(unadmitted);
+  return exported && exported->storage ? exported->storage : unadmitted;
 }
+
+void collect_attached_realtime_frame_credits_from_tensor(const Tensor& tensor,
+                                                         std::vector<RealtimeFrameCredit>* out);
 
 namespace {
 
@@ -89,7 +113,6 @@ struct TensorBufferRuntimeSidecar {
   bool has_producer_stream_lifetime = false;
   std::weak_ptr<void> producer_stream_lifetime;
   std::weak_ptr<void> zero_copy_loan;
-  std::vector<RealtimeFrameCredit> realtime_frame_credits;
 };
 
 std::mutex& tensor_buffer_sidecar_mutex() {
@@ -2845,7 +2868,8 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
       return;
     }
     const auto& shared = shared_storage_of(tensor.storage);
-    const auto* exported = std::get_deleter<ExportedStorage>(tensor.storage);
+    const auto* exported =
+        std::get_deleter<ExportedStorage>(storage_without_admissions(tensor.storage));
     const void* carried = exported ? exported->loan.get() : nullptr;
     auto it = std::find_if(exports.begin(), exports.end(),
                            [&](const Export& e) { return e.storage == shared; });
@@ -2924,9 +2948,20 @@ bool attach_zero_copy_loan_to_sample(Sample& sample, const HolderLoanGatePtr& ga
       attach_zero_copy_loan_weak_to_gst_sample_local(gst_sample, e.loan);
     }
   }
-  for (const auto& [tensor, index] : tensors) {
-    if (exports[index].alias) {
-      tensor->storage = exports[index].alias;
+  // The export keeps the Sample's realtime admissions until its sink releases them.
+  std::vector<std::shared_ptr<TensorBuffer>> exported(tensors.size());
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    const auto& alias = exports[tensors[i].second].alias;
+    std::vector<RealtimeFrameCredit> credits;
+    collect_attached_realtime_frame_credits_from_tensor(*tensors[i].first, &credits);
+    exported[i] = !alias || credits.empty()
+                      ? alias
+                      : std::shared_ptr<TensorBuffer>(alias.get(),
+                                                      AdmittedStorage{alias, std::move(credits)});
+  }
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    if (exported[i]) {
+      tensors[i].first->storage = std::move(exported[i]);
     }
   }
   return true;
@@ -3046,16 +3081,14 @@ void add_realtime_credit_dedup(std::vector<RealtimeFrameCredit>* out,
 
 void collect_attached_realtime_frame_credits_from_tensor(const Tensor& tensor,
                                                          std::vector<RealtimeFrameCredit>* out) {
-  if (!out || !tensor.storage) {
+  if (!out) {
     return;
   }
-  std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-  const auto* sidecar = tensor_buffer_sidecar_locked(tensor.storage, /*create=*/false);
-  if (!sidecar) {
-    return;
-  }
-  for (const auto& credit : sidecar->realtime_frame_credits) {
-    add_realtime_credit_dedup(out, credit);
+  for (const auto* admitted = std::get_deleter<AdmittedStorage>(tensor.storage); admitted;
+       admitted = std::get_deleter<AdmittedStorage>(admitted->storage)) {
+    for (const auto& credit : admitted->credits) {
+      add_realtime_credit_dedup(out, credit);
+    }
   }
 }
 
@@ -3075,19 +3108,20 @@ void collect_attached_realtime_frame_credits_from_sample(const Sample& sample,
   }
 }
 
-void attach_realtime_frame_credit_to_tensor(const Tensor& tensor,
-                                            const RealtimeFrameCredit& credit) {
+void attach_realtime_frame_credit_to_tensor(Tensor& tensor, const RealtimeFrameCredit& credit) {
   if (!tensor.storage || !realtime_credit_valid_for_sidecar(credit)) {
     return;
   }
   RealtimeFrameCredit graph_credit = credit;
   graph_credit.graph_private = true;
-  std::lock_guard<std::mutex> lock(tensor_buffer_sidecar_mutex());
-  auto* sidecar = tensor_buffer_sidecar_locked(tensor.storage, /*create=*/true);
-  if (!sidecar) {
-    return;
+  std::vector<RealtimeFrameCredit> carried;
+  collect_attached_realtime_frame_credits_from_tensor(tensor, &carried);
+  const auto count = carried.size();
+  add_realtime_credit_dedup(&carried, graph_credit);
+  if (carried.size() != count) {
+    tensor.storage = std::shared_ptr<TensorBuffer>(tensor.storage.get(),
+                                                   AdmittedStorage{tensor.storage, {graph_credit}});
   }
-  add_realtime_credit_dedup(&sidecar->realtime_frame_credits, graph_credit);
 }
 
 std::vector<RealtimeFrameCredit> attached_realtime_frame_credits_from_sample(const Sample& sample) {
@@ -3100,19 +3134,30 @@ bool sample_has_attached_realtime_frame_credit(const Sample& sample) {
   return !attached_realtime_frame_credits_from_sample(sample).empty();
 }
 
-void attach_realtime_frame_credit_to_sample(const Sample& sample,
-                                            const RealtimeFrameCredit& credit) {
+void attach_realtime_frame_credit_to_sample(Sample& sample, const RealtimeFrameCredit& credit) {
   if (!realtime_credit_valid_for_sidecar(credit)) {
     return;
   }
   if (sample.tensor.has_value()) {
     attach_realtime_frame_credit_to_tensor(*sample.tensor, credit);
   }
-  for (const auto& tensor : sample.tensors) {
+  for (auto& tensor : sample.tensors) {
     attach_realtime_frame_credit_to_tensor(tensor, credit);
   }
-  for (const auto& field : sample.fields) {
+  for (auto& field : sample.fields) {
     attach_realtime_frame_credit_to_sample(field, credit);
+  }
+}
+
+void detach_realtime_frame_credits(Sample& sample) {
+  if (sample.tensor.has_value()) {
+    sample.tensor->storage = storage_without_admissions(sample.tensor->storage);
+  }
+  for (auto& tensor : sample.tensors) {
+    tensor.storage = storage_without_admissions(tensor.storage);
+  }
+  for (auto& field : sample.fields) {
+    detach_realtime_frame_credits(field);
   }
 }
 

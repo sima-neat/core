@@ -549,7 +549,11 @@ struct Sample {
   /// @deprecated Use `payload_tag`. Kept for transition.
   std::string format;
 
-  int64_t frame_id = -1;    ///< Source-assigned frame ID, when carried.
+  /// Source IDs can restart within a Run (for example after a decoder restart or flush),
+  /// restart with each Run, and repeat across sources. Use the output name or a distinct
+  /// GraphLinkOptions::stream_id with frame_id. A source probe assigns a process-wide counter
+  /// when needed; app-supplied samples without an ID use -1.
+  int64_t frame_id = -1;
   std::string stream_id;    ///< Stream identifier (multi-stream pipelines).
   std::string stream_label; ///< Human-readable stream label.
   std::string port_name;    ///< Ingress port name (multi-input models).

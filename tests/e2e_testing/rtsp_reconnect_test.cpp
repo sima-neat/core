@@ -218,6 +218,41 @@ void check_open_ended_playback(int interval) {
   }
 }
 
+void check_decoded_frame_ids_after_reconnect() {
+  Publisher publisher;
+  publisher.start("smpte",
+                  "( videotestsrc is-live=true num-buffers=15 ! "
+                  "video/x-raw,format=I420,width=640,height=384,framerate=15/1 ! "
+                  "valve name=gate ! openh264enc ! h264parse ! "
+                  "rtph264pay config-interval=-1 name=pay0 pt=96 )",
+                  15);
+  nodes::groups::RtspEncodedInputOptions options;
+  options.url = publisher.url();
+  options.source_fps = 15;
+  options.fallback_h264_width = 640;
+  options.fallback_h264_height = 384;
+  options.reconnect_interval_sec = 1;
+  options.reconnect_attempts = 2;
+  Graph graph;
+  graph.add(nodes::groups::RtspEncodedInput(options).set_name("src7"));
+  graph.add(nodes::SimaDecode({.dec_width = 640, .dec_height = 384, .dec_fps = 15}));
+  graph.add(nodes::Output("decoded", OutputOptions::EveryFrame()));
+  Run run = graph.build();
+  // A live publisher ends each session after 15 frames. Pull beyond the first
+  // session, allowing a decoder reset to restart its own sequence at zero.
+  auto previous = frame(run, "decoded").frame_id;
+  require(previous == 0, "first RTSP decoder frame did not start at zero");
+  for (int i = 1; i < 18; ++i) {
+    const auto id = frame(run, "decoded").frame_id;
+    require(id > previous || (id == 0 && previous > 0 && publisher.connections() >= 2),
+            "invalid RTSP frame sequence around reconnect");
+    previous = id;
+  }
+  transition(run, SourceStatus::Reconnecting);
+  transition(run, SourceStatus::Recovered);
+  require(publisher.connections() >= 2, "decoded frames did not span two RTSP sessions");
+}
+
 void check_queued_recording(const Publisher& publisher, int frame_count) {
   Graph graph;
   Graph consumer("consumer");
@@ -362,6 +397,7 @@ int main() {
     std::cout << "phase=open-ended-playback\n" << std::flush;
     check_open_ended_playback(0);
     check_open_ended_playback(10);
+    check_decoded_frame_ids_after_reconnect();
     std::cout << "phase=finite-playback\n" << std::flush;
     check_finite_playback(0);
     check_finite_playback(30);

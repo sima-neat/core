@@ -60,7 +60,8 @@ def test_installed_pyneat_exposes_camera_input() -> None:
 
 @pytest.mark.mipi_camera
 @_hardware_only
-def test_camera_input_output_smoke() -> None:
+@pytest.mark.parametrize("with_model", [False, True], ids=["camera", "camera_model"])
+def test_camera_input_output_smoke(with_model: bool) -> None:
   pyneat = _require_pyneat()
 
   camera = pyneat.CameraInputOptions()
@@ -74,13 +75,38 @@ def test_camera_input_output_smoke() -> None:
 
   graph = pyneat.Graph("mipi_camera_output_smoke")
   graph.add(pyneat.nodes.camera_input(camera))
-  graph.add(pyneat.nodes.output("frames"))
+  if with_model:
+    if not MODEL:
+      pytest.skip("set SIMA_NEAT_TUTORIAL_MODEL_MIPI to run the camera model tutorial")
+    spec = importlib.util.spec_from_file_location("tutorial_023", TUTORIAL)
+    assert spec is not None and spec.loader is not None
+    tutorial = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tutorial)
+    options = tutorial.model_options_for_camera(camera, pyneat.BoxDecodeType.Unspecified)
+    model = pyneat.Model(MODEL, options)
+    route = pyneat.ModelRouteOptions()
+    route.include_input = False
+    route.include_output = True
+    route.upstream_name = camera.buffer_name
+    route.buffer_name = camera.buffer_name
+    route.name_suffix = "_camera0"
+    route.advanced_execution.preprocess_target = "DSP"
+    graph.add(model.graph(route))
+  else:
+    graph.add(pyneat.nodes.output("frames"))
 
   run = graph.build()
-  sample = run.pull(timeout_ms=int(PULL_TIMEOUT_MS))
-  assert sample is not None, f"camera output timed out; last_error={run.last_error()}"
-  tensors = list(sample.tensors)
-  assert tensors, "camera output sample did not contain tensors"
+  try:
+    previous_id = -1
+    for _ in range(3):
+      sample = run.pull(timeout_ms=int(PULL_TIMEOUT_MS))
+      assert sample is not None, f"camera output timed out; last_error={run.last_error()}"
+      assert list(sample.tensors), "camera output sample did not contain tensors"
+      assert sample.frame_id > previous_id
+      previous_id = sample.frame_id
+      del sample
+  finally:
+    run.close()
 
 
 def _run_tutorial(decode: str) -> subprocess.CompletedProcess[str]:

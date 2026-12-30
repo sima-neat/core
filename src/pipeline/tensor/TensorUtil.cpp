@@ -2168,8 +2168,9 @@ simaai::neat::Tensor tensor_view_from_sample_segment(const simaai::neat::Tensor&
   if (keep_holder && ref.storage && ref.storage->kind == simaai::neat::StorageKind::GstSample &&
       ref.storage->holder) {
     // A view of an exported tensor keeps that export (and its loan), not only the bare holder.
-    shared_holder = std::get_deleter<ExportedStorage>(ref.storage)
-                        ? std::shared_ptr<void>(ref.storage, ref.storage->holder.get())
+    const auto& exported = storage_without_admissions(ref.storage);
+    shared_holder = std::get_deleter<ExportedStorage>(exported)
+                        ? std::shared_ptr<void>(exported, ref.storage->holder.get())
                         : ref.storage->holder;
   }
   int selected_memory_index = fallback_memory_index;
