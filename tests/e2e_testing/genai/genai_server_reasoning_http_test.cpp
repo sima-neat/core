@@ -252,6 +252,29 @@ void exercise_model(const std::filesystem::path& model_dir) {
           "unexpected tool arguments");
   require_no_markers(tool_response.dump());
 
+  // The same request on the Ollama route: arguments as a JSON object, content an empty string.
+  Json ollama_tool_request = tool_request;
+  ollama_tool_request.erase("enable_thinking");
+  ollama_tool_request["think"] = true;
+  const Json ollama_tool_response = post_json(port, "/api/chat", ollama_tool_request);
+  const auto& ollama_tool_message = ollama_tool_response.at("message");
+  require(ollama_tool_response.at("done_reason") == "tool_calls",
+          "Ollama tool call done reason mismatch");
+  require(!ollama_tool_message.at("thinking").get<std::string>().empty(),
+          "Ollama tool-call thinking output is empty");
+  require(ollama_tool_message.at("tool_calls").size() == 1U, "expected one Ollama tool call");
+  const auto& ollama_function = ollama_tool_message.at("tool_calls").at(0).at("function");
+  require(ollama_function.at("name") == "get_temperature", "unexpected Ollama tool name");
+  require(ollama_function.at("arguments").is_object(),
+          "Ollama tool-call arguments must be a JSON object, got " + ollama_tool_message.dump());
+  require(ollama_function.at("arguments").value("city", "") == "Berlin",
+          "unexpected Ollama tool arguments");
+  const auto& ollama_call = ollama_tool_message.at("tool_calls").at(0);
+  require(!ollama_call.contains("id") && !ollama_call.contains("type"),
+          "Ollama tool call must carry no id or type, got " + ollama_call.dump());
+  require(ollama_tool_message.at("content") == "", "Ollama tool-call content must be empty");
+  require_no_markers(ollama_tool_response.dump());
+
   server.stop();
 }
 

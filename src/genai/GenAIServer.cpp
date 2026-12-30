@@ -371,13 +371,48 @@ std::string choice_finish_reason(const std::string& finish_reason) {
   return finish_reason.empty() ? "stop" : finish_reason;
 }
 
+nlohmann::json openai_tool_calls_to_ollama(const Json& tool_calls) {
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& tool_call : tool_calls) {
+    if (!tool_call.contains("function") || !tool_call.at("function").is_object()) {
+      continue;
+    }
+    const auto& fn = tool_call.at("function");
+    nlohmann::json args = nlohmann::json::object();
+    if (fn.contains("arguments")) {
+      const auto& value = fn.at("arguments");
+      if (value.is_object()) {
+        args = value;
+      } else if (value.is_string()) {
+        try {
+          args = nlohmann::json::parse(value.get_ref<const std::string&>());
+        } catch (const nlohmann::json::exception&) {
+          args = nlohmann::json::object();
+        }
+      }
+    }
+    out.push_back({{"function",
+                    {{"name", fn.value("name", std::string{})}, {"arguments", std::move(args)}}}});
+  }
+  return out;
+}
+
+// Shared by the streaming and non-streaming /api/chat replies so their tool calls match:
+// Ollama expects an empty "content" string and "arguments" as a JSON object.
+nlohmann::json ollama_tool_call_message(const Json& tool_calls) {
+  nlohmann::json message = {{"role", "assistant"}, {"content", ""}};
+  message["tool_calls"] = openai_tool_calls_to_ollama(tool_calls);
+  return message;
+}
+
 nlohmann::json chat_message_response(const GenerationResult& result, bool ollama = false) {
-  nlohmann::json message = {{"role", "assistant"}};
-  if (!result.tool_calls.empty()) {
-    message["content"] = nullptr;
-    message["tool_calls"] = result.tool_calls;
+  nlohmann::json message;
+  if (result.tool_calls.empty()) {
+    message = {{"role", "assistant"}, {"content", result.text}};
+  } else if (ollama) {
+    message = ollama_tool_call_message(result.tool_calls);
   } else {
-    message["content"] = result.text;
+    message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", result.tool_calls}};
   }
   if (!result.reasoning.empty()) {
     message[ollama ? "thinking" : "reasoning_content"] = result.reasoning;
@@ -466,31 +501,6 @@ std::string chat_tool_call_chunk(const std::string& model_name, const std::strin
   chunk["choices"] = nlohmann::json::array(
       {{{"index", 0}, {"delta", {{"tool_calls", delta_tool_calls}}}, {"finish_reason", nullptr}}});
   return "data: " + chunk.dump() + "\n\n";
-}
-
-Json openai_tool_calls_to_ollama(const Json& tool_calls) {
-  Json out = Json::array();
-  for (const auto& tool_call : tool_calls) {
-    if (!tool_call.contains("function") || !tool_call.at("function").is_object()) {
-      continue;
-    }
-    const auto& fn = tool_call.at("function");
-    Json args = Json::object();
-    if (fn.contains("arguments")) {
-      const auto& value = fn.at("arguments");
-      if (value.is_object()) {
-        args = value;
-      } else if (value.is_string()) {
-        try {
-          args = nlohmann::json::parse(value.get<std::string>());
-        } catch (const nlohmann::json::exception&) {
-          args = Json::object();
-        }
-      }
-    }
-    out.push_back({{"function", {{"name", fn.value("name", std::string{})}, {"arguments", args}}}});
-  }
-  return out;
 }
 
 std::string completion_chunk(const std::string& model_name, const std::string& completion_id,
@@ -1575,60 +1585,57 @@ struct GenAIServer::Impl {
   void handle_ollama_chat_stream(httplib::Response& res, std::string model_name,
                                  std::shared_ptr<GenAIModel> model, GenerationRequest request) {
     res.set_header("Cache-Control", "no-cache");
-    res.set_chunked_content_provider("application/x-ndjson", [this,
-                                                              model_name = std::move(model_name),
-                                                              model = std::move(model),
-                                                              request = std::move(request)](
-                                                                 std::size_t,
-                                                                 httplib::DataSink& sink) mutable {
-      try {
-        internal::ActiveStreams::Registration active_stream{active_streams, model_name};
-        if (!active_stream)
-          return finish_sink(sink, ollama_chat_line(model_name, "", true, "interrupted"));
-        auto stream = model->stream(request);
-        active_stream.attach(stream.get_stop_source());
-        Json pending_tool_calls = nullptr;
-        for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
-          if (sample->is_final) {
-            if (!pending_tool_calls.is_null()) {
-              nlohmann::json body;
-              body["model"] = model_name;
-              body["message"] = {{"role", "assistant"},
-                                 {"content", ""},
-                                 {"tool_calls", openai_tool_calls_to_ollama(pending_tool_calls)}};
-              body["done"] = true;
-              body["done_reason"] = choice_finish_reason(sample->finish_reason);
-              add_cache_metrics(body, sample->metrics);
-              if (sample->metrics.time_to_first_token_s > 0.0) {
-                body["ttft"] = sample->metrics.time_to_first_token_s;
+    res.set_chunked_content_provider(
+        "application/x-ndjson",
+        [this, model_name = std::move(model_name), model = std::move(model),
+         request = std::move(request)](std::size_t, httplib::DataSink& sink) mutable {
+          try {
+            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+            if (!active_stream)
+              return finish_sink(sink, ollama_chat_line(model_name, "", true, "interrupted"));
+            auto stream = model->stream(request);
+            active_stream.attach(stream.get_stop_source());
+            Json pending_tool_calls = nullptr;
+            for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
+              if (sample->is_final) {
+                if (!pending_tool_calls.is_null()) {
+                  nlohmann::json body;
+                  body["model"] = model_name;
+                  body["message"] = ollama_tool_call_message(pending_tool_calls);
+                  body["done"] = true;
+                  body["done_reason"] = choice_finish_reason(sample->finish_reason);
+                  add_cache_metrics(body, sample->metrics);
+                  if (sample->metrics.time_to_first_token_s > 0.0) {
+                    body["ttft"] = sample->metrics.time_to_first_token_s;
+                  }
+                  if (sample->metrics.tokens_per_second > 0.0) {
+                    body["tps"] = sample->metrics.tokens_per_second;
+                  }
+                  if (sample->metrics.generated_tokens > 0U) {
+                    body["eval_count"] = sample->metrics.generated_tokens;
+                  }
+                  return finish_sink(sink, body.dump() + "\n");
+                }
+                return finish_sink(sink,
+                                   ollama_chat_line(model_name, "", true,
+                                                    choice_finish_reason(sample->finish_reason),
+                                                    sample->metrics));
               }
-              if (sample->metrics.tokens_per_second > 0.0) {
-                body["tps"] = sample->metrics.tokens_per_second;
+              if (!sample->tool_calls.empty()) {
+                pending_tool_calls = std::move(sample->tool_calls);
+                continue;
               }
-              if (sample->metrics.generated_tokens > 0U) {
-                body["eval_count"] = sample->metrics.generated_tokens;
-              }
-              return finish_sink(sink, body.dump() + "\n");
+              const bool reasoning = !sample->reasoning.empty();
+              if (!write_sink(sink, ollama_chat_line(
+                                        model_name, reasoning ? sample->reasoning : sample->text,
+                                        false, std::nullopt, sample->metrics, reasoning)))
+                return false;
             }
-            return finish_sink(sink, ollama_chat_line(model_name, "", true,
-                                                      choice_finish_reason(sample->finish_reason),
-                                                      sample->metrics));
+            return finish_sink(sink, ollama_chat_line(model_name, "", true, "stop"));
+          } catch (const std::exception& e) {
+            return finish_sink(sink, ollama_stream_error(e));
           }
-          if (!sample->tool_calls.empty()) {
-            pending_tool_calls = sample->tool_calls;
-            continue;
-          }
-          const bool reasoning = !sample->reasoning.empty();
-          if (!write_sink(sink,
-                          ollama_chat_line(model_name, reasoning ? sample->reasoning : sample->text,
-                                           false, std::nullopt, sample->metrics, reasoning)))
-            return false;
-        }
-        return finish_sink(sink, ollama_chat_line(model_name, "", true, "stop"));
-      } catch (const std::exception& e) {
-        return finish_sink(sink, ollama_stream_error(e));
-      }
-    });
+        });
   }
 
   void handle_ollama_generate_stream(httplib::Response& res, std::string model_name,
