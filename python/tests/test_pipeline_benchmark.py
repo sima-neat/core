@@ -119,6 +119,46 @@ def test_stateful_sequence_matches_manual_run():
   assert resets
 
 
+def test_reset_replaces_the_state_object():
+  # As a streaming speech model: infer() updates the state it is given and returns only the text,
+  # and a new state ends the previous recording.
+  class Stream:
+    active = None
+
+    def new_state(self):
+      self.active = {"heard": []}
+      return self.active
+
+    def infer(self, window, state):
+      if state is not self.active:
+        raise ValueError("the state belongs to an earlier recording")
+      state["heard"].append(window)
+      return "".join(state["heard"])
+
+  stream = Stream()
+  current = {"state": stream.new_state()}
+  texts = {True: [], False: []}
+
+  def transcribe(window):
+    return stream.infer(window, current["state"])
+
+  def record(text):
+    texts[in_latency_pass()].append(text)
+    return text
+
+  def reset():
+    current["state"] = stream.new_state()
+
+  options = quick_options([["a", "b"], ["c", "d", "e"]], num_samples=10)
+  options.reset = reset
+  pyneat.benchmark_pipeline([("transcribe", transcribe), ("record", record)], options)
+
+  expected = ["a", "ab", "c", "cd", "cde"]
+  for seen in texts.values():
+    assert len(seen) >= 10
+    assert seen == [expected[i % 5] for i in range(len(seen))]
+
+
 def test_thread_local_state_lasts_for_the_whole_pass():
   # Each stage keeps a cache in threading.local(), as code that runs on its own thread does.
   initialised = {True: [], False: []}

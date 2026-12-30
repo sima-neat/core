@@ -1070,14 +1070,17 @@ input in place; copy it first. Each list in `sequences` is one recording,
 replayed in order. After the last list, the benchmark starts again at the first. For a pipeline
 that carries state, such as a tracker or a streaming speech model, set `reset` to put the state
 back to its start. It runs before each pass and before each recording, with nothing in the
-pipeline, so both passes start from the same state:
+pipeline, so both passes start from the same state. Here `infer` updates the state it is given, and
+`transcribe` is the stage:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 options.sequences = {first_recording_windows, second_recording_windows};
-options.reset = [&] { stream_state = initial_state(); };
+auto state = stream.new_state();
+const auto transcribe = [&](simaai::neat::Sample window) { return stream.infer(window, state); };
+options.reset = [&] { state = stream.new_state(); };
 ```
 
 </CodeTab>
@@ -1088,8 +1091,7 @@ options.sequences = [first_recording_windows, second_recording_windows]
 current = {"state": stream.new_state()}
 
 def transcribe(window):
-    text, current["state"] = stream.infer(window, current["state"])
-    return text
+    return stream.infer(window, current["state"])
 
 def reset():
     current["state"] = stream.new_state()
@@ -1104,6 +1106,8 @@ options.reset = reset
   If a later stage updates it, the next input can still read the old state.
 - Each stage is called once for every input, in input order, and never by two threads at the same
   time. In the throughput pass the threads differ from the calling thread.
+- Up to four items wait between two stages. A stage that finds no room holds one more result until
+  there is room.
 - In a long measurement, `fps` cannot stay above 1000 divided by the time of the slowest stage in
   milliseconds. A stage that calls `runner.run(...)` keeps one input in the model until its result
   is ready, so the whole call counts. A short measurement can read higher, because inputs that were
@@ -1122,8 +1126,9 @@ options.reset = reset
   that waits for output buffers your code still holds ends only at its timeout. For the `run` of a
   `Graph`, call `run.stop()`, which ends both.
 - Give every `pull(...)` and `run(...)` a timeout. Neither `cancel` nor Ctrl+C can interrupt a
-  stage that never returns. `push(...)` has no timeout, so a pipeline with a `push` stage needs
-  `cancel`.
+  stage that never returns. `push(...)` takes no timeout: on a model runner it can wait without
+  limit, and on the `run` of a `Graph` it can time out and return false. A pipeline with a `push`
+  stage needs `cancel`.
 - Python stages hold the GIL only while they run. Pure-Python CPU work in several stages still
   takes turns on the GIL, as it would in your own threads, so `fps` can be lower than 1000 divided
   by `latency_ms`.

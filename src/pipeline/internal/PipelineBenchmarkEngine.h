@@ -98,13 +98,14 @@ public:
     return !aborted_;
   }
 
-  /// Empty when the producer closed and nothing is left, or when the pass failed.
-  std::optional<Item> take() {
+  /// Empty when the producer closed and nothing is left, or when the pass failed. `failed` is set
+  /// before the queues are aborted one by one.
+  std::optional<Item> take(const std::atomic<bool>& failed) {
     std::optional<Item> item;
     {
       std::unique_lock lock(mu_);
       ready_.wait(lock, [&] { return !items_.empty() || closed_ || aborted_; });
-      if (aborted_ || items_.empty())
+      if (failed || aborted_ || items_.empty())
         return std::nullopt;
       item.emplace(std::move(items_.front()));
       items_.pop_front();
@@ -226,12 +227,12 @@ struct NoThreadScope {};
 template <class Item, class ThreadScope>
 void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
                      const std::vector<std::vector<Item>>& sequences,
-                     const PipelineBenchmarkOptions& options, PipelineBenchmarkTimes& times) {
+                     const PipelineBenchmarkOptions& options, PipelineBenchmarkTimes& times,
+                     TelemetryMonitor monitor = {}) {
   const std::size_t stage_count = runs.size();
   const std::int64_t warmup = options.warmup_samples;
   const auto min_duration = std::chrono::milliseconds(options.min_duration_ms);
   std::vector<Handoff<Item>> handoffs(stage_count);
-  TelemetryMonitor monitor;
   internal::TelemetryMonitorAccess::prepare_benchmark(monitor);
 
   std::mutex mu;
@@ -240,7 +241,8 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   std::exception_ptr error;   // First failure; guarded by `mu`.
   bool aborted = false;       // The waiting items of a failed pass are released; guarded by `mu`.
   bool drained = false;       // The last stage finished every input; guarded by `mu`.
-  std::atomic<bool> stop{false};
+  std::atomic<bool> failed{false}; // Set with `error`.
+  std::atomic<bool> stop{false};   // Feed no more inputs.
   // Written by the last stage thread, or before the first input without warm-up; read after join.
   Clock::time_point window_start;
   Clock::time_point window_end;
@@ -252,6 +254,7 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
       if (error)
         return; // The first failure does the rest.
       error = std::move(failure);
+      failed = true;
       stop = true;
     }
     for (auto& handoff : handoffs)
@@ -268,7 +271,7 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   const auto run_stage = [&](std::size_t s) {
     [[maybe_unused]] ThreadScope scope;
     try {
-      while (auto item = handoffs[s].take()) {
+      while (auto item = handoffs[s].take(failed)) {
         Item out = (*runs[s])(std::move(*item));
         item.reset();
         if (!handoffs[s + 1].put(std::move(out)))
@@ -286,7 +289,7 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
       const std::size_t s = stage_count - 1;
       std::int64_t done = 0;
       bool window_open = warmup == 0;
-      while (auto item = handoffs[s].take()) {
+      while (auto item = handoffs[s].take(failed)) {
         {
           Item result = (*runs[s])(std::move(*item));
           const auto now = Clock::now();
@@ -297,14 +300,17 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
           } else if (window_open && done > warmup) {
             ++counted;
             if (counted >= options.num_samples && now - window_start >= min_duration) {
-              window_end = now;
+              // Seal first, so that no sample from after the fps window counts.
               internal::TelemetryMonitorAccess::seal_benchmark(monitor);
+              window_end = Clock::now();
               window_open = false;
               stop = true;
+              // Read the last samples now: Sentinel's cache may drop them during a long drain.
+              times.telemetry = monitor.stop();
             }
           }
           item.reset();
-        } // The result is released after the time stamp and before it counts as completed.
+        } // The result is released after the window decision and before it counts as completed.
         {
           std::lock_guard lock(mu);
           ++completed;
@@ -354,12 +360,11 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   }
 
   // A stage can still fail on the last inputs, so decide about `cancel` only after the drain. After
-  // a failure, wait until no item is left that could start another stage call.
-  bool failed = false;
+  // a failure, wait until every queue is empty and closed to new items. A stage that took its item
+  // before the failure may still be running it; `cancel` is there to end that call.
   {
     std::unique_lock lock(mu);
     progressed.wait(lock, [&] { return error ? aborted : drained; });
-    failed = error != nullptr;
   }
   if (failed && options.cancel) {
     try {
@@ -375,7 +380,6 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
 
   times.throughput_samples = counted;
   times.throughput_duration_ms = elapsed_ms(window_start, window_end);
-  times.telemetry = monitor.stop();
 }
 
 } // namespace pipeline_benchmark_detail

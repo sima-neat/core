@@ -49,8 +49,9 @@ struct PipelineBenchmarkOptions {
   /// waiting `push()` return false, and a waiting `pull()` return once the inputs already pushed
   /// are done. A `pull()` that waits for output buffers the application still holds ends only at
   /// its timeout. For the `Run` of a `Graph`, `Run::stop()` ends both. A stage that never returns
-  /// cannot be interrupted, so give every `pull()` and `run()` a timeout. `push()` has none: a
-  /// pipeline with a `push()` stage needs `cancel`.
+  /// cannot be interrupted, so give every `pull()` and `run()` a timeout. `push()` takes no
+  /// timeout: on a `Model::Runner` it can wait without limit, on the `Run` of a `Graph` it can time
+  /// out and return false. A pipeline with a `push()` stage needs `cancel`.
   std::function<void()> cancel;
 };
 
@@ -62,18 +63,19 @@ struct PipelineBenchmarkOptions {
  * the time inside each stage for the same results; the stage means add up to `latency_ms`.
  *
  * The throughput pass runs each stage on its own thread, one call at a time, with up to four
- * finished items waiting for the next stage, so stages work on different inputs at once. Over a
- * long window, `fps` cannot stay above one result per call of the slowest stage. A short window can
- * read higher, because inputs that were already partly processed when it opened also finish in it.
- * A stage that calls `Runner::run()` keeps one input in the model. A `push()` stage followed by a
- * `pull()` stage keeps up to six with the default `RunOptions::queue_depth`. With a smaller one, or
- * when stages pass on the runner's own output buffers, fewer fit and `fps` can read low. `fps`
- * counts each final result once, from the last warm-up result (without warm-up, from the first
- * input) to the result that completes the pass. Inputs still in the pipeline then are finished but
- * not counted, so every stage is called once for every input. A stage must throw when `push()`
- * returns false or `pull()` times out, because every returned item counts as a result. Board
- * telemetry and power cover the same window. With `reset` set, the pass waits for the pipeline to
- * empty before each new sequence, and that time counts in the window.
+ * finished items waiting for the next stage, plus the one result that a stage holds while it waits
+ * for room, so stages work on different inputs at once. Over a long window, `fps` cannot stay above
+ * one result per call of the slowest stage. A short window can read higher, because inputs that
+ * were already partly processed when it opened also finish in it. A stage that calls
+ * `Runner::run()` keeps one input in the model. A `push()` stage followed by a `pull()` stage keeps
+ * up to six with the default `RunOptions::queue_depth`. With a smaller one, or when stages pass on
+ * the runner's own output buffers, fewer fit and `fps` can read low. `fps` counts each final result
+ * once, from the last warm-up result (without warm-up, from the first input) to the result that
+ * completes the pass. Inputs still in the pipeline then are finished but not counted, so every
+ * stage is called once for every input. A stage must throw when `push()` returns false or `pull()`
+ * times out, because every returned item counts as a result. Board telemetry and power cover the
+ * same window. With `reset` set, the pass waits for the pipeline to empty before each new sequence,
+ * and that time counts in the window.
  *
  * Prints no summary. A stage exception ends the benchmark and is rethrown after every thread has
  * joined. Throws `NeatError` (`misconfig.option_out_of_range`) before any stage runs when there

@@ -1,4 +1,5 @@
 #include "pipeline/TelemetryMonitor.h"
+#include "pipeline/internal/PipelineBenchmarkEngine.h"
 #include "pipeline/internal/TelemetryMonitorInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -864,6 +865,59 @@ void benchmark_window_excludes_prepare_and_drain() {
   sentinel.delay_answers(0ms);
 }
 
+// The second sample arrives just before the window closes, and Sentinel's cache drops it while the
+// pipeline finishes the inputs that are not measured.
+void pipeline_benchmark_reads_the_last_sample_before_the_drain() {
+  namespace engine = simaai::neat::pipeline_internal;
+  RunningSentinel sentinel(5);
+  const auto take_now = [&](double power) {
+    std::this_thread::sleep_for(2ms);
+    sentinel.take_sample(power, timestamp_of(std::chrono::system_clock::now()));
+  };
+  const auto wait_until = [](const auto& ready) {
+    const auto deadline = Clock::now() + 10s;
+    while (!ready() && Clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    require(ready(), "timed out");
+  };
+  std::atomic<int> fed{0};
+  int results = 0;
+  const std::function<int(int)> feed = [&](int item) {
+    ++fed;
+    return item;
+  };
+  const std::function<int(int)> model = [&](int item) {
+    if (++results == 1) {
+      wait_until([&] { return fed >= 2; });
+      take_now(8.0);
+      // The first of two more polls has counted it by the time the second one arrives.
+      const int before = sentinel.requests("/v1/samples/latest");
+      wait_until([&] { return sentinel.requests("/v1/samples/latest") >= before + 2; });
+      take_now(16.0);
+    } else if (results == 2) {
+      for (int i = 0; i < 5; ++i) {
+        take_now(2000.0);
+      }
+    }
+    return item;
+  };
+  simaai::neat::PipelineBenchmarkOptions options;
+  options.num_samples = 1;
+  options.min_duration_ms = 0;
+  options.warmup_samples = 0;
+  engine::PipelineBenchmarkTimes times;
+
+  engine::pipeline_benchmark_detail::throughput_pass<
+      int, engine::pipeline_benchmark_detail::NoThreadScope>({&feed, &model}, {{0}}, options, times,
+                                                             sentinel.monitor());
+
+  require(results >= 2, "an input must be left to drain");
+  require(times.telemetry.status == "ok" && times.telemetry.samples == 2,
+          "both samples of the window must count, got " + std::to_string(times.telemetry.samples));
+  require_near(times.telemetry.power_som_watts.maximum, 16.0, "the last sample must count");
+}
+
 void benchmark_rejects_bad_samples_without_changing_public_rollback() {
   for (const auto& invalid :
        {std::string("invalid"), timestamp_of(std::chrono::system_clock::now() - 1h)}) {
@@ -981,6 +1035,8 @@ RUN_TEST("unit_telemetry_monitor_test", ([] {
 
            run_case("benchmark_timestamps_and_clocks", benchmark_timestamp_and_clock_validation);
            run_case("benchmark_bounded_window", benchmark_window_excludes_prepare_and_drain);
+           run_case("pipeline_benchmark_final_read",
+                    pipeline_benchmark_reads_the_last_sample_before_the_drain);
            run_case("benchmark_invalid_samples",
                     benchmark_rejects_bad_samples_without_changing_public_rollback);
            run_case("independent_and_exception_lifecycle",

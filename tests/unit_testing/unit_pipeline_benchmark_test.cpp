@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -680,6 +681,69 @@ void telemetry_covers_the_throughput_window() {
   }
 }
 
+// A sample taken outside the fps window must not count. Each run compares two time stamps taken
+// microseconds apart, so repeat it.
+void telemetry_stays_inside_the_throughput_window() {
+  const std::vector<PipelineStage> stages = {{"model", [](Sample s) { return s; }}};
+  PipelineBenchmarkOptions options = quick_options(1, 1);
+  options.sequences = {frames(0, 1)};
+  for (int i = 0; i < 20; ++i) {
+    const BenchmarkReport report = simaai::neat::benchmark_pipeline(stages, options);
+    require(report.telemetry.duration_ms <= report.throughput_duration_ms,
+            "the telemetry window must not reach past the fps window");
+  }
+}
+
+// Tells when it moves into a queue.
+struct QueuedItem {
+  std::shared_ptr<int> buffer;
+  std::atomic<bool>* queued = nullptr;
+  QueuedItem(std::shared_ptr<int> held, std::atomic<bool>* flag)
+      : buffer(std::move(held)), queued(flag) {}
+  QueuedItem(QueuedItem&& other) noexcept : buffer(std::move(other.buffer)), queued(other.queued) {
+    if (queued)
+      *queued = true;
+  }
+};
+
+void a_full_queue_releases_the_item_of_a_blocked_stage() {
+  simaai::neat::pipeline_internal::pipeline_benchmark_detail::Handoff<QueuedItem> handoff;
+  std::vector<std::weak_ptr<int>> buffers;
+  const auto lend = [&] {
+    auto buffer = std::make_shared<int>(0);
+    buffers.push_back(buffer);
+    return buffer;
+  };
+  for (std::size_t i = 0; i < handoff.kCapacity; ++i)
+    require(handoff.put({lend(), nullptr}), "a queue with room must accept an item");
+  std::atomic<bool> queued{false};
+  bool accepted = true;
+  auto last = lend();
+  std::thread blocked([&] { accepted = handoff.put({std::move(last), &queued}); });
+  const auto deadline = Clock::now() + std::chrono::seconds(20);
+  while (!queued && Clock::now() < deadline)
+    sleep_ms(1);
+  handoff.abort();
+  handoff.release();
+  const bool all_released =
+      std::all_of(buffers.begin(), buffers.end(), [](const auto& b) { return b.expired(); });
+  blocked.join();
+
+  require(queued, "the item of a blocked stage must be in the queue");
+  require(all_released, "release must reach the item of a blocked stage");
+  require(!accepted, "put must report the failed pass");
+}
+
+void a_failed_pass_takes_no_waiting_item() {
+  simaai::neat::pipeline_internal::pipeline_benchmark_detail::Handoff<int> handoff;
+  std::atomic<bool> failed{false};
+  handoff.put(1);
+  handoff.put(2);
+  require(handoff.take(failed) == 1, "items must leave in order");
+  failed = true;
+  require(!handoff.take(failed), "no item may leave after a failure, even before the abort");
+}
+
 void throughput_samples_saturate() {
   simaai::neat::pipeline_internal::PipelineBenchmarkTimes times;
   times.latency_ms = {1.0};
@@ -800,6 +864,9 @@ RUN_TEST("unit_pipeline_benchmark_test", ([] {
            stage_error_releases_the_outputs_pull_waits_for();
            cancel_runs_after_every_waiting_item_is_released();
            telemetry_covers_the_throughput_window();
+           telemetry_stays_inside_the_throughput_window();
+           a_full_queue_releases_the_item_of_a_blocked_stage();
+           a_failed_pass_takes_no_waiting_item();
            throughput_samples_saturate();
            first_stage_and_reset_errors_end_the_throughput_pass();
            invalid_options_are_refused();

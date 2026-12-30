@@ -996,14 +996,16 @@ Python에서 항목은 배열, 텐서, 튜플 등 어떤 Python 객체든 될 �
 | `fps`, `throughput_samples`, `throughput_duration_ms` | 두 번째 패스에서 측정한 초당 최종 결과 수입니다. 이 패스에서는 각 스테이지가 자체 스레드에서 실행되므로 스테이지들이 서로 다른 입력을 동시에 처리합니다. 각 결과는 한 번만 셉니다. 끝날 때 파이프라인에 남아 있는 입력은 끝까지 처리되지만 세지 않습니다. |
 | 전력 및 `telemetry` | [전력 및 보드 텔레메트리](#power-and-board-telemetry)와 같이 `fps`와 같은 구간에서 기록됩니다. |
 
-입력은 직접 제공해야 하며, 합성 입력은 없습니다. 입력을 읽거나 디코딩하는 시간은 스테이지에서 수행할 때만 측정됩니다. 입력은 데이터를 복사하지 않고 재생되므로 스테이지에서 입력을 직접 수정하면 안 됩니다. 수정하려면 먼저 복사하세요. `sequences`의 각 목록은 하나의 녹화 데이터이며 순서대로 재생됩니다. 마지막 목록 다음에는 첫 번째 목록부터 다시 시작합니다. 추적기나 스트리밍 음성 모델처럼 상태를 유지하는 파이프라인에서는 `reset`을 설정해 상태를 처음으로 되돌립니다. 이 함수는 각 패스 전과 각 녹화 데이터 전에 파이프라인이 비어 있을 때 실행되므로, 두 패스 모두 같은 상태에서 시작합니다.
+입력은 직접 제공해야 하며, 합성 입력은 없습니다. 입력을 읽거나 디코딩하는 시간은 스테이지에서 수행할 때만 측정됩니다. 입력은 데이터를 복사하지 않고 재생되므로 스테이지에서 입력을 직접 수정하면 안 됩니다. 수정하려면 먼저 복사하세요. `sequences`의 각 목록은 하나의 녹화 데이터이며 순서대로 재생됩니다. 마지막 목록 다음에는 첫 번째 목록부터 다시 시작합니다. 추적기나 스트리밍 음성 모델처럼 상태를 유지하는 파이프라인에서는 `reset`을 설정해 상태를 처음으로 되돌립니다. 이 함수는 각 패스 전과 각 녹화 데이터 전에 파이프라인이 비어 있을 때 실행되므로, 두 패스 모두 같은 상태에서 시작합니다. 다음 예에서 `infer`는 전달받은 상태를 갱신하고, `transcribe`가 스테이지입니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 options.sequences = {first_recording_windows, second_recording_windows};
-options.reset = [&] { stream_state = initial_state(); };
+auto state = stream.new_state();
+const auto transcribe = [&](simaai::neat::Sample window) { return stream.infer(window, state); };
+options.reset = [&] { state = stream.new_state(); };
 ```
 
 </CodeTab>
@@ -1014,8 +1016,7 @@ options.sequences = [first_recording_windows, second_recording_windows]
 current = {"state": stream.new_state()}
 
 def transcribe(window):
-    text, current["state"] = stream.infer(window, current["state"])
-    return text
+    return stream.infer(window, current["state"])
 
 def reset():
     current["state"] = stream.new_state()
@@ -1028,11 +1029,12 @@ options.reset = reset
 
 - 상태를 읽고 갱신하는 작업은 같은 스테이지에서 하고, 그 스테이지가 `reset`이 설정한 상태를 사용하게 하세요. 이후 스테이지에서 갱신하면 다음 입력이 이전 상태를 읽을 수 있습니다.
 - 각 스테이지는 입력마다 입력 순서대로 한 번 호출되며, 두 스레드에서 동시에 호출되지 않습니다. 처리량 패스에서는 호출한 스레드가 아닌 다른 스레드에서 호출됩니다.
+- 두 스테이지 사이에는 항목이 최대 4개까지 대기합니다. 자리가 없으면 스테이지는 자리가 날 때까지 결과를 하나 더 보유합니다.
 - 긴 측정에서는 `fps`가 1000을 가장 느린 스테이지의 시간(밀리초)으로 나눈 값보다 계속 높을 수 없습니다. `runner.run(...)`을 호출하는 스테이지는 결과가 나올 때까지 모델 안에 입력을 하나만 두므로 호출 전체 시간이 반영됩니다. 짧은 측정에서는 시작할 때 이미 일부 처리된 입력도 측정 중에 완료되므로 더 높게 나올 수 있습니다.
 - `model.benchmark(...)`처럼 하나의 러너 안에서 여러 입력을 겹쳐 처리하려면 러너를 `push` 스테이지와 `pull` 스테이지로 나눕니다. `queue_depth`가 기본값이면 벤치마크가 해당 러너에 입력을 최대 6개까지 유지합니다. `queue_depth`가 더 작거나 스테이지가 러너의 출력 버퍼를 이후 스테이지로 넘기면 유지할 수 있는 입력이 줄어 `fps`가 낮게 측정될 수 있습니다. 연결된 단일 `Graph`는 `run.push(...)`와 `run.pull(...)`의 두 스테이지입니다.
 - 스테이지가 반환한 항목은 모두 결과로 셉니다. `push(...)`가 false를 반환하거나 `pull(...)`이 시간 초과되면 오류를 던지세요. 시간 초과 시 Python에서는 `None`을 반환합니다. C++에서는 모델 러너가 빈 `Sample`을, `Graph`의 `run`이 `std::nullopt`를 반환합니다.
 - 스테이지가 예외를 던지면 벤치마크가 그 오류를 다시 던집니다. 처리량 패스에서는 그 전에 대기 중인 항목을 버리고 `cancel`을 한 번 호출합니다. 거기서 `runner.close_input()`을 호출하세요. 대기 중인 `push()`는 false를 반환하고, 대기 중인 `pull()`은 이미 넣은 입력의 처리가 끝나면 반환됩니다. 코드가 아직 보유한 출력 버퍼를 기다리는 `pull()`은 시간 제한에 도달해야만 끝납니다. `Graph`의 `run`에서는 둘 다 끝내는 `run.stop()`을 호출하세요.
-- 모든 `pull(...)`과 `run(...)`에 시간 제한을 지정하세요. 반환되지 않는 스테이지는 `cancel`이나 Ctrl+C로도 중단할 수 없습니다. `push(...)`에는 시간 제한이 없으므로 `push` 스테이지가 있는 파이프라인에는 `cancel`이 필요합니다.
+- 모든 `pull(...)`과 `run(...)`에 시간 제한을 지정하세요. 반환되지 않는 스테이지는 `cancel`이나 Ctrl+C로도 중단할 수 없습니다. `push(...)`에는 시간 제한을 지정할 수 없습니다. 모델 러너에서는 무한정 기다릴 수 있고, `Graph`의 `run`에서는 시간 초과되어 false를 반환할 수 있습니다. `push` 스테이지가 있는 파이프라인에는 `cancel`이 필요합니다.
 - Python 스테이지는 실행되는 동안에만 GIL을 보유합니다. 여러 스테이지에서 순수 Python CPU 작업을 하면 직접 만든 스레드에서와 마찬가지로 GIL을 번갈아 사용하므로, `fps`가 1000을 `latency_ms`로 나눈 값보다 낮을 수 있습니다.
 - 요약은 출력하지 않습니다. 보고서 필드를 읽거나 `report.save(path)`를 호출하세요.
 
