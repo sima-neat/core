@@ -3448,17 +3448,17 @@ std::vector<MlaInputSlot> mla_input_slots(const Model& model,
   pack.prepare_for_execution();
   const auto& plan = pack.fragment_plan_source()->execution;
   const auto ports = plan.backend_ports(0U, sc::BackendPortDirection::Input);
-  const auto refuse = [](const std::string& name) {
+  const auto refuse = [&](std::size_t input) {
     throw_model_error(error_codes::kPipelineShape,
                       "Model: preprocess_by_input does not support how this model passes input '" +
-                          name + "' to the MLA.");
+                          make_unique_endpoint_names(input_names, "ifm")[input] + "' to the MLA.");
   };
   std::vector<MlaInputSlot> slots;
   for (std::size_t i = 0; i < input_names.size(); ++i) {
     const auto binding_of = [&](sc::ValueId id) -> const sc::StorageBinding& {
       const auto* value = plan.value(id);
       if (!value || !value->storage_binding || !plan.carrier(value->storage_binding->carrier_id))
-        refuse(input_names[i]);
+        refuse(i);
       return *value->storage_binding;
     };
     // Follow the input's own transforms to the storage that the MLA reads.
@@ -3479,7 +3479,7 @@ std::vector<MlaInputSlot> mla_input_slots(const Model& model,
                : std::nullopt;
     }
     if (!id)
-      refuse(input_names[i]);
+      refuse(i);
     const auto& binding = binding_of(*id);
     // The session binds the MLA's own inputs, which its program can list in another order.
     slots.push_back({i, port->logical_index(), id == plan.model_input(input_names[i]),
@@ -3501,7 +3501,7 @@ std::vector<MlaInputSlot> mla_input_slots(const Model& model,
     // The session selects a direct input by its model input index, and the others by position.
     if (slots[k].offset != (first ? 0U : end) || (slots[k].direct && slots[k].input != k) ||
         (!packed && k > 0U && slots[k].mla_input == slots[k - 1U].mla_input))
-      refuse(input_names[slots[k].input]);
+      refuse(slots[k].input);
     end = slots[k].offset + slots[k].bytes;
   }
   return slots;
@@ -4226,9 +4226,17 @@ private:
         prepared[i] = true;
       }
     }
-    // The MLA session reads the frame geometry from its first tensor.
-    if (const auto image = internal::ModelAccess::only_image_ingress(model_))
-      outputs[mla_slots_.front().input].semantic.preprocess = outputs[*image].semantic.preprocess;
+    // The MLA session reads the frame geometry from its first tensor. Only a listed image has one;
+    // a tensor input can still carry that of the frame it was made from.
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+      if (!image_source_options_[i])
+        outputs[i].semantic.preprocess.reset();
+    }
+    const auto image = std::find_if(mla_slots_.begin(), mla_slots_.end(), [&](const auto& slot) {
+      return image_source_options_[slot.input].has_value();
+    });
+    outputs[mla_slots_.front().input].semantic.preprocess =
+        outputs[image->input].semantic.preprocess;
     const Sample placed = place_mla_inputs(outputs, prepared, where);
     Sample joined = join_branch_outputs(placed, where);
     // These two select the memory of a direct input in its own buffer, not in the joined frame.
@@ -4264,11 +4272,9 @@ private:
         // The MLA reads whole blocks, so a small input needs a tail.
         tensor = internal::materialize_dense_ingress_tail(std::move(tensor), slot.mla_input_bytes,
                                                           model_.compiled_batch_size());
-        // The geometry of a direct input's own buffer must not replace that of the listed image.
-        const auto image = internal::ModelAccess::only_image_ingress(model_);
-        if (image && tensors[*image].semantic.preprocess)
-          tensor = stages::internal::with_frame_geometry(std::move(tensor),
-                                                         *tensors[*image].semantic.preprocess);
+        // The geometry of a direct input's own buffer must not replace that of the frame.
+        if (const auto& frame = tensors[mla_slots_.front().input].semantic.preprocess)
+          tensor = stages::internal::with_frame_geometry(std::move(tensor), *frame);
       }
       const auto payload = tensor.has_tiled_storage() ? tensor.semantic.tess->storage_bytes
                                                       : tensor.dense_bytes_tight();
@@ -5367,6 +5373,23 @@ struct Model::Impl {
       rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
 
+    const auto& map = options.semantic_segmentation;
+    // A map of a model input's size is a canvas map; any other can need one image's placement.
+    if (image_ingress.size() > 1U &&
+        std::none_of(image_ingress.begin(), image_ingress.end(),
+                     [&](const auto& image) {
+                       const auto& input = image.plan.resolved_plan.mla_contract;
+                       return map.output_width == input.width && map.output_height == input.height;
+                     }) &&
+        std::any_of(image_ingress.begin(), image_ingress.end(), [&](const auto& image) {
+          return internal::semantic_segmentation_window(map, image.plan).has_value();
+        }))
+      throw_model_error(error_codes::kPipelineShape,
+                        "Model: semantic_segmentation aligns a " +
+                            std::to_string(map.output_width) + "x" +
+                            std::to_string(map.output_height) +
+                            " class map with one image; preprocess_by_input lists " +
+                            std::to_string(image_ingress.size()) + " image inputs.");
     class_map_window = internal::semantic_segmentation_window(
         options.semantic_segmentation,
         image_ingress.size() == 1U ? image_ingress.front().plan : preprocess_plan);
@@ -5545,7 +5568,7 @@ Model::Model(const std::string& model_path, const Options& opt)
     } catch (const NeatError&) {
       throw;
     } catch (const std::exception& error) {
-      refuse_image_ingress(image_ingress_name(image.plan), error.what());
+      refuse_image_ingress(public_ingress_names(route)[image.index], error.what());
     }
   }
   if (!impl_->image_ingress.empty()) {

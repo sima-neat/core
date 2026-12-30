@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -312,6 +313,9 @@ Sample Run::run(const Sample& inputs, int) {
     outputs.push_back(preprocessed(tensors.at(0), *find_node<Input>(branch.nodes), *preproc));
   } else {
     outputs = run_compiled_stages(branch, tensors);
+    // The input stream gives the geometry of the first pushed tensor to every output.
+    for (auto& output : outputs)
+      output.semantic.preprocess = tensors.front().semantic.preprocess;
     ++prepared_frames;
   }
   lent.push_back(outputs.front().storage);
@@ -878,6 +882,19 @@ void test_tensor_input_order() {
           "a branch output that names no input of its own must be refused: " + message);
 }
 
+GstBuffer* buffer_of(const Tensor& tensor) {
+  return gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
+}
+
+PreprocessRuntimeMeta geometry_of_another_frame() {
+  PreprocessRuntimeMeta out;
+  out.original_width = out.original_height = 640;
+  out.resized_width = out.resized_height = 640;
+  out.scaled_width = out.scaled_height = 640;
+  out.resize_mode = "stretch";
+  return out;
+}
+
 // A direct input that is one memory of a buffer with several, as a model output can be, and that
 // has the geometry of another frame.
 void test_direct_view_of_a_shared_buffer() {
@@ -886,17 +903,10 @@ void test_direct_view_of_a_shared_buffer() {
   std::vector<std::int8_t> padded(16, 0);
   std::copy(values.begin(), values.end(), padded.begin());
   Tensor view = Tensor::from_vector(padded, {16});
-  const auto buffer_of = [](const Tensor& tensor) {
-    return gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
-  };
   GstBuffer* both = gst_buffer_new();
   gst_buffer_append_memory(both, gst_buffer_get_memory(buffer_of(other), 0U));
   gst_buffer_append_memory(both, gst_buffer_get_memory(buffer_of(view), 0U));
-  PreprocessRuntimeMeta wrong;
-  wrong.original_width = wrong.original_height = 640;
-  wrong.resized_width = wrong.resized_height = 640;
-  wrong.scaled_width = wrong.scaled_height = 640;
-  wrong.resize_mode = "stretch";
+  const auto wrong = geometry_of_another_frame();
   require(write_simaai_preprocess_meta(both, wrong), "cannot write the metadata of the view");
   const auto storage = std::make_shared<Storage>(*view.storage);
   storage->holder =
@@ -931,6 +941,75 @@ void test_direct_view_of_a_shared_buffer() {
           "the frame must have the geometry of the listed image");
   const auto kept = read_simaai_preprocess_meta(buffer_of(view));
   require(kept && kept->original_width == 640, "the caller's buffer must not change");
+}
+
+// Tensors pulled from another model carry the geometry of its frame. The pushed frame has the one
+// of the listed image that the MLA takes first, wherever the tensors are.
+void test_tensor_geometry_does_not_describe_the_frame() {
+  using sima_test::MlaInputLayout;
+  const auto wrong = geometry_of_another_frame();
+  int number = 0;
+  // The last member: a direct input carries that geometry too.
+  for (const auto& [layout, order, stale_direct] :
+       std::vector<std::tuple<MlaInputLayout, std::vector<std::size_t>, bool>>{
+           {MlaInputLayout::FirstDirect, {3, 2, 0}, false},
+           {MlaInputLayout::FirstDirect, {3, 2, 0}, true},
+           {MlaInputLayout::FirstDirect, {3, 0, 2}, true},
+           {MlaInputLayout::Separate, {2, 0}, false},
+           {MlaInputLayout::Separate, {0, 2}, false},
+           {MlaInputLayout::PackedReversed, {0, 3, 2}, false},
+           {MlaInputLayout::FirstDirect, {3, 2, 0, 1}, false},
+           {MlaInputLayout::FirstDirect, {3, 1, 0}, true},
+           {MlaInputLayout::Separate, {2, 0, 1}, false}}) {
+    const std::string at = "case " + std::to_string(number) + ": ";
+    auto mla_order = order;
+    if (layout == MlaInputLayout::PackedReversed)
+      std::reverse(mla_order.begin(), mla_order.end());
+    const auto archive = sima_test::quantized_inputs_layout_archive(
+        "push_geometry_" + std::to_string(number++), select(mla_order), layout);
+    Model::Options options;
+    TensorList inputs;
+    std::optional<std::size_t> first_image;
+    for (const auto i : order) {
+      if (i < 2U) {
+        options.preprocess_by_input[kInputs[i].name] = i == 0U ? letterbox() : stretch();
+        inputs.push_back(i == 0U ? image(1280, 720, 40, ImageSpec::PixelFormat::RGB)
+                                 : image(800, 480, 90, ImageSpec::PixelFormat::BGR));
+        first_image = first_image.value_or(i);
+        continue;
+      }
+      const bool direct = layout == MlaInputLayout::FirstDirect && inputs.empty();
+      inputs.push_back(direct ? Tensor::from_vector(kInputs[i].quantized_values(), kInputs[i].shape)
+                              : kInputs[i].values());
+      if (direct && !stale_direct)
+        continue;
+      inputs.back().semantic.preprocess = wrong;
+      require(write_simaai_preprocess_meta(buffer_of(inputs.back()), wrong),
+              "cannot write the metadata of a tensor input");
+    }
+    const Model model(archive.tar_path, options);
+    const Sample joined = sima_test::input_route(model)->process_tensors(inputs, "test");
+    const auto holder = device_buffer(joined);
+    const auto meta =
+        read_simaai_preprocess_meta(gst_sample_get_buffer(static_cast<GstSample*>(holder.get())));
+    require(meta.has_value(), at + "the frame has no geometry");
+    require(meta->original_width == (first_image == 0U ? 1280 : 800) &&
+                meta->original_height == (first_image == 0U ? 720 : 480) &&
+                meta->pad_top == (first_image == 0U ? 140 : 0),
+            at + "the frame has the geometry of a tensor input: " +
+                std::to_string(meta->original_width) + "x" + std::to_string(meta->original_height));
+    for (const auto& tensor : joined.tensors)
+      require(!tensor.semantic.preprocess || tensor.semantic.preprocess->original_width != 640,
+              at + "a tensor of the frame keeps the geometry of another frame");
+    for (std::size_t k = 0; k < order.size(); ++k) {
+      if (order[k] < 2U || !inputs[k].semantic.preprocess)
+        continue;
+      const auto kept = read_simaai_preprocess_meta(buffer_of(inputs[k]));
+      require(inputs[k].semantic.preprocess->original_width == 640 && kept &&
+                  kept->original_width == 640,
+              at + "the caller's tensor must not change");
+    }
+  }
 }
 
 // One tensor input has the caps of its own shape, several have those of a tensor set.
@@ -1121,6 +1200,37 @@ void test_class_map_leaves_out_the_padding() {
           "the class map must be rows 280-999 of a 1280x1280 decode");
 }
 
+// A class map of the frame's size follows one image, so it needs a single letterboxed one.
+void test_class_map_refuses_two_letterboxed_images() {
+  const auto archive = sima_test::segmenter_with_tensor_input("push_two_maps", select({0, 1}));
+  const auto options = [](int width, int height, const PreprocessOptions& second) {
+    Model::Options out;
+    out.preprocess_by_input["image"] = letterbox();
+    out.preprocess_by_input["second"] = second;
+    out.semantic_segmentation.enable = true;
+    out.semantic_segmentation.output_width = width;
+    out.semantic_segmentation.output_height = height;
+    return out;
+  };
+  for (const auto& second : {letterbox(), stretch()})
+    require_neat_error([&] { const Model model(archive.tar_path, options(1280, 720, second)); },
+                       error_codes::kPipelineShape, "aligns a 1280x720 class map with one image");
+
+  // A map of the whole canvas needs no alignment, and neither do stretched images.
+  auto stretched = options(1280, 720, stretch());
+  stretched.preprocess_by_input["image"] = stretch();
+  for (const auto& accepted :
+       {options(0, 0, letterbox()), options(640, 640, letterbox()), stretched}) {
+    const Model model(archive.tar_path, accepted);
+    require(!internal::ModelAccess::class_map_window(model), "this class map needs no window");
+  }
+  // 640x640 is the canvas of the first image, although the second one would be letterboxed.
+  const auto wide = sima_test::segmenter_with_tensor_input(
+      "push_wide_map", {kInputs[0], {"second", {1, 320, 640, 3}, 50.0, 5}});
+  const Model model(wide.tar_path, options(640, 640, letterbox()));
+  require(!internal::ModelAccess::class_map_window(model), "a canvas map needs no window");
+}
+
 // The execution settings of the Model, or of its route, reach the Preproc of a listed input.
 void test_execution_settings_reach_the_branches() {
   const auto archive = sima_test::quantized_inputs_archive("push_execution", select({0, 2}));
@@ -1202,6 +1312,7 @@ RUN_TEST("unit_model_per_input_push_test", ([] {
            test_mla_input_layout();
            test_tensor_input_order();
            test_direct_view_of_a_shared_buffer();
+           test_tensor_geometry_does_not_describe_the_frame();
            test_input_memory();
            test_branch_caps();
            test_wrong_tensor_for_the_mla_is_refused();
@@ -1209,6 +1320,7 @@ RUN_TEST("unit_model_per_input_push_test", ([] {
            test_runs_that_share_a_graph();
            test_boxdecode_uses_the_listed_image();
            test_class_map_leaves_out_the_padding();
+           test_class_map_refuses_two_letterboxed_images();
            test_execution_settings_reach_the_branches();
            test_boxdecode_refuses_two_images();
            test_benchmark_inputs();

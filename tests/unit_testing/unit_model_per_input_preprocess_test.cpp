@@ -239,6 +239,11 @@ void test_model_errors() {
           "the model does not prepare it with a cast, quantize or tessellate step of its own");
   refused(layout("per_input_last_direct", kInputs, Layout::LastDirect), {"image"},
           "does not support how this model passes input 'aux_b' to the MLA");
+  // The messages name an input as Graph::inputs() does.
+  refused(layout("per_input_direct_name",
+                 {kInputs[0], {"left_", {1, 4, 4, 1}, 4.0, 0}, {"left", {1, 4, 4, 1}, 4.0, 0}},
+                 Layout::LastDirect),
+          {"image"}, "does not support how this model passes input 'left_1' to the MLA");
   refused(layout("per_input_partly_packed", kInputs, Layout::LastSeparate), {"image"},
           "does not support how this model passes input");
   refused(layout("per_input_two_casts", kInputs, Layout::LastBf16), {"image"},
