@@ -2,6 +2,7 @@
 
 #include "gst/GstHelpers.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/ContractFacts.h"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <optional>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <string>
 
@@ -223,61 +225,6 @@ bool can_pack_cast_fanout_to_single_parent_local(const CompiledRuntimeContract& 
   return true;
 }
 
-std::uint64_t tensor_logical_size_bytes_local(const Tensor& tensor);
-std::string resolved_tensor_segment_name_local(const Tensor& tensor, std::size_t index);
-
-bool can_pack_cast_fanout_from_sample_local(const TensorList& tensors, int* physical_index_out,
-                                            std::string* segment_name_out) {
-  if (tensors.empty()) {
-    return false;
-  }
-
-  const auto& first = tensors.front();
-  if (!first.storage) {
-    return false;
-  }
-
-  const std::string segment_name = resolved_tensor_segment_name_local(first, 0U);
-  if (segment_name.empty()) {
-    return false;
-  }
-
-  std::size_t running_offset = 0U;
-  for (std::size_t i = 0; i < tensors.size(); ++i) {
-    const auto& tensor = tensors[i];
-    if (!tensor.storage || tensor.storage != first.storage) {
-      return false;
-    }
-    if (resolved_tensor_segment_name_local(tensor, i) != segment_name) {
-      return false;
-    }
-
-    const std::uint64_t logical_size = tensor_logical_size_bytes_local(tensor);
-    const std::int64_t byte_offset = tensor.route.physical_byte_offset >= 0
-                                         ? tensor.route.physical_byte_offset
-                                         : tensor.byte_offset;
-    if (logical_size == 0U || byte_offset < 0) {
-      return false;
-    }
-    if (static_cast<std::size_t>(byte_offset) != running_offset) {
-      return false;
-    }
-    running_offset += static_cast<std::size_t>(logical_size);
-  }
-
-  if (running_offset == 0U) {
-    return false;
-  }
-
-  if (physical_index_out) {
-    *physical_index_out = 0;
-  }
-  if (segment_name_out) {
-    *segment_name_out = segment_name;
-  }
-  return true;
-}
-
 std::string runtime_dtype_token_from_tensor_local(TensorDType dtype) {
   switch (dtype) {
   case TensorDType::UInt8:
@@ -333,72 +280,6 @@ std::string runtime_layout_token_from_tensor_local(const Tensor& tensor) {
   default:
     return {};
   }
-}
-
-std::uint64_t tensor_logical_size_bytes_local(const Tensor& tensor) {
-  const std::size_t elem_bytes = pipeline_internal::dtype_bytes(tensor.dtype);
-  if (elem_bytes == 0U) {
-    return 0U;
-  }
-  std::uint64_t total = static_cast<std::uint64_t>(elem_bytes);
-  for (const auto dim : tensor.shape) {
-    if (dim <= 0) {
-      return 0U;
-    }
-    total *= static_cast<std::uint64_t>(dim);
-  }
-  return total;
-}
-
-int resolved_tensor_physical_index_local(const Tensor& tensor, std::size_t index) {
-  if (tensor.route.physical_index >= 0) {
-    return tensor.route.physical_index;
-  }
-  if (tensor.route.memory_index >= 0) {
-    return tensor.route.memory_index;
-  }
-  return static_cast<int>(index);
-}
-
-std::string resolved_tensor_segment_name_local(const Tensor& tensor, std::size_t index) {
-  if (tensor.storage && !tensor.storage->sima_segments.empty()) {
-    std::size_t segment_index = 0U;
-    if (tensor.route.memory_index >= 0 && static_cast<std::size_t>(tensor.route.memory_index) <
-                                              tensor.storage->sima_segments.size()) {
-      segment_index = static_cast<std::size_t>(tensor.route.memory_index);
-    } else if (tensor.route.physical_index >= 0 &&
-               static_cast<std::size_t>(tensor.route.physical_index) <
-                   tensor.storage->sima_segments.size()) {
-      segment_index = static_cast<std::size_t>(tensor.route.physical_index);
-    }
-    const auto& segment = tensor.storage->sima_segments[segment_index];
-    if (!segment.name.empty()) {
-      return segment.name;
-    }
-  }
-  if (!tensor.route.segment_name.empty()) {
-    return tensor.route.segment_name;
-  }
-  return tensor_name_from_sample_local(tensor, index);
-}
-
-std::uint64_t resolved_tensor_segment_size_bytes_local(const Tensor& tensor, int physical_index,
-                                                       std::uint64_t logical_size_bytes) {
-  if (tensor.storage && !tensor.storage->sima_segments.empty()) {
-    std::size_t segment_index = 0U;
-    if (tensor.route.memory_index >= 0 && static_cast<std::size_t>(tensor.route.memory_index) <
-                                              tensor.storage->sima_segments.size()) {
-      segment_index = static_cast<std::size_t>(tensor.route.memory_index);
-    } else if (physical_index >= 0 &&
-               static_cast<std::size_t>(physical_index) < tensor.storage->sima_segments.size()) {
-      segment_index = static_cast<std::size_t>(physical_index);
-    }
-    return static_cast<std::uint64_t>(tensor.storage->sima_segments[segment_index].size_bytes);
-  }
-  if (tensor.storage && tensor.storage->size_bytes > 0U) {
-    return static_cast<std::uint64_t>(tensor.storage->size_bytes);
-  }
-  return logical_size_bytes;
 }
 
 CompiledRuntimeContract
@@ -525,187 +406,146 @@ build_cast_runtime_contract_from_upstream_local(const CompiledRuntimeContract& u
   return runtime;
 }
 
+// Ingress tensors are bound by pushed position. Tensor::route describes the producer's layout,
+// not the storage of the pushed frame.
 CompiledRuntimeContract build_cast_runtime_contract_from_sample_local(const Sample& sample,
+                                                                      bool copy_input,
                                                                       CastDirection direction,
                                                                       std::string* err) {
-  struct PhysicalSeed {
-    int physical_index = -1;
-    std::string segment_name;
-    std::uint64_t input_size_bytes = 0U;
-    std::uint64_t output_size_bytes = 0U;
+  const auto fail = [&](std::string message) {
+    if (err) {
+      *err = std::move(message);
+    }
+    return CompiledRuntimeContract{};
   };
-
   CompiledRuntimeContract runtime;
   runtime.plugin_kind = "cast";
-  TensorList tensors = tensors_from_sample(sample, true);
-  std::stable_sort(tensors.begin(), tensors.end(), [](const Tensor& lhs, const Tensor& rhs) {
-    return lhs.route.logical_index < rhs.route.logical_index;
+  const TensorList tensors = tensors_from_sample(sample, true);
+
+  // A copying push delivers every tensor tightly packed; otherwise the envelope keeps or drops
+  // strides.
+  pipeline_internal::TensorBufferView envelope;
+  std::shared_ptr<void> envelope_holder;
+  if (!copy_input) {
+    std::string error;
+    envelope_holder = pipeline_internal::sample_to_gst_envelope_holder(sample, &error);
+    if (!envelope_holder ||
+        !pipeline_internal::tensor_buffer_descriptor_from_sample(
+            static_cast<GstSample*>(envelope_holder.get()), &envelope, &error)) {
+      return fail("Cast: cannot resolve ingress carriers: " + error);
+    }
+    if (envelope.tensors.size() != tensors.size()) {
+      return fail("Cast: cannot resolve ingress carriers: envelope tensor count differs");
+    }
+  }
+
+  // Output order follows route.logical_index; the pushed position selects the carrier.
+  std::vector<std::size_t> position(tensors.size());
+  std::iota(position.begin(), position.end(), std::size_t{0});
+  std::stable_sort(position.begin(), position.end(), [&](std::size_t lhs, std::size_t rhs) {
+    return tensors[lhs].route.logical_index < tensors[rhs].route.logical_index;
   });
 
-  std::vector<PhysicalSeed> physical_seeds;
-  auto find_or_create_physical_seed = [&](int physical_index,
-                                          const std::string& segment_name) -> PhysicalSeed& {
-    auto it =
-        std::find_if(physical_seeds.begin(), physical_seeds.end(), [&](const PhysicalSeed& seed) {
-          return seed.physical_index == physical_index;
-        });
-    if (it != physical_seeds.end()) {
-      if (it->segment_name.empty()) {
-        it->segment_name = segment_name;
-      }
-      return *it;
-    }
-    physical_seeds.push_back(PhysicalSeed{physical_index, segment_name, 0U, 0U});
-    return physical_seeds.back();
-  };
+  // MLA ports are matched by segment name: keep route.segment_name when it tells every tensor
+  // apart.
+  bool route_segments_distinct = true;
+  for (std::size_t i = 0; route_segments_distinct && i < tensors.size(); ++i) {
+    const std::string& name = tensors[i].route.segment_name;
+    route_segments_distinct =
+        !name.empty() &&
+        std::none_of(tensors.begin(), tensors.begin() + static_cast<std::ptrdiff_t>(i),
+                     [&](const Tensor& other) { return other.route.segment_name == name; });
+  }
 
+  const std::string output_dtype = cast_output_dtype_local(direction);
+  const std::size_t out_elem_bytes = runtime_dtype_bytes_local(output_dtype);
+  runtime.physical_inputs.resize(tensors.size());
+  runtime.physical_outputs.reserve(tensors.size());
   runtime.logical_inputs.reserve(tensors.size());
   runtime.logical_outputs.reserve(tensors.size());
   runtime.output_order.reserve(tensors.size());
-  int packed_physical_index = 0;
-  std::string packed_segment_name;
-  const bool packed_single_parent =
-      can_pack_cast_fanout_from_sample_local(tensors, &packed_physical_index, &packed_segment_name);
-  for (std::size_t i = 0; i < tensors.size(); ++i) {
-    const auto& tensor = tensors[i];
+  for (std::size_t k = 0; k < position.size(); ++k) {
+    const std::size_t p = position[k];
+    const Tensor& tensor = tensors[p];
+    const int rank = static_cast<int>(k);
+    const int carrier = static_cast<int>(p);
     const std::size_t in_elem_bytes = pipeline_internal::dtype_bytes(tensor.dtype);
-    const std::size_t out_elem_bytes =
-        runtime_dtype_bytes_local(cast_output_dtype_local(direction));
     if (in_elem_bytes == 0U || out_elem_bytes == 0U) {
-      if (err) {
-        *err = "cast contract compile requires typed ingress tensor element size";
-      }
-      return {};
+      return fail("cast contract compile requires typed ingress tensor element size");
     }
-
-    std::uint64_t logical_size = 1U;
+    std::uint64_t elements = 1U;
     for (const auto dim : tensor.shape) {
       if (dim <= 0) {
-        if (err) {
-          *err = "cast contract compile requires positive ingress tensor shape";
-        }
-        return {};
+        return fail("cast contract compile requires positive ingress tensor shape");
       }
-      logical_size *= static_cast<std::uint64_t>(dim);
+      elements *= static_cast<std::uint64_t>(dim);
     }
-    const std::uint64_t input_logical_size =
-        tensor_logical_size_bytes_local(tensor) != 0U
-            ? tensor_logical_size_bytes_local(tensor)
-            : (logical_size * static_cast<std::uint64_t>(in_elem_bytes));
-    logical_size *= static_cast<std::uint64_t>(out_elem_bytes);
-
-    const std::int64_t input_byte_offset = tensor.route.physical_byte_offset >= 0
-                                               ? tensor.route.physical_byte_offset
-                                               : tensor.byte_offset;
-    std::int64_t scaled_offset = 0;
-    if (!scale_byte_count_local(input_byte_offset, in_elem_bytes, out_elem_bytes, &scaled_offset)) {
-      if (err) {
-        *err = "cast contract compile encountered non-aligned ingress tensor byte_offset";
-      }
-      return {};
+    const std::string layout = runtime_layout_token_from_tensor_local(tensor);
+    if (layout.empty()) {
+      return fail("cast contract compile missing explicit tensor layout semantics");
     }
-    const int physical_index = packed_single_parent
-                                   ? packed_physical_index
-                                   : resolved_tensor_physical_index_local(tensor, i);
-    const std::string logical_name = tensor_name_from_sample_local(tensor, i);
+    const std::string logical_name = tensor_name_from_sample_local(tensor, k);
     const std::string backend_name =
         !tensor.route.backend_name.empty() ? tensor.route.backend_name : logical_name;
     const std::string segment_name =
-        packed_single_parent ? packed_segment_name : resolved_tensor_segment_name_local(tensor, i);
-    const std::string layout = runtime_layout_token_from_tensor_local(tensor);
-    if (layout.empty()) {
-      if (err) {
-        *err = "cast contract compile missing explicit tensor layout semantics";
-      }
-      return {};
-    }
-    const std::string input_dtype = runtime_dtype_token_from_tensor_local(tensor.dtype);
+        route_segments_distinct ? tensor.route.segment_name : logical_name;
 
     pipeline_internal::sima::LogicalInputStaticSpec input_logical;
-    input_logical.logical_index =
-        tensor.route.logical_index >= 0 ? tensor.route.logical_index : static_cast<int>(i);
-    input_logical.backend_input_index = tensor.route.backend_output_index >= 0
-                                            ? tensor.route.backend_output_index
-                                            : static_cast<int>(i);
-    input_logical.physical_index = physical_index;
+    input_logical.logical_index = rank;
+    input_logical.backend_input_index = rank;
+    input_logical.physical_index = carrier;
     input_logical.shape = tensor.shape;
-    input_logical.stride_bytes = tensor.strides_bytes;
-    input_logical.byte_offset = input_byte_offset;
-    input_logical.size_bytes = input_logical_size;
-    input_logical.dtype = input_dtype;
+    input_logical.stride_bytes =
+        copy_input ? pipeline_internal::contiguous_strides_bytes(tensor.shape, in_elem_bytes)
+                   : envelope.tensors[p].stride_bytes;
+    input_logical.byte_offset = 0;
+    input_logical.size_bytes = elements * in_elem_bytes;
+    input_logical.dtype = runtime_dtype_token_from_tensor_local(tensor.dtype);
     input_logical.dtype_source = pipeline_internal::sima::DTypeSource::TypedObject;
     input_logical.layout = layout;
     input_logical.logical_name = logical_name;
     input_logical.backend_name = backend_name;
     input_logical.segment_name = segment_name;
-    runtime.logical_inputs.push_back(std::move(input_logical));
 
     pipeline_internal::sima::LogicalTensorStaticSpec logical;
-    logical.logical_index = runtime.logical_inputs.back().logical_index;
-    logical.backend_output_index = tensor.route.backend_output_index >= 0
-                                       ? tensor.route.backend_output_index
-                                       : static_cast<int>(i);
-    logical.physical_index = physical_index;
-    logical.output_slot =
-        tensor.route.route_slot >= 0 ? tensor.route.route_slot : static_cast<int>(i);
-    logical.tensor_index = static_cast<int>(i);
-    logical.byte_offset = scaled_offset;
-    logical.size_bytes = logical_size;
+    logical.logical_index = rank;
+    logical.backend_output_index = rank;
+    logical.physical_index = rank;
+    logical.output_slot = rank;
+    logical.tensor_index = rank;
+    logical.byte_offset = 0;
+    logical.size_bytes = elements * out_elem_bytes;
     logical.shape = tensor.shape;
-    logical.stride_bytes = tensor.strides_bytes;
+    logical.stride_bytes = input_logical.stride_bytes;
     for (auto& stride : logical.stride_bytes) {
       if (stride == 0) {
         continue;
       }
       std::int64_t scaled_stride = 0;
       if (!scale_byte_count_local(stride, in_elem_bytes, out_elem_bytes, &scaled_stride)) {
-        if (err) {
-          *err = "cast contract compile encountered non-aligned ingress tensor stride bytes";
-        }
-        return {};
+        return fail("cast contract compile encountered non-aligned ingress tensor stride bytes");
       }
       stride = scaled_stride;
     }
-    logical.dtype = cast_output_dtype_local(direction);
+    logical.dtype = output_dtype;
     logical.dtype_source = pipeline_internal::sima::DTypeSource::InternalContract;
     logical.layout = layout;
     logical.logical_name = logical_name;
     logical.backend_name = backend_name;
     logical.segment_name = segment_name;
-    runtime.logical_outputs.push_back(logical);
-    runtime.output_order.push_back(pipeline_internal::sima::StageOutputRoute{
-        logical.output_slot,
-        logical.logical_index,
-        logical.tensor_index,
-        logical.backend_name,
-        logical.segment_name,
-    });
 
-    auto& physical = find_or_create_physical_seed(physical_index, segment_name);
-    const std::uint64_t input_segment_size =
-        resolved_tensor_segment_size_bytes_local(tensor, physical_index, input_logical_size);
-    physical.input_size_bytes =
-        std::max(physical.input_size_bytes,
-                 std::max(input_segment_size,
-                          static_cast<std::uint64_t>(input_byte_offset) + input_logical_size));
-    physical.output_size_bytes = std::max(
-        physical.output_size_bytes, static_cast<std::uint64_t>(scaled_offset) + logical.size_bytes);
-  }
-
-  runtime.physical_inputs.reserve(physical_seeds.size());
-  runtime.physical_outputs.reserve(physical_seeds.size());
-  for (std::size_t i = 0; i < physical_seeds.size(); ++i) {
-    const auto& physical = physical_seeds[i];
-    const int physical_index =
-        physical.physical_index >= 0 ? physical.physical_index : static_cast<int>(i);
-    runtime.physical_inputs.push_back(
+    runtime.physical_inputs[p] =
         pipeline_internal::sima::specbuilders::build_physical_buffer_static_spec(
-            physical_index, physical_index, physical.input_size_bytes,
-            pipeline_internal::sima::DeviceKind::Cpu, physical.segment_name, physical_index, 0));
+            carrier, carrier, input_logical.size_bytes, pipeline_internal::sima::DeviceKind::Cpu,
+            segment_name, carrier, 0);
     runtime.physical_outputs.push_back(
         pipeline_internal::sima::specbuilders::build_physical_buffer_static_spec(
-            physical_index, physical_index, physical.output_size_bytes,
-            pipeline_internal::sima::DeviceKind::Cpu, physical.segment_name, physical_index, 0));
+            rank, rank, logical.size_bytes, pipeline_internal::sima::DeviceKind::Cpu, segment_name,
+            rank, 0));
+    runtime.output_order.push_back(pipeline_internal::sima::StageOutputRoute{
+        rank, rank, rank, logical.backend_name, logical.segment_name});
+    runtime.logical_inputs.push_back(std::move(input_logical));
+    runtime.logical_outputs.push_back(std::move(logical));
   }
 
   runtime.output_quant.clear();
@@ -802,8 +642,8 @@ bool Cast::compile_node_contract(const ContractCompileInput& input, CompiledNode
       runtime =
           build_cast_runtime_contract_from_upstream_local(*upstream_runtime, opt_.direction, err);
     } else if (input.ingress.ingress_sample.has_value()) {
-      runtime = build_cast_runtime_contract_from_sample_local(*input.ingress.ingress_sample,
-                                                              opt_.direction, err);
+      runtime = build_cast_runtime_contract_from_sample_local(
+          *input.ingress.ingress_sample, input.ingress.copy_input, opt_.direction, err);
     } else {
       if (err) {
         *err = "Cast: compiled processcvu contract or typed upstream/ingress sample is required";

@@ -1,3 +1,5 @@
+#include "builder/NodeContractProvider.h"
+#include "gst/GstInit.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/GraphOptions.h"
@@ -6,6 +8,7 @@
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/sima/BoxDecodeStaticContractExtractor.h"
 #include "pipeline/internal/TensorMath.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -56,11 +59,38 @@ std::string describe_errors(
   return text;
 }
 
+struct ContractNode final : simaai::neat::Node, simaai::neat::NodeContractProvider {
+  simaai::neat::CompiledNodeContract contract;
+  std::string kind() const override {
+    return contract.node_kind;
+  }
+  std::string backend_fragment(int) const override {
+    return {};
+  }
+  std::vector<std::string> element_names(int) const override {
+    return {"packed_heads"};
+  }
+  simaai::neat::NodeCapsBehavior caps_behavior() const override {
+    return simaai::neat::NodeCapsBehavior::Static;
+  }
+  simaai::neat::NodeContractDefinition contract_definition() const override {
+    return {};
+  }
+  bool compile_node_contract(const simaai::neat::ContractCompileInput&,
+                             simaai::neat::CompiledNodeContract* out, std::string*) const override {
+    *out = contract;
+    return true;
+  }
+};
+
 } // namespace
 
 RUN_TEST(
     "unit_boxdecode_uses_upstream_cast_contract_test", ([] {
       using namespace simaai::neat;
+      gst_init_once();
+      require(simaai::gst::tensor_buffer_register_meta(),
+              "TensorBuffer metadata registration failed");
 
       Tensor reg0 = make_fp32_head(0, {64, 80, 80}, 0, "reg_head_0");
       Tensor reg1 = make_fp32_head(1, {64, 40, 40}, 1638400, "reg_head_1");
@@ -90,30 +120,70 @@ RUN_TEST(
           BoxDecodeType::YoloV8, 0.25, 0.45, 100, "manual_boxdecode", 1280, 720, 640, 640,
           BoxDecodeTypeOption::Auto, BoxDecodeSourceStorage::DenseHwc));
 
-      ContractCompileInput input;
-      input.ingress.ingress_sample = sample_from_tensors(hwc_heads);
-      pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
-      const auto compiled = compile_node_contracts(nodes, input, &diagnostics);
-
-      require(diagnostics.errors.empty(),
-              "compile_node_contracts should succeed for HWC Cast -> SimaBoxDecode" +
-                  describe_errors(diagnostics));
-      require(compiled.stages.size() == 2U, "expected cast and boxdecode stages");
-      require(compiled.stages[0].node_kind == nodes[0]->kind() &&
-                  compiled.stages[1].node_kind == nodes[1]->kind(),
-              "compiled stages must preserve Cast and BoxDecode Node identity");
-      const auto* cast_runtime = compiled_runtime_contract_from_stage(&compiled.stages[0]);
-      const auto* boxdecode_runtime = compiled_runtime_contract_from_stage(&compiled.stages[1]);
-      require(cast_runtime && boxdecode_runtime, "both Nodes must expose tensor contracts");
-      require(cast_runtime->logical_outputs.size() == 6U &&
-                  boxdecode_runtime->logical_inputs.size() == 6U &&
-                  boxdecode_runtime->input_bindings.size() == 6U,
-              "Cast -> BoxDecode must preserve six heads and bindings");
       constexpr std::array<std::int64_t, 6> offsets{0, 819200, 1024000, 1075200, 2099200, 2355200};
       constexpr std::array<std::uint64_t, 6> sizes{819200, 204800, 51200, 1024000, 256000, 64000};
       constexpr std::uint64_t carrier_bytes = 2419200;
       const std::array<std::string, 6> names{"reg_head_0", "reg_head_1", "reg_head_2",
                                              "cls_head_0", "cls_head_1", "cls_head_2"};
+      // Both producer and consumer retain actual HWC storage. Dtype conversion
+      // scales its byte geometry without changing the logical head region.
+      const auto hwc_shape = [&](std::size_t i) {
+        return std::vector<std::int64_t>{heads[i].shape[1], heads[i].shape[2], heads[i].shape[0]};
+      };
+
+      // Cold contract only: Cast after a packed producer is not a graph that runs today.
+      // Kept to pin how BoxDecode addresses a packed producer carrier.
+      auto producer = std::make_shared<ContractNode>();
+      producer->contract.node_kind = "PackedHeads";
+      producer->contract.element_name = producer->contract.logical_stage_id = "packed_heads";
+      producer->contract.renderable = true;
+      producer->contract.transport.emplace();
+      auto& packed = producer->contract.transport->runtime_contract;
+      pipeline_internal::sima::PhysicalBufferStaticSpec carrier;
+      carrier.physical_index = carrier.allocator_index = carrier.source_physical_index = 0;
+      carrier.size_bytes = 2 * carrier_bytes;
+      carrier.device_kind = pipeline_internal::sima::DeviceKind::Cpu;
+      carrier.segment_name = "packed_heads";
+      packed.physical_outputs.push_back(carrier);
+      for (std::size_t i = 0; i < heads.size(); ++i) {
+        const int index = static_cast<int>(i);
+        pipeline_internal::sima::LogicalTensorStaticSpec logical;
+        logical.logical_index = logical.backend_output_index = index;
+        logical.output_slot = logical.tensor_index = index;
+        logical.physical_index = 0;
+        logical.byte_offset = 2 * offsets[i];
+        logical.size_bytes = 2 * sizes[i];
+        logical.shape = hwc_shape(i);
+        logical.stride_bytes = pipeline_internal::contiguous_strides_bytes(hwc_shape(i), 4U);
+        logical.dtype = "FP32";
+        logical.layout = "HWC";
+        logical.logical_name = logical.backend_name = names[i];
+        logical.segment_name = "packed_heads";
+        packed.logical_outputs.push_back(logical);
+        packed.output_order.push_back(pipeline_internal::sima::StageOutputRoute{
+            index, index, index, names[i], "packed_heads"});
+      }
+      const std::vector<std::shared_ptr<Node>> packed_nodes{producer, nodes[0], nodes[1]};
+
+      ContractCompileInput input;
+      input.ingress.ingress_sample = sample_from_tensors(hwc_heads);
+      pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+      const auto compiled = compile_node_contracts(packed_nodes, input, &diagnostics);
+
+      require(diagnostics.errors.empty(),
+              "compile_node_contracts should succeed for HWC Cast -> SimaBoxDecode" +
+                  describe_errors(diagnostics));
+      require(compiled.stages.size() == 3U, "expected producer, cast and boxdecode stages");
+      require(compiled.stages[1].node_kind == nodes[0]->kind() &&
+                  compiled.stages[2].node_kind == nodes[1]->kind(),
+              "compiled stages must preserve Cast and BoxDecode Node identity");
+      const auto* cast_runtime = compiled_runtime_contract_from_stage(&compiled.stages[1]);
+      const auto* boxdecode_runtime = compiled_runtime_contract_from_stage(&compiled.stages[2]);
+      require(cast_runtime && boxdecode_runtime, "both Nodes must expose tensor contracts");
+      require(cast_runtime->logical_outputs.size() == 6U &&
+                  boxdecode_runtime->logical_inputs.size() == 6U &&
+                  boxdecode_runtime->input_bindings.size() == 6U,
+              "Cast -> BoxDecode must preserve six heads and bindings");
       require(cast_runtime->physical_outputs.size() == 1U &&
                   cast_runtime->physical_outputs[0].physical_index == 0 &&
                   cast_runtime->physical_outputs[0].size_bytes == carrier_bytes,
@@ -121,11 +191,6 @@ RUN_TEST(
       require(boxdecode_runtime->physical_inputs.size() == 1U &&
                   boxdecode_runtime->physical_inputs[0].size_bytes == carrier_bytes,
               "BoxDecode must retain the complete producer carrier extent");
-      // Both producer and consumer retain actual HWC storage. Dtype conversion
-      // scales its byte geometry without changing the logical head region.
-      const auto hwc_shape = [&](std::size_t i) {
-        return std::vector<std::int64_t>{heads[i].shape[1], heads[i].shape[2], heads[i].shape[0]};
-      };
       for (std::size_t i = 0; i < heads.size(); ++i) {
         const auto& produced = cast_runtime->logical_outputs[i];
         const auto& consumed = boxdecode_runtime->logical_inputs[i];
@@ -169,10 +234,36 @@ RUN_TEST(
           si::BoxDecodeSourceStorageKind::DenseHwcPhysical, std::nullopt, std::nullopt};
       std::string semantic_error;
       const auto cast_semantics = si::build_boxdecode_static_contract_from_compiled_upstream(
-          compiled.stages[0], BoxDecodeType::YoloV8, overrides, &semantic_error);
+          compiled.stages[1], BoxDecodeType::YoloV8, overrides, &semantic_error);
       require(cast_semantics && semantic_error.empty() &&
                   cast_semantics->decode_type_option == BoxDecodeTypeOption::GroupedByRoleLogit,
               "grouped BF16 regression/class heads must infer logit-domain semantics");
+
+      // Graph-ingress Cast gives each head its own carrier at offset zero.
+      pipeline_internal::sima::ManifestBuildDiagnostics ingress_diagnostics;
+      const auto ingress_compiled = compile_node_contracts(nodes, input, &ingress_diagnostics);
+      require(ingress_diagnostics.errors.empty() && ingress_compiled.stages.size() == 2U,
+              "compile_node_contracts should succeed for ingress Cast -> SimaBoxDecode" +
+                  describe_errors(ingress_diagnostics));
+      const auto* split_cast = compiled_runtime_contract_from_stage(&ingress_compiled.stages[0]);
+      const auto* split_decode = compiled_runtime_contract_from_stage(&ingress_compiled.stages[1]);
+      require(split_cast && split_decode && split_cast->physical_outputs.size() == 6U &&
+                  split_cast->logical_outputs.size() == 6U &&
+                  split_decode->logical_inputs.size() == 6U &&
+                  split_decode->input_bindings.size() == 6U,
+              "ingress Cast must publish one carrier per head");
+      for (std::size_t i = 0; i < heads.size(); ++i) {
+        const auto& produced = split_cast->logical_outputs[i];
+        const auto& consumed = split_decode->logical_inputs[i];
+        const auto& binding = split_decode->input_bindings[i];
+        require(produced.dtype == "BF16" && consumed.dtype == "BF16" && produced.byte_offset == 0 &&
+                    produced.physical_index == static_cast<int>(i) &&
+                    produced.size_bytes == sizes[i] && produced.logical_name == names[i] &&
+                    consumed.byte_offset == 0 &&
+                    binding.src_physical_output_index == static_cast<int>(i) &&
+                    binding.src_physical_size_bytes == sizes[i],
+                "BoxDecode must address each ingress Cast head in its own carrier");
+      }
 
       // A CHW Cast really emits planar BF16, which the current numerical
       // provider does not support. The former metadata-only pass silently
@@ -204,7 +295,7 @@ RUN_TEST(
         const auto planar_strides = pipeline_internal::contiguous_strides_bytes(heads[i].shape, 2U);
         require(produced.dtype == "BF16" && produced.layout == "CHW" &&
                     produced.shape == heads[i].shape && produced.stride_bytes == planar_strides &&
-                    produced.byte_offset == offsets[i] && produced.size_bytes == sizes[i],
+                    produced.byte_offset == 0 && produced.size_bytes == sizes[i],
                 "refused planar BF16 producer bytes must not be relabeled or reordered");
       }
 

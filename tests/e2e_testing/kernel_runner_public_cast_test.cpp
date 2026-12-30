@@ -357,6 +357,178 @@ void qualify_two_cast_stages(bool compact, int a65_workers, OutputPlacement plac
   require_publication(retained.front(), compact, heap);
 }
 
+constexpr std::array<float, 8> kIdentityPattern{0.0F, 1.0F,   -2.0F,   0.5F,
+                                                3.5F, 256.0F, -0.125F, 64.0F};
+constexpr std::array<std::uint16_t, 8> kIdentityWords{0x0000, 0x3F80, 0xC000, 0x3F00,
+                                                      0x4060, 0x4380, 0xBE00, 0x4280};
+
+// "left" and "right" differ in size and phase, so reading the other tensor cannot pass.
+Tensor identity_input(const std::string& name, TensorMemory memory) {
+  const bool left = name == "left";
+  std::vector<float> values(left ? 192 : 48);
+  for (std::size_t i = 0; i < values.size(); ++i)
+    values[i] = kIdentityPattern[(i + (left ? 0 : 3)) % 8];
+  auto tensor = Tensor::from_vector(
+      values, left ? std::vector<int64_t>{8, 8, 3} : std::vector<int64_t>{4, 4, 3}, memory);
+  tensor.layout = TensorLayout::HWC;
+  tensor.route.name = name;
+  return tensor;
+}
+
+void check_identity(const TensorList& outputs, TensorDType dtype, std::size_t count = 2) {
+  require(outputs.size() == count, "identity output count");
+  for (std::size_t n = 0; n < outputs.size(); ++n) {
+    const bool left = n == 0;
+    const auto& tensor = outputs[n];
+    require(tensor.route.name == (left ? "left" : "right"), "identity output name or order");
+    require(tensor.dtype == dtype && tensor.shape == (left ? std::vector<int64_t>{8, 8, 3}
+                                                           : std::vector<int64_t>{4, 4, 3}),
+            "identity output dtype or shape");
+    const bool narrow = dtype == TensorDType::BFloat16;
+    const std::size_t elements = left ? 192 : 48;
+    auto cpu = tensor.cpu().contiguous();
+    auto mapping = cpu.map(MapMode::Read);
+    require(mapping.data && mapping.size_bytes >= elements * (narrow ? 2 : 4),
+            "identity output extent");
+    for (std::size_t i = 0; i < elements; ++i) {
+      const std::size_t k = (i + (left ? 0 : 3)) % 8;
+      if (narrow ? static_cast<const std::uint16_t*>(mapping.data)[i] != kIdentityWords[k]
+                 : static_cast<const float*>(mapping.data)[i] != kIdentityPattern[k])
+        throw std::runtime_error(tensor.route.name + " differs at element " + std::to_string(i));
+    }
+  }
+}
+
+void require_cast_members(Run& run, std::size_t count, simaai::scheduler::client::Target target) {
+  require_prepared_runners(run, 1);
+  auto* pipeline = run_internal::core(run)->pipeline.stream.pipeline_handle();
+  auto* iterator = gst_bin_iterate_recurse(GST_BIN(pipeline));
+  GValue element = G_VALUE_INIT;
+  bool matched = false;
+  while (gst_iterator_next(iterator, &element) == GST_ITERATOR_OK) {
+    auto* instance = GST_ELEMENT(g_value_get_object(&element));
+    auto* factory = gst_element_get_factory(instance);
+    if (factory &&
+        g_str_equal(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "neatkernelrunner")) {
+      const auto stage = simaai::scheduler::testing::inspect_stage(instance);
+      matched = stage.members.size() == count &&
+                std::all_of(stage.members.begin(), stage.members.end(), [&](const auto& member) {
+                  return member.prepared && member.target == target;
+                });
+    }
+    g_value_reset(&element);
+  }
+  if (G_IS_VALUE(&element))
+    g_value_unset(&element);
+  gst_iterator_free(iterator);
+  require(matched, "Cast members did not prepare on the requested target");
+}
+
+// Each tensor of a multi-input standalone Cast must convert its own data.
+void qualify_multi_input_identity(bool copy_input) {
+  namespace policies = sima_test::legacy_input_policy;
+  using Target = simaai::scheduler::client::Target;
+  unsigned failures = 0;
+  const auto report = [&](const char* name, const auto& body) {
+    const char* mode = copy_input ? ", copy_input on: " : ", copy_input off: ";
+    try {
+      body();
+      std::cout << name << mode << "PASS\n";
+    } catch (const std::exception& error) {
+      std::cout << name << mode << error.what() << '\n';
+      ++failures;
+    }
+  };
+  const auto build = [&](CastDirection direction, InputMemoryPolicy memory,
+                         const TensorList& inputs, Target target = Target::A65) {
+    GraphOptions policy;
+    policy.processcvu_requested_run_target = target == Target::A65 ? "A65" : "EV74";
+    Graph graph(policy);
+    InputOptions ingress;
+    ingress.payload_type = PayloadType::Tensor;
+    ingress.memory_policy = memory;
+    graph.add(nodes::Input(ingress));
+    CastOptions cast;
+    cast.direction = direction;
+    graph.add(nodes::Cast(cast));
+    graph.add(nodes::Output());
+    RunOptions options;
+    options.output_memory = OutputMemory::ZeroCopy;
+    options.advanced.copy_input = copy_input;
+    auto run = graph.build(inputs, options);
+    require_cast_members(run, inputs.size(), target);
+    return run;
+  };
+  const auto narrow = [&](const TensorList& inputs, Target target = Target::A65) {
+    auto run = build(CastDirection::Fp32ToBf16, policies::SystemMemory, inputs, target);
+    check_identity(run.run(inputs, 5000), TensorDType::BFloat16, inputs.size());
+  };
+
+  // The "fresh" Run stays open while its zero-copy outputs are the next Run's input.
+  std::optional<Run> fresh;
+  TensorList narrowed;
+  report("fresh", [&] {
+    const TensorList inputs{identity_input("left", TensorMemory::CPU),
+                            identity_input("right", TensorMemory::CPU)};
+    fresh.emplace(build(CastDirection::Fp32ToBf16, policies::SystemMemory, inputs));
+    narrowed = fresh->run(inputs, 5000);
+    check_identity(narrowed, TensorDType::BFloat16);
+  });
+  report("cpu() copies", [&] {
+    TensorList inputs;
+    for (const auto* name : {"left", "right"}) {
+      inputs.push_back(identity_input(name, TensorMemory::DSP).cpu());
+      require(inputs.back().storage->kind == StorageKind::CpuOwned, "cpu() copy is not CPU owned");
+    }
+    narrow(inputs);
+  });
+  const auto widen = [&](const TensorList& inputs, InputMemoryPolicy memory) {
+    auto run = build(CastDirection::Bf16ToFp32, memory, inputs);
+    check_identity(run.run(inputs, 5000), TensorDType::Float32);
+  };
+  report("packed views", [&] {
+    require(narrowed.size() == 2, "NOT REACHED: no outputs from fresh");
+    const auto& first = narrowed.front().storage;
+    const auto& second = narrowed.back().storage;
+    require(first && second && first->kind == StorageKind::GstSample && first->holder &&
+                first->holder.get() == second->holder.get() &&
+                gst_buffer_n_memory(
+                    gst_sample_get_buffer(static_cast<GstSample*>(first->holder.get()))) == 1 &&
+                narrowed.front().byte_offset != narrowed.back().byte_offset,
+            "fresh outputs are not packed views of one memory");
+    widen(narrowed, copy_input ? policies::SystemMemory : policies::Cma);
+  });
+  report("clones", [&] {
+    require(narrowed.size() == 2, "NOT REACHED: no outputs from fresh");
+    const TensorList inputs{narrowed.front().clone(), narrowed.back().clone()};
+    require(inputs.front().storage->kind == StorageKind::CpuOwned &&
+                inputs.back().storage->kind == StorageKind::CpuOwned,
+            "clone is not CPU owned");
+    widen(inputs, policies::SystemMemory);
+  });
+  report("reordered", [&] {
+    TensorList inputs{identity_input("right", TensorMemory::CPU),
+                      identity_input("left", TensorMemory::CPU)};
+    inputs.front().route.logical_index = 1;
+    inputs.back().route.logical_index = 0;
+    auto run = build(CastDirection::Fp32ToBf16, policies::SystemMemory, inputs);
+    check_identity(run.run(inputs, 5000), TensorDType::BFloat16);
+  });
+  if (!copy_input) {
+    const auto on_ev74 = [&](const TensorList& inputs) {
+      auto run = build(CastDirection::Fp32ToBf16, policies::Cma, inputs, Target::EV74);
+      check_identity(run.run(inputs, 5000), TensorDType::BFloat16, inputs.size());
+    };
+    report("EV74 single-tensor control",
+           [&] { on_ev74({identity_input("left", TensorMemory::DSP)}); });
+    report("EV74", [&] {
+      on_ev74(
+          {identity_input("left", TensorMemory::DSP), identity_input("right", TensorMemory::DSP)});
+    });
+  }
+  require(failures == 0, "multi-input Cast identity cases failed");
+}
+
 struct MeasurementOptions {
   std::size_t samples = 0, warmup = 2000, depth = 1;
   std::string raw;
@@ -563,6 +735,9 @@ int main(int argc, char** argv) {
       qualify_named_output_placement(mode == "compact", true, false, queues);
     for (const auto combine : {CombinePolicy::None, CombinePolicy::ByFrame, CombinePolicy::ByPts})
       qualify_bundle_output_placement(mode == "compact", combine);
+    if (mode == "native")
+      for (const bool copy : {false, true})
+        qualify_multi_input_identity(copy);
     const char* output_default = std::getenv("SIMA_OUTPUT_MEMORY_DEFAULT");
     const std::optional<std::string> saved_default =
         output_default ? std::optional<std::string>(output_default) : std::nullopt;

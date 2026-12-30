@@ -811,7 +811,8 @@ struct Tensor {
 
   /// Return a contiguous-strided copy of this tensor (no-op if already contiguous).
   Tensor contiguous() const;
-  /// Return a deep copy with independently-owned storage.
+  /// Return a deep copy with independently-owned storage. The copy is packed from byte zero, so
+  /// `byte_offset` and `route.physical_byte_offset` are 0; other route metadata is kept.
   Tensor clone() const;
   /// Return this tensor materialized on `target` device, copying if necessary.
   Tensor to(Device target) const;

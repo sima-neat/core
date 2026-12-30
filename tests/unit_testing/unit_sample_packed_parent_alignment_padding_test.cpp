@@ -1,10 +1,12 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
+#include "pipeline/internal/TensorUtil.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "test_main.h"
 
 #include <gst/gst.h>
+#include <gstsimaaitensorbuffer_meta.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -42,6 +44,39 @@ void ensure_gst_ready() {
   if (gst_meta_get_info(SIMA_TENSOR_SET_META_NAME) == nullptr) {
     (void)gst_meta_register_custom(SIMA_TENSOR_SET_META_NAME, tags, nullptr, nullptr, nullptr);
   }
+}
+
+void require_binding(GstBuffer* buffer, std::size_t index, std::uint64_t byte_offset,
+                     std::uint64_t size_bytes) {
+  simaai::gst::TensorBufferPhysicalBinding binding;
+  std::string err;
+  require(simaai::gst::tensor_buffer_physical_binding_at(buffer, index, &binding, &err),
+          "packed parent has no binding for a pushed position: " + err);
+  require(binding.memory_index == 0 && binding.byte_offset == byte_offset &&
+              binding.size_bytes == size_bytes,
+          "packed parent binding " + std::to_string(index) + " is {" +
+              std::to_string(binding.memory_index) + ", " + std::to_string(binding.byte_offset) +
+              ", " + std::to_string(binding.size_bytes) + "}");
+}
+
+Tensor make_wrapped_bf16_tensor(std::size_t bytes, std::vector<int64_t> shape,
+                                std::vector<int64_t> strides_bytes, const std::string& name) {
+  auto* producer = g_malloc0(bytes);
+  GstBuffer* buffer = gst_buffer_new_wrapped(producer, bytes);
+  require(buffer != nullptr, "wrapped producer buffer");
+  GstSample* sample = gst_sample_new(buffer, nullptr, nullptr, nullptr);
+  gst_buffer_unref(buffer);
+  require(sample != nullptr, "wrapped producer sample");
+  Tensor t;
+  t.storage = pipeline_internal::make_gst_sample_storage(sample);
+  gst_sample_unref(sample);
+  t.dtype = TensorDType::BFloat16;
+  t.shape = std::move(shape);
+  t.strides_bytes = std::move(strides_bytes);
+  t.route.physical_index = 7;
+  t.route.segment_name = "packed";
+  t.route.name = name;
+  return t;
 }
 
 // Logical shape yields `logical_bytes`; storage is allocated `storage_bytes`
@@ -158,6 +193,8 @@ void test_strided_dense_payload_compaction() {
   require(view.tensors[1].size_bytes == 6U, "second tensor logical size should be tight");
   require(view.tensors[1].stride_bytes == std::vector<int64_t>({3, 1}),
           "second tensor descriptor should describe the compacted packed-parent view");
+  require_binding(view.buffer, 0, 0, 2);
+  require_binding(view.buffer, 1, 2, 6);
 
   const std::vector<std::uint8_t> payload = read_gst_buffer_bytes(view.buffer);
   const std::vector<std::uint8_t> expected = {'G', 'H', 'A', 'B', 'C', 'D', 'E', 'F'};
@@ -165,6 +202,35 @@ void test_strided_dense_payload_compaction() {
           "packed parent buffer is smaller than expected logical payload");
   require(std::equal(expected.begin(), expected.end(), payload.begin()),
           "packed parent must compact dense strided input bytes before appending the next tensor");
+}
+
+// A tessellated tensor occupies its whole runtime span in the parent, not only its logical bytes.
+void test_packed_parent_binding_spans() {
+  ensure_gst_ready();
+
+  Tensor first = make_wrapped_bf16_tensor(32U, {1, 1, 1, 9}, {18, 18, 18, 2}, "feature");
+  first.semantic.tess = TessSpec{{}, "MLA"};
+  first.route.logical_index = 0;
+  Tensor second = make_wrapped_bf16_tensor(16U, {1, 1, 1, 2}, {4, 4, 4, 2}, "sibling");
+  second.route.logical_index = 1;
+
+  std::string err;
+  auto holder = pipeline_internal::make_sample_holder_from_bundle(
+      sample_from_tensors(TensorList{first, second}), &err, /*allow_zero_copy=*/false);
+  require(holder != nullptr, std::string("failed to materialize tensor-set holder: ") + err);
+
+  auto* gst_sample = static_cast<GstSample*>(holder.get());
+  simaai::neat::pipeline_internal::TensorBufferView view;
+  require(simaai::neat::pipeline_internal::tensor_buffer_descriptor_from_sample(gst_sample, &view,
+                                                                                &err),
+          std::string("failed to extract tensorbuffer descriptor: ") + err);
+  GstBuffer* buffer = gst_sample_get_buffer(gst_sample);
+  require(gst_buffer_n_memory(buffer) == 1 && gst_buffer_get_size(buffer) == 36 &&
+              view.tensors.size() == 2U && view.tensors[0].size_bytes == 18U &&
+              view.tensors[1].size_bytes == 4U && view.tensors[1].byte_offset == 32U,
+          "fixture must be a packed parent with a padded tessellated first tensor");
+  require_binding(buffer, 0, 0, 32);
+  require_binding(buffer, 1, 32, 4);
 }
 
 } // namespace
@@ -175,5 +241,7 @@ int main() {
                                   [] { test_alignment_padding_offsets(); });
   failures += sima_test::run_test("unit_sample_packed_parent_strided_dense_payload_test",
                                   [] { test_strided_dense_payload_compaction(); });
+  failures += sima_test::run_test("unit_sample_packed_parent_binding_spans_test",
+                                  [] { test_packed_parent_binding_spans(); });
   return failures == 0 ? 0 : 1;
 }
