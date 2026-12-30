@@ -118,6 +118,10 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
           "wrong graph run export schema");
   require(json.at("schema_version").get<int>() == 1, "wrong graph run schema version");
   require(json.at("label").get<std::string>() == "unit_export", "wrong export label");
+  const std::string unlabeled = run_to_json(run, RunExportOptions{}, &err);
+  require(err.empty(), "run_to_json with an empty label failed: " + err);
+  const std::string label = nlohmann::json::parse(unlabeled).at("label").get<std::string>();
+  require(label == "run", "an empty export label should read run, got " + label);
   require(json.at("graph").at("mode").get<std::string>() == "connected",
           "connected graph should export connected mode");
   require(array_has_name(json.at("graph").at("named_inputs"), "image"),
