@@ -238,6 +238,9 @@ public:
     return mpk_contract_;
   }
   const simaai::neat::pipeline_internal::sima::RouteGraph& route_graph() const;
+  // One entry per MPK plugin: true for an A65 stage whose packaged module only aliases its
+  // inputs. Such a stage is an address view and runs no command.
+  const std::vector<bool>& view_only_host_plugins() const;
   PipelineType pipeline_type() const {
     return pipeline_type_;
   }
@@ -344,6 +347,7 @@ private:
   mutable std::shared_ptr<const ModelFragmentPlanSource> dmabuf_fragment_source_;
   mutable pipeline_internal::DmabufEligibilityReport execution_admission_;
   mutable std::optional<simaai::neat::pipeline_internal::sima::RouteGraph> route_graph_;
+  mutable std::optional<std::vector<bool>> view_only_host_plugins_;
   std::optional<pipeline_internal::sima::ModelManagedRouteFlags> model_managed_route_flags_;
   std::vector<ExecutionStageKind> model_managed_post_kinds_;
 };

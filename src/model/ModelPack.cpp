@@ -25,6 +25,7 @@
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
 #include "pipeline/internal/sima/static_contract/DmabufPlanContractProjection.h"
 #include "pipeline/internal/sima/static_contract/ModelStorageRequirements.h"
+#include "pipeline/internal/sima/static_contract/TvmHostModuleGraph.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
@@ -2063,8 +2064,8 @@ static std::vector<ModelFragment::StageFacts> build_stage_facts_from_execution_p
       if (!mla_stage) {
         throw std::runtime_error(
             "ModelFragment: strict MPK MLA contract missing for stage '" + stage.stage_name +
-            "'. Ensure the MPK manifest includes an MLA plugin with"
-            " input/output tensor contracts (processor='MLA' or kernel='infer').");
+            "'. Ensure the MPK manifest includes an MLA plugin (processor='MLA') with"
+            " input/output tensor contracts.");
       }
       if (to_upper(mla_stage->processor) != "MLA") {
         throw std::runtime_error("ModelFragment: execution-stage identity '" + stage.stage_name +
@@ -3578,6 +3579,28 @@ const pipeline_internal::sima::RouteGraph& ModelPack::route_graph() const {
     route_graph_ = pipeline_internal::sima::build_route_graph(*mpk_contract_);
   }
   return *route_graph_;
+}
+
+const std::vector<bool>& ModelPack::view_only_host_plugins() const {
+  if (view_only_host_plugins_.has_value()) {
+    return *view_only_host_plugins_;
+  }
+  namespace sc = pipeline_internal::sima::static_contract;
+  std::vector<bool> view_only(mpk_contract_.has_value() ? mpk_contract_->plugins.size() : 0U,
+                              false);
+  if (mpk_contract_.has_value() && mpk_package_.has_value()) {
+    for (const auto& artifact : mpk_package_->host_executables) {
+      const auto index = pipeline_internal::sima::find_plugin_index_by_name_or_id(
+          *mpk_contract_, artifact.logical_stage_id);
+      // An unreadable module is reported by execution admission; here it stays a compute stage.
+      const auto graph = sc::read_tvm_host_module_graph(artifact.resolved_path, nullptr);
+      if (index.has_value() && *index < view_only.size() && graph.has_value()) {
+        view_only[*index] = sc::is_alias_only_host_module(graph->output_alias_input);
+      }
+    }
+  }
+  view_only_host_plugins_ = std::move(view_only);
+  return *view_only_host_plugins_;
 }
 
 ExecutionPlan ModelPack::semantic_execution_plan() const {

@@ -2,6 +2,7 @@
 #include "model/Model.h"
 #include "model_archive_fixture_utils.h"
 #include "model/internal/ModelPack.h"
+#include "model/internal/ModelParser.h"
 #include "model/internal/InputPlanner.h"
 #include "model/internal/RoutePlanner.h"
 #include "nodes/common/Queue.h"
@@ -15,6 +16,7 @@
 #include "pipeline/internal/RenderedMlaContractQuery.h"
 #include "pipeline/internal/SelectedStageBoundary.h"
 #include "pipeline/internal/sima/MpkContract.h"
+#include "pipeline/internal/sima/static_contract/PhysicalExecutionPlan.h"
 #include "test_main.h"
 
 #include <glib.h>
@@ -42,7 +44,9 @@ void write_monolithic_topology_elf(const std::filesystem::path& path) {
 }
 
 void write_host_module(const std::filesystem::path& path, const std::uint64_t rows,
-                       const std::vector<std::string>& input_names) {
+                       const std::vector<std::string>& input_names,
+                       const std::string& input_dtype = "float32",
+                       const std::string& output_dtype = "float32") {
   require(!input_names.empty(), "synthetic A65 module needs one or more inputs");
   nlohmann::json nodes = nlohmann::json::array();
   nlohmann::json arguments = nlohmann::json::array();
@@ -57,7 +61,7 @@ void write_host_module(const std::filesystem::path& path, const std::uint64_t ro
     arguments.push_back(index);
     call_inputs.push_back(nlohmann::json::array({index, 0, 0}));
     shapes.push_back(nlohmann::json::array({rows, 1225U}));
-    dtypes.push_back("float32");
+    dtypes.push_back(input_dtype);
     storage.push_back(index);
     row_ptr.push_back(index + 1U);
   }
@@ -70,7 +74,7 @@ void write_host_module(const std::filesystem::path& path, const std::uint64_t ro
                      {"num_outputs", "1"}}},
                    {"inputs", call_inputs}});
   shapes.push_back(nlohmann::json::array({rows, 1225U}));
-  dtypes.push_back("float32");
+  dtypes.push_back(output_dtype);
   storage.push_back(call_index);
   row_ptr.push_back(call_index + 1U);
   const nlohmann::ordered_json graph_json{
@@ -106,38 +110,529 @@ void write_host_module(const std::filesystem::path& path, const std::uint64_t ro
   write_host_module(path, rows, {"host_input"});
 }
 
-void write_mla_a65_manifest(const std::filesystem::path& path, const std::uint64_t rows) {
+// An EV74 cast plugin node from `in` to `out`; both are manifest tensor nodes with dtype/shape.
+nlohmann::ordered_json make_cast_plugin(const std::string& name, const int sequence,
+                                        const nlohmann::ordered_json& in,
+                                        const nlohmann::ordered_json& out) {
+  using json = nlohmann::ordered_json;
+  return json{{"name", name},
+              {"sequence", sequence},
+              {"processor", "EV74"},
+              {"type", "sgpProcess"},
+              {"config_params",
+               {{"desired_batch_size", 1},
+                {"actual_batch_size", 1},
+                {"kernel", "cast_transform"},
+                {"params",
+                 {{"out_dtype", out["dtype"]},
+                  {"input_shapes", json::array({in["shape"]})},
+                  {"output_shapes", json::array({out["shape"]})}}}}},
+              {"input_nodes", json::array({in})},
+              {"output_nodes", json::array({out})}};
+}
+
+// Where a CVU cast sits relative to the terminal A65 of the synthetic pack.
+// `TwoAfterA65` fans the A65 output out into two casts, both declared as model outputs.
+enum class MlaTailCast { None, BeforeA65, AfterA65, TwoAfterA65 };
+
+std::string mla_elf_name(const std::size_t index) {
+  return index == 0U ? "model.elf" : "model_" + std::to_string(index) + ".elf";
+}
+
+// `mla_count` blocks of MLA -> A65 (-> cast -> next MLA), ending in a terminal A65. `cast` adds a
+// bfloat16 cast between the last MLA and that A65, or after it. Zero MLA stages leaves only the
+// A65. `ingress_cast` puts a float32 -> bfloat16 cast in front of the first MLA.
+// `public_cast_output` (with a cast before the A65) adds a terminal PassThrough that declares both
+// the cast output and the A65 output as model outputs, in that order.
+void write_mla_a65_manifest(const std::filesystem::path& path, const std::uint64_t rows,
+                            const std::size_t mla_count = 1U,
+                            const MlaTailCast cast = MlaTailCast::None,
+                            const bool ingress_cast = false,
+                            const bool public_cast_output = false) {
+  using json = nlohmann::ordered_json;
   const std::uint64_t logical_bytes = rows * 1225U * 4U;
+  const auto tensor = [&](const std::string& name, const std::uint64_t bytes,
+                          const std::string& dtype) {
+    return json{{"name", name}, {"size", bytes}, {"dtype", dtype}, {"shape", {rows, 1225U}}};
+  };
+  const auto config_type = [](const json& node) {
+    return json::array({{{"scalar", node["dtype"]}, {"shape", node["shape"]}}});
+  };
+  const auto cast_plugin = [](const std::string& name, const int sequence, const json& in,
+                              const json& out) {
+    return make_cast_plugin(name, sequence, in, out);
+  };
+  json model_input = tensor("input", logical_bytes, "float32");
+  if (mla_count > 0U)
+    model_input = {{"name", "input"}, {"size", 16}, {"dtype", "float32"}, {"shape", {1, 4}}};
+  json previous = model_input;
+  json plugins = json::array();
+  int sequence = 1;
+  if (ingress_cast && mla_count > 0U) {
+    previous = {{"name", "ingress_out"}, {"size", 8}, {"dtype", "bfloat16"}, {"shape", {1, 4}}};
+    plugins.push_back(cast_plugin("cast_ingress", sequence++, model_input, previous));
+  }
+  for (std::size_t index = 0U; index < std::max<std::size_t>(mla_count, 1U); ++index) {
+    const bool last = index + 1U >= mla_count;
+    json a65_input = previous;
+    if (mla_count > 0U) {
+      const bool bf16_out = last && cast == MlaTailCast::BeforeA65;
+      const json mla_out =
+          tensor("pitched_" + std::to_string(index), bf16_out ? logical_bytes / 2U : logical_bytes,
+                 bf16_out ? "bfloat16" : "float32");
+      plugins.push_back({{"name", "MLA_" + std::to_string(sequence - 1)},
+                         {"sequence", sequence++},
+                         {"processor", "MLA"},
+                         {"type", "sgpProcess"},
+                         {"config_params",
+                          {{"desired_batch_size", 1},
+                           {"actual_batch_size", 1},
+                           {"number_of_quads_to_user", 4},
+                           {"input_types", config_type(previous)},
+                           {"output_types", config_type(mla_out)}}},
+                         {"input_nodes", json::array({previous})},
+                         {"output_nodes", json::array({mla_out})},
+                         {"resources", {{"executable", mla_elf_name(index)}}}});
+      a65_input = mla_out;
+      if (bf16_out) {
+        a65_input = tensor("cast_in_" + std::to_string(index), logical_bytes, "float32");
+        plugins.push_back(
+            cast_plugin("cast_" + std::to_string(sequence - 1), sequence++, mla_out, a65_input));
+      }
+    }
+    const bool publishes =
+        last && cast != MlaTailCast::AfterA65 && cast != MlaTailCast::TwoAfterA65;
+    const json a65_out = tensor(publishes ? "output" : "host_out_" + std::to_string(index),
+                                logical_bytes, "float32");
+    plugins.push_back({{"name", "APU_" + std::to_string(sequence - 1)},
+                       {"sequence", sequence++},
+                       {"processor", "A65"},
+                       {"type", "sgpProcess"},
+                       {"config_params",
+                        {{"input_names", json::array({"host_input"})},
+                         {"input_types", config_type(a65_input)},
+                         {"output_types", config_type(a65_out)}}},
+                       {"input_nodes", json::array({a65_input})},
+                       {"output_nodes", json::array({a65_out})},
+                       {"resources", {{"executable", "host.so"}}}});
+    if (public_cast_output && last && mla_count > 0U && cast == MlaTailCast::BeforeA65) {
+      const auto pass_node = [](const json& src) {
+        return json{{"name", "pass_" + src["name"].get<std::string>()},
+                    {"size", src["size"]},
+                    {"dtype", src["dtype"]},
+                    {"shape", src["shape"]}};
+      };
+      plugins.push_back({{"name", "PassThrough"},
+                         {"sequence", sequence++},
+                         {"processor", "EV74"},
+                         {"type", "sgpProcess"},
+                         {"config_params",
+                          {{"desired_batch_size", 1},
+                           {"actual_batch_size", 1},
+                           {"kernel", "pass_through"},
+                           {"params", json::object()}}},
+                         {"input_nodes", json::array({a65_input, a65_out})},
+                         {"output_nodes", json::array({pass_node(a65_input), pass_node(a65_out)})},
+                         {"resources", nullptr}});
+    }
+    if (last && cast == MlaTailCast::TwoAfterA65) {
+      json pass_inputs = json::array();
+      json pass_outputs = json::array();
+      for (const std::string lane : {"a", "b"}) {
+        const json out = tensor("output_" + lane, logical_bytes / 2U, "bfloat16");
+        plugins.push_back(cast_plugin("cast_" + lane, sequence++, a65_out, out));
+        pass_inputs.push_back(out);
+        pass_outputs.push_back(tensor("pass_output_" + lane, logical_bytes / 2U, "bfloat16"));
+      }
+      plugins.push_back({{"name", "PassThrough"},
+                         {"sequence", sequence++},
+                         {"processor", "EV74"},
+                         {"type", "sgpProcess"},
+                         {"config_params",
+                          {{"desired_batch_size", 1},
+                           {"actual_batch_size", 1},
+                           {"kernel", "pass_through"},
+                           {"params", json::object()}}},
+                         {"input_nodes", std::move(pass_inputs)},
+                         {"output_nodes", std::move(pass_outputs)},
+                         {"resources", nullptr}});
+    } else if (!last || cast == MlaTailCast::AfterA65) {
+      previous = tensor(last ? "output" : "cast_out_" + std::to_string(index), logical_bytes / 2U,
+                        "bfloat16");
+      plugins.push_back(
+          cast_plugin("cast_" + std::to_string(sequence - 1), sequence++, a65_out, previous));
+    }
+  }
+  const json manifest{{"name", "modelpack-mla-a65-pitch"},
+                      {"model_sdk_version", "2.1.0"},
+                      {"input_nodes", json::array({model_input})},
+                      {"plugins", plugins}};
   std::ofstream output(path);
   require(output.is_open(), "failed to create synthetic MLA-to-A65 MPK");
-  output << R"json({
-    "name":"modelpack-mla-a65-pitch","model_sdk_version":"2.1.0",
-    "input_nodes":[{"name":"input","size":16}],
-    "plugins":[
-      {"name":"MLA_0","sequence":1,"processor":"MLA","type":"sgpProcess",
-       "config_params":{"desired_batch_size":1,"actual_batch_size":1,
-                        "number_of_quads_to_user":4,
-                        "input_types":[{"scalar":"float32","shape":[1,4]}],
-                        "output_types":[{"scalar":"float32","shape":[)json"
-         << rows << R"json(,1225]}]},
-       "input_nodes":[{"name":"input","size":16}],
-       "output_nodes":[{"name":"pitched","size":)json"
-         << logical_bytes << R"json(}],
-       "resources":{"executable":"model.elf"}},
-      {"name":"APU_1","sequence":2,"processor":"A65","type":"sgpProcess",
-       "config_params":{"input_names":["host_input"],
-                        "input_types":[{"scalar":"float32","shape":[)json"
-         << rows << R"json(,1225]}],
-                        "output_types":[{"scalar":"float32","shape":[)json"
-         << rows << R"json(,1225]}]},
-       "input_nodes":[{"name":"pitched","size":)json"
-         << logical_bytes << R"json(}],
-       "output_nodes":[{"name":"output","size":)json"
-         << logical_bytes << R"json(}],
-       "resources":{"executable":"host.so"}}
-    ]
-  })json";
+  output << manifest.dump(2);
   require(output.good(), "failed to write synthetic MLA-to-A65 MPK");
+}
+
+// Tails whose last MLA has two bfloat16 output lanes (split by an unpack view) feeding different
+// consumers.
+enum class BranchedTail {
+  // lane A -> terminal A65; lane B -> public cast, ranked before the A65.
+  PublicCastBesideA65,
+  // lane B -> cast -> terminal A65; lane A -> public cast, ranked after the A65.
+  PublicCastAfterA65,
+  // The same lanes, with the public cast ranked before the A65.
+  PublicCastBeforeA65,
+};
+
+// `mla_count` MLA stages chained directly, then the lane split and the branches of `tail`.
+// `slice_views` splits the lanes with two slice views, as compiled models do, instead of an unpack.
+// `a65_dtype` is the dtype of the A65 output, such as int32 for a token.
+void write_branched_tail_manifest(const std::filesystem::path& path, const std::size_t mla_count,
+                                  const BranchedTail tail, const bool slice_views = false,
+                                  const std::string& a65_dtype = "float32") {
+  using json = nlohmann::ordered_json;
+  const auto node = [](const std::string& name, const std::uint64_t bytes, const std::string& dtype,
+                       const json& shape) {
+    return json{{"name", name}, {"size", bytes}, {"dtype", dtype}, {"shape", shape}};
+  };
+  const auto config_type = [](const json& tensor) {
+    return json::array({{{"scalar", tensor["dtype"]}, {"shape", tensor["shape"]}}});
+  };
+  const json model_input = node("input", 16U, "float32", {1, 4});
+  const json lane_shape = {1, 1225};
+  const json root = slice_views ? node("mla_root", 4900U, "bfloat16", {1, 2450})
+                                : node("mla_root", 4900U, "int8", {1, 4900});
+  const json lane_a = node("lane_a", 2450U, "bfloat16", lane_shape);
+  const json lane_b = node("lane_b", 2450U, "bfloat16", lane_shape);
+  json plugins = json::array();
+  int sequence = 1;
+  json previous = model_input;
+  for (std::size_t index = 0U; index < mla_count; ++index) {
+    const bool last = index + 1U == mla_count;
+    const json out = last ? root : node("mla_mid_" + std::to_string(index), 16U, "float32", {1, 4});
+    plugins.push_back({{"name", "MLA_" + std::to_string(index)},
+                       {"sequence", sequence++},
+                       {"processor", "MLA"},
+                       {"type", "sgpProcess"},
+                       {"config_params",
+                        {{"desired_batch_size", 1},
+                         {"actual_batch_size", 1},
+                         {"number_of_quads_to_user", 4},
+                         {"input_types", config_type(previous)},
+                         {"output_types", config_type(out)}}},
+                       {"input_nodes", json::array({previous})},
+                       {"output_nodes", json::array({out})},
+                       {"resources", {{"executable", mla_elf_name(index)}}}});
+    previous = out;
+  }
+  if (slice_views) {
+    for (const json& lane : {lane_a, lane_b}) {
+      const int begin = &lane == &lane_a ? 0 : 1225;
+      plugins.push_back({{"name", "slice_" + lane["name"].get<std::string>()},
+                         {"sequence", sequence++},
+                         {"processor", "EV74"},
+                         {"type", "sgpProcess"},
+                         {"config_params",
+                          {{"desired_batch_size", 1},
+                           {"actual_batch_size", 1},
+                           {"kernel", "slice_transform"},
+                           {"params",
+                            {{"begin", {0, begin}},
+                             {"end", {1, begin + 1225}},
+                             {"input_shape", root["shape"]},
+                             {"output_shape", lane_shape},
+                             {"input_shapes", json::array({root["shape"]})},
+                             {"output_shapes", json::array({lane_shape})}}}}},
+                         {"input_nodes", json::array({root})},
+                         {"output_nodes", json::array({lane})},
+                         {"resources", {{"executable", "kernel_name_tbd"}}}});
+    }
+  } else {
+    plugins.push_back({{"name", "unpack"},
+                       {"sequence", sequence++},
+                       {"processor", "EV74"},
+                       {"type", "sgpProcess"},
+                       {"config_params",
+                        {{"desired_batch_size", 1},
+                         {"actual_batch_size", 1},
+                         {"kernel", "unpack_transform"},
+                         {"params",
+                          {{"tensor_types", {"bfloat16", "bfloat16"}},
+                           {"tensor_shapes", json::array({lane_shape, lane_shape})},
+                           {"input_shapes", json::array({root["shape"]})},
+                           {"output_shapes", json::array({lane_shape, lane_shape})}}}}},
+                       {"input_nodes", json::array({root})},
+                       {"output_nodes", json::array({lane_a, lane_b})},
+                       {"resources", {{"executable", "kernel_name_tbd"}}}});
+  }
+  const json a65_out = node("output", 4900U, a65_dtype, lane_shape);
+  const auto a65 = [&](const json& input) {
+    return json{{"name", "APU_a65"},
+                {"sequence", sequence++},
+                {"processor", "A65"},
+                {"type", "sgpProcess"},
+                {"config_params",
+                 {{"input_names", json::array({"host_input"})},
+                  {"input_types", config_type(input)},
+                  {"output_types", config_type(a65_out)}}},
+                {"input_nodes", json::array({input})},
+                {"output_nodes", json::array({a65_out})},
+                {"resources", {{"executable", "host.so"}}}};
+  };
+  if (tail == BranchedTail::PublicCastBesideA65) {
+    plugins.push_back(make_cast_plugin("cast_public", sequence++, lane_b,
+                                       node("cast_public_out", 4900U, "float32", lane_shape)));
+    plugins.push_back(a65(lane_a));
+  } else {
+    const json fed = node("cast_feed_out", 4900U, "float32", lane_shape);
+    const json post = node("cast_public_out", 4900U, "float32", lane_shape);
+    plugins.push_back(make_cast_plugin("cast_feed", sequence++, lane_b, fed));
+    if (tail == BranchedTail::PublicCastBeforeA65)
+      plugins.push_back(make_cast_plugin("cast_public", sequence++, lane_a, post));
+    plugins.push_back(a65(fed));
+    if (tail == BranchedTail::PublicCastAfterA65)
+      plugins.push_back(make_cast_plugin("cast_public", sequence++, lane_a, post));
+  }
+  // The two terminal values need an exact ordered publication, as in the other multi-terminal
+  // packs.
+  const json public_out = node("cast_public_out", 4900U, "float32", lane_shape);
+  plugins.push_back(
+      {{"name", "PassThrough"},
+       {"sequence", sequence},
+       {"processor", "EV74"},
+       {"type", "sgpProcess"},
+       {"config_params",
+        {{"desired_batch_size", 1},
+         {"actual_batch_size", 1},
+         {"kernel", "pass_through"},
+         {"params", json::object()}}},
+       {"input_nodes", json::array({public_out, a65_out})},
+       {"output_nodes", json::array({node("pass_public", 4900U, "float32", lane_shape),
+                                     node("pass_a65", 4900U, a65_dtype, lane_shape)})},
+       {"resources", nullptr}});
+  const json manifest{{"name", "modelpack-branched-tail"},
+                      {"model_sdk_version", "2.1.0"},
+                      {"input_nodes", json::array({model_input})},
+                      {"plugins", plugins}};
+  std::ofstream output(path);
+  require(output.is_open(), "failed to create synthetic branched-tail MPK");
+  output << manifest.dump(2);
+  require(output.good(), "failed to write synthetic branched-tail MPK");
+}
+
+// A single-input A65 module from `in_shape` to `out_shape`, both float32. `view` writes the TVM
+// `__nop` form that shares the input storage (an address-only reshape); otherwise the module is a
+// materializing call.
+void write_unary_host_module(const std::filesystem::path& path, const nlohmann::json& in_shape,
+                             const nlohmann::json& out_shape, const bool view) {
+  using json = nlohmann::json;
+  const nlohmann::ordered_json graph_json{
+      {"nodes", json::array({{{"op", "null"}, {"name", "host_input"}, {"inputs", json::array()}},
+                             {{"op", "tvm_op"},
+                              {"name", view ? "reshape_nop" : "identity"},
+                              {"attrs",
+                               {{"func_name", view ? "__nop" : "fused_identity"},
+                                {"num_inputs", "1"},
+                                {"num_outputs", "1"}}},
+                              {"inputs", json::array({json::array({0, 0, 0})})}}})},
+      {"arg_nodes", json::array({0})},
+      {"heads", json::array({json::array({1, 0, 0})})},
+      {"attrs",
+       {{"shape", json::array({"list_shape", json::array({in_shape, out_shape})})},
+        {"dltype", json::array({"list_str", json::array({"float32", "float32"})})},
+        {"storage_id", json::array({"list_int", json::array({0, view ? 0 : 1})})}}},
+      {"node_row_ptr", json::array({0, 1, 2})}};
+  const std::string graph = graph_json.dump(2);
+  require(graph.starts_with("{\n  \"nodes\": ["),
+          "synthetic A65 graph lost the frozen TVM GraphExecutor marker");
+  std::string prefix(64U, '\0');
+  prefix[0] = static_cast<char>(0x7fU);
+  prefix[1] = 'E';
+  prefix[2] = 'L';
+  prefix[3] = 'F';
+  prefix[4] = 2;
+  prefix[5] = 1;
+  prefix[16] = 3;                       // ET_DYN
+  prefix[18] = static_cast<char>(183U); // EM_AARCH64
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  require(output.is_open(), "failed to create synthetic A65 module");
+  output.write(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+  output.write(graph.data(), static_cast<std::streamsize>(graph.size()));
+  output.put('\0');
+  require(output.good(), "failed to write synthetic A65 module");
+}
+
+// Tails where CVU work other than a cast sits between the last MLA and a terminal A65.
+enum class CvuTailA65 {
+  // MLA -> dequantize -> A65.
+  Dequantize,
+  // MLA -> detessellate -> dequantize -> A65.
+  DetessDequantize,
+  // MLA -> dequantize -> A65 that is only a reshape view of its input.
+  DequantizeView,
+  // lane A -> dequantize -> A65 reshape view; lane B -> dequantize. Both are model outputs.
+  DequantizeViewBesideDequantize,
+};
+
+struct CvuTailA65Shapes {
+  nlohmann::json a65_input;
+  nlohmann::json a65_output;
+  std::uint64_t mla_output_bytes = 0U;
+};
+
+CvuTailA65Shapes cvu_tail_a65_shapes(const CvuTailA65 tail) {
+  using json = nlohmann::json;
+  switch (tail) {
+  case CvuTailA65::Dequantize:
+    return {json{1, 1225}, json{1, 1225}, 1225U};
+  case CvuTailA65::DetessDequantize:
+    return {json{1, 2, 2, 4}, json{1, 2, 2, 4}, 16U};
+  case CvuTailA65::DequantizeView:
+    return {json{1, 1225}, json{1, 35, 35}, 1225U};
+  case CvuTailA65::DequantizeViewBesideDequantize:
+    return {json{1, 1225}, json{1, 35, 35}, 2450U};
+  }
+  return {};
+}
+
+void write_cvu_tail_a65_manifest(const std::filesystem::path& path, const CvuTailA65 tail) {
+  using json = nlohmann::ordered_json;
+  const auto shapes = cvu_tail_a65_shapes(tail);
+  const auto node = [](const std::string& name, const std::uint64_t bytes, const std::string& dtype,
+                       const json& shape) {
+    return json{{"name", name}, {"size", bytes}, {"dtype", dtype}, {"shape", shape}};
+  };
+  const auto config_type = [](const json& tensor) {
+    return json::array({{{"scalar", tensor["dtype"]}, {"shape", tensor["shape"]}}});
+  };
+  const auto dequantize = [&](const std::string& name, const int sequence, const json& in,
+                              const json& out) {
+    return json{{"name", name},
+                {"sequence", sequence},
+                {"processor", "EV74"},
+                {"type", "sgpProcess"},
+                {"config_params",
+                 {{"desired_batch_size", 1},
+                  {"actual_batch_size", 1},
+                  {"kernel", "dequantization_transform"},
+                  {"params",
+                   {{"channel_params", json::array({json::array({32.0, -128})})},
+                    {"input_data_type", "int8"},
+                    {"input_shapes", json::array({in["shape"]})},
+                    {"output_shapes", json::array({out["shape"]})}}}}},
+                {"input_nodes", json::array({in})},
+                {"output_nodes", json::array({out})},
+                {"resources", {{"executable", "kernel_name_tbd"}}}};
+  };
+  const bool two_lanes = tail == CvuTailA65::DequantizeViewBesideDequantize;
+  const json model_input = node("input", 16U, "float32", {1, 4});
+  // The detessellation stage reads its input as a byte carrier; the MLA output itself is typed
+  // with the frame shape.
+  const json mla_bytes_shape = json::array({1, shapes.mla_output_bytes});
+  const json mla_out =
+      node("mla_out", shapes.mla_output_bytes, "int8",
+           tail == CvuTailA65::DetessDequantize ? json(shapes.a65_input) : mla_bytes_shape);
+  json plugins = json::array();
+  int sequence = 1;
+  plugins.push_back({{"name", "MLA_0"},
+                     {"sequence", sequence++},
+                     {"processor", "MLA"},
+                     {"type", "sgpProcess"},
+                     {"config_params",
+                      {{"desired_batch_size", 1},
+                       {"actual_batch_size", 1},
+                       {"number_of_quads_to_user", 4},
+                       {"input_types", config_type(model_input)},
+                       {"output_types", config_type(mla_out)}}},
+                     {"input_nodes", json::array({model_input})},
+                     {"output_nodes", json::array({mla_out})},
+                     {"resources", {{"executable", "model.elf"}}}});
+  json quantized = mla_out;
+  json quantized_b;
+  if (tail == CvuTailA65::DetessDequantize) {
+    quantized = node("detess_out", 16U, "int8", shapes.a65_input);
+    plugins.push_back({{"name", "detess"},
+                       {"sequence", sequence++},
+                       {"processor", "EV74"},
+                       {"type", "sgpProcess"},
+                       {"config_params",
+                        {{"desired_batch_size", 1},
+                         {"actual_batch_size", 1},
+                         {"kernel", "detessellation_transform"},
+                         {"params",
+                          {{"slice_shape", {1, 1, 4}},
+                           {"frame_shape", shapes.a65_input},
+                           {"align_c16", false},
+                           {"cblock", false},
+                           {"frame_type", "int8"},
+                           {"input_shapes", json::array({mla_bytes_shape})},
+                           {"output_shapes", json::array({shapes.a65_input})}}}}},
+                       {"input_nodes", json::array({mla_out})},
+                       {"output_nodes", json::array({quantized})},
+                       {"resources", {{"executable", "kernel_name_tbd"}}}});
+  } else if (two_lanes) {
+    const json lane_shape = {1, 1225};
+    quantized = node("lane_a", 1225U, "int8", lane_shape);
+    quantized_b = node("lane_b", 1225U, "int8", lane_shape);
+    plugins.push_back({{"name", "unpack"},
+                       {"sequence", sequence++},
+                       {"processor", "EV74"},
+                       {"type", "sgpProcess"},
+                       {"config_params",
+                        {{"desired_batch_size", 1},
+                         {"actual_batch_size", 1},
+                         {"kernel", "unpack_transform"},
+                         {"params",
+                          {{"tensor_types", {"int8", "int8"}},
+                           {"tensor_shapes", json::array({lane_shape, lane_shape})},
+                           {"input_shapes", json::array({mla_bytes_shape})},
+                           {"output_shapes", json::array({lane_shape, lane_shape})}}}}},
+                       {"input_nodes", json::array({mla_out})},
+                       {"output_nodes", json::array({quantized, quantized_b})},
+                       {"resources", {{"executable", "kernel_name_tbd"}}}});
+  }
+  const std::uint64_t float_bytes = quantized["size"].get<std::uint64_t>() * 4U;
+  const json a65_in = node("dequant_0_out", float_bytes, "float32", shapes.a65_input);
+  const json a65_out = node("a65_out", float_bytes, "float32", shapes.a65_output);
+  plugins.push_back(dequantize("dequant_0", sequence++, quantized, a65_in));
+  plugins.push_back({{"name", "APU_a65"},
+                     {"sequence", sequence++},
+                     {"processor", "A65"},
+                     {"type", "sgpProcess"},
+                     {"config_params",
+                      {{"input_names", json::array({"host_input"})},
+                       {"input_types", config_type(a65_in)},
+                       {"output_types", config_type(a65_out)}}},
+                     {"input_nodes", json::array({a65_in})},
+                     {"output_nodes", json::array({a65_out})},
+                     {"resources", {{"executable", "host.so"}}}});
+  if (two_lanes) {
+    const json lane_b_out = node("dequant_1_out", float_bytes, "float32", shapes.a65_input);
+    plugins.push_back(dequantize("dequant_1", sequence++, quantized_b, lane_b_out));
+    plugins.push_back(
+        {{"name", "PassThrough"},
+         {"sequence", sequence},
+         {"processor", "EV74"},
+         {"type", "sgpProcess"},
+         {"config_params",
+          {{"desired_batch_size", 1},
+           {"actual_batch_size", 1},
+           {"kernel", "pass_through"},
+           {"params", json::object()}}},
+         {"input_nodes", json::array({a65_out, lane_b_out})},
+         {"output_nodes",
+          json::array({node("pass_a65", float_bytes, "float32", shapes.a65_output),
+                       node("pass_dequant_1", float_bytes, "float32", shapes.a65_input)})},
+         {"resources", nullptr}});
+  }
+  const json manifest{{"name", "modelpack-cvu-tail-a65"},
+                      {"model_sdk_version", "2.1.0"},
+                      {"input_nodes", json::array({model_input})},
+                      {"plugins", plugins}};
+  std::ofstream output(path);
+  require(output.is_open(), "failed to create synthetic CVU-tail MPK");
+  output << manifest.dump(2);
+  require(output.good(), "failed to write synthetic CVU-tail MPK");
 }
 
 void write_a65_join_device_boundary_manifest(const std::filesystem::path& path) {
@@ -871,20 +1366,29 @@ RUN_TEST(
       fs::remove(transform_archive, ec);
       fs::remove_all(transform_package, ec);
 
-      const auto make_mla_a65_package = [&](const std::string& label, const std::uint64_t rows) {
-        const fs::path package = root.parent_path() / label;
-        fs::remove_all(package, ec);
-        fs::create_directories(package / "etc", ec);
-        fs::create_directories(package / "lib", ec);
-        fs::create_directories(package / "share", ec);
-        require(!ec, "failed to create synthetic MLA-to-A65 package layout");
-        write_mla_a65_manifest(package / "etc" / "model_mpk.json", rows);
-        write_topology_elf(package / "share" / "model.elf",
-                           "data.ifm.persistent.afe_direct_input_0.b0", 16U,
-                           "data.ofm.persistent.afe_mla_output_0.b0", rows * 4912U);
-        write_host_module(package / "lib" / "host.so", rows);
-        return package;
-      };
+      const auto make_mla_a65_package =
+          [&](const std::string& label, const std::uint64_t rows, const std::size_t mla_count = 1U,
+              const MlaTailCast cast = MlaTailCast::None, const bool ingress_cast = false,
+              const bool public_cast_output = false) {
+            const fs::path package = root.parent_path() / label;
+            fs::remove_all(package, ec);
+            fs::create_directories(package / "etc", ec);
+            fs::create_directories(package / "lib", ec);
+            fs::create_directories(package / "share", ec);
+            require(!ec, "failed to create synthetic MLA-to-A65 package layout");
+            write_mla_a65_manifest(package / "etc" / "model_mpk.json", rows, mla_count, cast,
+                                   ingress_cast, public_cast_output);
+            for (std::size_t index = 0U; index < mla_count; ++index) {
+              const bool bf16_out = index + 1U == mla_count && cast == MlaTailCast::BeforeA65;
+              write_topology_elf(package / "share" / mla_elf_name(index),
+                                 "data.ifm.persistent.afe_direct_input_0.b0",
+                                 index == 0U ? (ingress_cast ? 8U : 16U) : 2450U,
+                                 "data.ofm.persistent.afe_mla_output_0.b0",
+                                 bf16_out ? 2464U : rows * 4912U);
+            }
+            write_host_module(package / "lib" / "host.so", rows);
+            return package;
+          };
 
       const fs::path singleton_package =
           make_mla_a65_package("neat-modelpack-mla-a65-singleton-pitch-unit", 1U);
@@ -925,6 +1429,108 @@ RUN_TEST(
               singleton_facts[1].transport_compiled->runtime_contract.logical_inputs[0].shape ==
                   std::vector<std::int64_t>({1, 1225}),
           "[1,1225] QMLA pitch is dense-address-equivalent and must remain valid for A65");
+
+      // The model/application boundary follows the last compute command (MLA or A65). A cast
+      // between the last MLA and a terminal A65 is inference work, and a cast after a terminal
+      // A65 is post-processing.
+      using simaai::neat::internal::PostRouteStageKind;
+      const auto find_fact = [](const auto& all_facts, const std::string& stage_name) {
+        return std::find_if(all_facts.begin(), all_facts.end(),
+                            [&](const auto& fact) { return fact.stage_name == stage_name; });
+      };
+      const auto plan_route = [&](const ModelPack& pack) {
+        const auto capability = simaai::neat::internal::extract_route_capability(pack);
+        return simaai::neat::internal::build_route_plan(
+            singleton_options, simaai::neat::internal::build_model_semantics(pack), &capability,
+            &pack);
+      };
+      for (const std::size_t mla_count : {std::size_t{1U}, std::size_t{2U}}) {
+        const std::string label =
+            std::to_string(mla_count) + "-MLA pack, cast before terminal A65: ";
+        const fs::path cast_package = make_mla_a65_package("neat-modelpack-cast-before-a65-" +
+                                                               std::to_string(mla_count) + "-unit",
+                                                           1U, mla_count, MlaTailCast::BeforeA65);
+        ModelPack cast_model(cast_package.string());
+        cast_model.prepare_for_execution();
+        const auto cast_plan = cast_model.execution_plan();
+        const auto& infer = cast_plan.infer;
+        require(cast_plan.post.empty(),
+                label + "the cast feeding the A65 must not be post-processing");
+        require(infer.size() >= 3U &&
+                    infer[infer.size() - 1U].kind == ExecutionStageKind::HostTvm &&
+                    infer[infer.size() - 2U].kind == ExecutionStageKind::Cast &&
+                    infer[infer.size() - 3U].kind == ExecutionStageKind::Mla,
+                label + "inference must end with the MLA, the cast and the A65");
+        const auto cast_full = cast_model.stage_facts_for_model_stage(ModelStage::Full);
+        require(cast_model.stage_facts_for_model_stage(ModelStage::MlaOnly).size() ==
+                    cast_full.size(),
+                label + "the MLA-only view must keep the cast");
+        // The cast feeding the terminal A65 is the last cast of the plan, wherever it landed.
+        std::string cast_name;
+        for (const auto* region : {&cast_plan.infer, &cast_plan.post})
+          for (const auto& stage : *region)
+            if (stage.kind == ExecutionStageKind::Cast)
+              cast_name = stage.stage_name;
+        const auto cast_fact = find_fact(cast_full, cast_name);
+        const auto a65_fact = find_fact(cast_full, infer.back().stage_name);
+        require(cast_fact != cast_full.end() && cast_fact->processcvu_contract &&
+                    cast_fact->processcvu_contract->physical_command_role ==
+                        sc::PhysicalCommandRole::Interstitial,
+                label + "the cast feeding the A65 must be an interstitial command");
+        require(a65_fact != cast_full.end() && cast_fact < a65_fact,
+                label + "the cast must run before the A65 that consumes it");
+        const auto cast_route = plan_route(cast_model);
+        require(!cast_route.include_post_stage && cast_route.post_chain.empty() &&
+                    cast_route.selected_post_kind == PostRouteStageKind::None,
+                label + "the route must not add a post stage");
+        require(!cast_route.egress_contracts.empty() &&
+                    cast_route.egress_contracts.front().source_stage == infer.back().stage_name,
+                label + "the route must publish the terminal A65 output");
+      }
+
+      const fs::path post_cast_package =
+          make_mla_a65_package("neat-modelpack-cast-after-a65-unit", 1U, 1U, MlaTailCast::AfterA65);
+      ModelPack post_cast_model(post_cast_package.string());
+      post_cast_model.prepare_for_execution();
+      const auto post_cast_plan = post_cast_model.execution_plan();
+      require(post_cast_plan.post.size() == 1U &&
+                  post_cast_plan.post.front().kind == ExecutionStageKind::Cast &&
+                  !post_cast_plan.infer.empty() &&
+                  post_cast_plan.infer.back().kind == ExecutionStageKind::HostTvm,
+              "a cast after the terminal A65 must be the only post stage");
+      const auto post_cast_full = post_cast_model.stage_facts_for_model_stage(ModelStage::Full);
+      require(post_cast_model.stage_facts_for_model_stage(ModelStage::MlaOnly).size() + 1U ==
+                  post_cast_full.size(),
+              "the MLA-only view must end at the terminal A65");
+      const auto post_cast_fact = find_fact(post_cast_full, post_cast_plan.post.front().stage_name);
+      require(post_cast_fact != post_cast_full.end() && post_cast_fact->processcvu_contract &&
+                  post_cast_fact->processcvu_contract->physical_command_role ==
+                      sc::PhysicalCommandRole::Egress,
+              "a cast after the terminal A65 must be an egress command");
+      require(post_cast_model.infer_output_name() == post_cast_plan.infer.back().stage_name,
+              "the inference output name must be the last inference stage");
+      const auto post_cast_route = plan_route(post_cast_model);
+      require(post_cast_route.include_post_stage && post_cast_route.post_chain.size() == 1U &&
+                  !post_cast_route.egress_contracts.empty() &&
+                  post_cast_route.egress_contracts.front().source_stage ==
+                      post_cast_plan.post.front().stage_name,
+              "the route must keep the trailing cast as its post stage and publish its output");
+
+      // A pack without any MLA stage is refused, naming only the criterion that is applied.
+      const fs::path no_mla_package = make_mla_a65_package("neat-modelpack-no-mla-unit", 1U, 0U);
+      std::string no_mla_refusal;
+      try {
+        const ModelPack no_mla_model(no_mla_package.string());
+        (void)simaai::neat::internal::inspect_preprocess_capabilities(no_mla_model);
+      } catch (const std::runtime_error& failure) {
+        no_mla_refusal = failure.what();
+      }
+      require(!no_mla_refusal.empty(), "a pack without an MLA stage must be refused");
+      require_contains(no_mla_refusal, "processor='MLA'",
+                       "the refusal must name the MLA processor criterion");
+      require(no_mla_refusal.find("kernel='") == std::string::npos,
+              "the refusal must not advertise a kernel criterion that is not applied: " +
+                  no_mla_refusal);
 
       // A terminal consumer changes only the rendered execution boundary.
       // The compiler-authored semantic/physical source and its audit
@@ -1635,5 +2241,431 @@ RUN_TEST(
                       logical.byte_offset == 0 && logical.size_bytes == expected_extents[index],
                   "six-real-OFM port/view geometry changed at index " + std::to_string(index));
         }
+      }
+
+      // Branched tails: the last MLA has two output lanes. A public cast on one lane stays
+      // post-processing even when it ranks before the A65 of the other lane, and only the lane
+      // that feeds the A65 is inference.
+      const auto make_branched_package = [&](const std::size_t mla_count, const BranchedTail tail,
+                                             const bool slice_views = false,
+                                             const std::string& a65_dtype = "float32") {
+        const fs::path package =
+            root.parent_path() / ("neat-modelpack-branched-tail-" + std::to_string(mla_count) +
+                                  "-" + std::to_string(static_cast<int>(tail)) +
+                                  (slice_views ? "-slice-" : "-") + a65_dtype + "-unit");
+        fs::remove_all(package, ec);
+        fs::create_directories(package / "etc", ec);
+        fs::create_directories(package / "lib", ec);
+        fs::create_directories(package / "share", ec);
+        require(!ec, "failed to create synthetic branched-tail package layout");
+        write_branched_tail_manifest(package / "etc" / "model_mpk.json", mla_count, tail,
+                                     slice_views, a65_dtype);
+        for (std::size_t index = 0U; index < mla_count; ++index) {
+          const bool last = index + 1U == mla_count;
+          write_topology_elf(package / "share" / mla_elf_name(index),
+                             "data.ifm.persistent.afe_direct_input_0.b0", 16U,
+                             "data.ofm.persistent.afe_mla_output_0.b0", last ? 4900U : 16U);
+        }
+        write_host_module(package / "lib" / "host.so", 1U, {"host_input"},
+                          tail == BranchedTail::PublicCastBesideA65 ? "bfloat16" : "float32",
+                          a65_dtype);
+        return package;
+      };
+      const auto lists_post_op = [](const auto& capability, const std::string& plugin_name) {
+        return std::any_of(capability.ordered_post_ops.begin(), capability.ordered_post_ops.end(),
+                           [&](const auto& op) { return op.plugin_name == plugin_name; });
+      };
+      const auto stage_names =
+          [](const std::vector<simaai::neat::internal::ExecutionStage>& stages) {
+            std::string joined;
+            for (const auto& stage : stages)
+              joined += stage.stage_name + " ";
+            return joined;
+          };
+      // The complete public projection of a route: every declared output, in order, in the
+      // route egress and in what the public Model reports.
+      struct PublishedOutput {
+        std::string stage;
+        std::string tensor;
+        std::vector<std::int64_t> shape;
+        simaai::neat::TensorDType dtype = simaai::neat::TensorDType::Float32;
+      };
+      const auto require_published = [&](const std::string& label, const fs::path& package,
+                                         const auto& route,
+                                         const std::vector<PublishedOutput>& expected) {
+        std::string actual;
+        for (const auto& egress : route.egress_contracts)
+          actual += egress.source_stage + "/" + egress.source_tensor_name + " ";
+        bool same = route.egress_contracts.size() == expected.size();
+        for (std::size_t index = 0U; same && index < expected.size(); ++index) {
+          const auto& egress = route.egress_contracts[index];
+          same = egress.source_stage == expected[index].stage &&
+                 egress.source_tensor_name == expected[index].tensor &&
+                 egress.logical_shape == expected[index].shape;
+        }
+        require(same,
+                label + "the route must publish every declared output in order, got: " + actual);
+        const simaai::neat::Model public_model(package.string(), singleton_options);
+        const auto specs = public_model.output_specs();
+        bool same_specs = specs.size() == expected.size();
+        for (std::size_t index = 0U; same_specs && index < expected.size(); ++index)
+          same_specs =
+              specs[index].shape == expected[index].shape &&
+              specs[index].dtypes == std::vector<simaai::neat::TensorDType>{expected[index].dtype};
+        require(same_specs,
+                label + "Model::output_specs() must list every declared output in order, got " +
+                    std::to_string(specs.size()) + " outputs");
+      };
+      // A slice split publishes the terminal PassThrough contracts; an unpack split publishes
+      // the producing stages. Both list the public cast and the A65 output, in declared order.
+      const auto branched_outputs = [](const bool slice_views,
+                                       const simaai::neat::TensorDType a65_dtype =
+                                           simaai::neat::TensorDType::Float32) {
+        return slice_views
+                   ? std::vector<PublishedOutput>{{"PassThrough", "pass_public", {1, 1225}},
+                                                  {"PassThrough", "pass_a65", {1, 1225}, a65_dtype}}
+                   : std::vector<PublishedOutput>{{"cast_public", "cast_public_out", {1, 1225}},
+                                                  {"APU_a65", "output", {1, 1225}, a65_dtype}};
+      };
+      for (const bool slice_views : {false, true})
+        for (const std::size_t mla_count : {std::size_t{1U}, std::size_t{2U}}) {
+          // The public cast ranks before the A65 but feeds nothing.
+          const std::string label = std::to_string(mla_count) + "-MLA pack, " +
+                                    (slice_views ? "slice" : "unpack") +
+                                    " split, public branch beside the A65: ";
+          const fs::path package =
+              make_branched_package(mla_count, BranchedTail::PublicCastBesideA65, slice_views);
+          ModelPack branched_model(package.string());
+          branched_model.prepare_for_execution();
+          const auto branched_plan = branched_model.execution_plan();
+          const auto& branched_infer = branched_plan.infer;
+          require(branched_plan.post.size() == 1U &&
+                      branched_plan.post.front().kind == ExecutionStageKind::Cast &&
+                      branched_plan.post.front().stage_name == "cast_public",
+                  label + "the public cast must be the only post stage, got post: " +
+                      stage_names(branched_plan.post));
+          require(branched_infer.size() >= 2U &&
+                      branched_infer.back().kind == ExecutionStageKind::HostTvm &&
+                      branched_infer[branched_infer.size() - 2U].kind == ExecutionStageKind::Mla,
+                  label + "inference must end with the MLA and the A65, got infer: " +
+                      stage_names(branched_infer));
+          require(branched_model.infer_output_name() == branched_infer.back().stage_name &&
+                      branched_infer.back().stage_name == "APU_a65",
+                  label + "the inference output must be the A65");
+          const auto branched_full = branched_model.stage_facts_for_model_stage(ModelStage::Full);
+          require(branched_model.stage_facts_for_model_stage(ModelStage::MlaOnly).size() + 1U ==
+                      branched_full.size(),
+                  label + "the MLA-only view must drop only the public cast");
+          const auto public_fact = find_fact(branched_full, "cast_public");
+          require(public_fact != branched_full.end() && public_fact->processcvu_contract &&
+                      public_fact->processcvu_contract->physical_command_role ==
+                          sc::PhysicalCommandRole::Egress,
+                  label + "the public cast must be an egress command");
+          const auto capability = simaai::neat::internal::extract_route_capability(branched_model);
+          require(capability.has_external_post &&
+                      capability.post_kind == PostRouteStageKind::Cast &&
+                      lists_post_op(capability, "cast_public"),
+                  label + "the capability must keep the public cast as its post op");
+          const auto branched_route = plan_route(branched_model);
+          require(branched_route.include_post_stage && branched_route.post_chain.size() == 1U &&
+                      branched_route.selected_post_kind == PostRouteStageKind::Cast,
+                  label + "the route must keep the public cast as its post stage");
+          require_published(label, package, branched_route, branched_outputs(slice_views));
+        }
+
+      // Each output lane gets its own role: the lane feeding the A65 is inference and the public
+      // lane is post-processing, wherever the public cast ranks relative to the A65.
+      for (const bool slice_views : {false, true})
+        for (const BranchedTail tail :
+             {BranchedTail::PublicCastAfterA65, BranchedTail::PublicCastBeforeA65}) {
+          for (const std::size_t mla_count : {std::size_t{1U}, std::size_t{2U}}) {
+            const std::string label =
+                std::to_string(mla_count) + "-MLA pack, " + (slice_views ? "slice" : "unpack") +
+                " split, public cast ranked " +
+                (tail == BranchedTail::PublicCastAfterA65 ? "after" : "before") + " the A65: ";
+            const fs::path package = make_branched_package(mla_count, tail, slice_views);
+            ModelPack lane_model(package.string());
+            lane_model.prepare_for_execution();
+            const auto lane_plan = lane_model.execution_plan();
+            const auto& lane_infer = lane_plan.infer;
+            require(lane_plan.post.size() == 1U &&
+                        lane_plan.post.front().stage_name == "cast_public",
+                    label + "the public cast must be the only post stage, got post: " +
+                        stage_names(lane_plan.post));
+            require(
+                lane_infer.size() >= 3U && lane_infer.back().kind == ExecutionStageKind::HostTvm &&
+                    lane_infer[lane_infer.size() - 2U].stage_name == "cast_feed" &&
+                    lane_infer[lane_infer.size() - 3U].kind == ExecutionStageKind::Mla,
+                label +
+                    "inference must end with the MLA, the feeding cast and the A65, got infer: " +
+                    stage_names(lane_infer));
+            const auto& feed_stage = lane_infer[lane_infer.size() - 2U];
+            const auto& public_stage = lane_plan.post.front();
+            const bool shared_command =
+                std::any_of(feed_stage.physical_command_ids.begin(),
+                            feed_stage.physical_command_ids.end(), [&](const auto id) {
+                              return std::find(public_stage.physical_command_ids.begin(),
+                                               public_stage.physical_command_ids.end(),
+                                               id) != public_stage.physical_command_ids.end();
+                            });
+            require(!shared_command && feed_stage.execution_op_ids.size() == 1U &&
+                        public_stage.execution_op_ids.size() == 1U &&
+                        feed_stage.physical_cohort_id != public_stage.physical_cohort_id,
+                    label + "the two lanes must not share a command or a cohort");
+            require(lane_model.infer_output_name() == lane_infer.back().stage_name &&
+                        lane_infer.back().stage_name == "APU_a65",
+                    label + "the inference output must be the A65");
+            const auto lane_full = lane_model.stage_facts_for_model_stage(ModelStage::Full);
+            require(lane_model.stage_facts_for_model_stage(ModelStage::MlaOnly).size() + 1U ==
+                        lane_full.size(),
+                    label + "the MLA-only view must keep the feeding cast and drop the public one");
+            const auto feed_fact = find_fact(lane_full, "cast_feed");
+            const auto public_fact = find_fact(lane_full, "cast_public");
+            const auto lane_a65_fact = find_fact(lane_full, "APU_a65");
+            require(feed_fact != lane_full.end() && feed_fact->processcvu_contract &&
+                        feed_fact->processcvu_contract->physical_command_role ==
+                            sc::PhysicalCommandRole::Interstitial &&
+                        public_fact != lane_full.end() && public_fact->processcvu_contract &&
+                        public_fact->processcvu_contract->physical_command_role ==
+                            sc::PhysicalCommandRole::Egress,
+                    label + "the feeding cast must be interstitial and the public cast egress");
+            require(lane_a65_fact != lane_full.end() && feed_fact < lane_a65_fact,
+                    label + "the feeding cast must run before the A65");
+            const auto lane_capability =
+                simaai::neat::internal::extract_route_capability(lane_model);
+            require(lane_capability.has_external_post &&
+                        lane_capability.post_kind == PostRouteStageKind::Cast &&
+                        lists_post_op(lane_capability, "cast_public") &&
+                        !lists_post_op(lane_capability, "cast_feed"),
+                    label + "the capability must list only the public cast as post");
+            const auto lane_route = plan_route(lane_model);
+            require(lane_route.include_post_stage && lane_route.post_chain.size() == 1U &&
+                        lane_route.selected_post_kind == PostRouteStageKind::Cast,
+                    label + "the route must keep the public cast as its post stage");
+            require_published(label, package, lane_route, branched_outputs(slice_views));
+          }
+        }
+
+      // The public cast publishes FP32, but the A65 output beside it keeps its own dtype, such as
+      // the int32 token of a decoder.
+      for (const bool slice_views : {false, true})
+        for (const BranchedTail tail :
+             {BranchedTail::PublicCastAfterA65, BranchedTail::PublicCastBeforeA65}) {
+          const std::string label =
+              std::string("int32 A65 output, ") + (slice_views ? "slice" : "unpack") +
+              " split, public cast " +
+              (tail == BranchedTail::PublicCastAfterA65 ? "after" : "before") + " the A65: ";
+          const fs::path package = make_branched_package(1U, tail, slice_views, "int32");
+          ModelPack int32_model(package.string());
+          int32_model.prepare_for_execution();
+          require_published(label, package, plan_route(int32_model),
+                            branched_outputs(slice_views, simaai::neat::TensorDType::Int32));
+        }
+
+      // A cast in front of the first MLA is balanced by a cast between the last MLA and the A65
+      // that consumes it: that cast is inference work, but it still satisfies cast symmetry, adds
+      // no post stage, and leaves the route unambiguous.
+      for (const std::size_t mla_count : {std::size_t{1U}, std::size_t{2U}}) {
+        const std::string label =
+            std::to_string(mla_count) + "-MLA pack, ingress cast and cast before terminal A65: ";
+        const fs::path symmetry_package = make_mla_a65_package(
+            "neat-modelpack-cast-symmetry-" + std::to_string(mla_count) + "-unit", 1U, mla_count,
+            MlaTailCast::BeforeA65, /*ingress_cast=*/true);
+        ModelPack symmetry_model(symmetry_package.string());
+        const auto parsed = simaai::neat::internal::parse_model_from_pack(symmetry_model);
+        require(parsed.needs.pre_cast, label + "the pack must have an ingress cast");
+        for (const auto& warning : parsed.warnings)
+          require(warning.find("cast symmetry unresolved") == std::string::npos,
+                  label + "the parser must not warn about cast symmetry, got: " + warning);
+        simaai::neat::internal::ModelSemantics symmetry_semantics;
+        require(simaai::neat::internal::parse_model_semantics_from_pack(symmetry_model,
+                                                                        &symmetry_semantics),
+                label + "the semantics must parse");
+        require(symmetry_semantics.pre_cast_needed && symmetry_semantics.cast_symmetry_ok,
+                label + "the semantics must report cast symmetry as satisfied");
+        const auto symmetry_capability =
+            simaai::neat::internal::extract_route_capability(symmetry_model);
+        require(symmetry_capability.needs.pre_cast,
+                label + "the capability must see the ingress cast");
+        for (const auto& evidence : symmetry_capability.evidence)
+          require(evidence.find("cast_symmetry_unresolved") == std::string::npos,
+                  label + "the capability must not record unresolved symmetry, got: " + evidence);
+        const auto selection = simaai::neat::internal::plan_route_selection(
+            singleton_options, simaai::neat::internal::PreprocessPlannerResult{},
+            symmetry_capability);
+        require(!selection.ambiguous && selection.effective.cast_symmetry_ok,
+                label + "the route must not be ambiguous, got: " + selection.ambiguity_reason);
+        require(!parsed.needs.post_cast && !symmetry_capability.needs.post_cast,
+                label + "the cast feeding the A65 must not count as a post cast");
+        const auto symmetry_route = plan_route(symmetry_model);
+        require(!symmetry_route.include_post_stage && symmetry_route.post_chain.empty() &&
+                    symmetry_route.selected_post_kind == PostRouteStageKind::None,
+                label + "the route must not add a post stage");
+      }
+      // A model output that is also the input of the terminal A65: the cast stays inference work
+      // ahead of the A65, no post stage appears, and both declared outputs are published in
+      // declared order.
+      {
+        const std::string label = "1-MLA pack, cast output declared public beside the A65 output: ";
+        const fs::path public_package = make_mla_a65_package(
+            "neat-modelpack-public-feeding-cast-unit", 1U, 1U, MlaTailCast::BeforeA65,
+            /*ingress_cast=*/false, /*public_cast_output=*/true);
+        ModelPack public_model(public_package.string());
+        public_model.prepare_for_execution();
+        const auto public_plan = public_model.execution_plan();
+        const auto public_cast_stage =
+            std::find_if(public_plan.infer.begin(), public_plan.infer.end(),
+                         [](const auto& stage) { return stage.kind == ExecutionStageKind::Cast; });
+        require(public_cast_stage != public_plan.infer.end() && public_plan.post.empty(),
+                label + "the cast must be inference and post must be empty, got infer: " +
+                    stage_names(public_plan.infer) + "post: " + stage_names(public_plan.post));
+        const auto public_facts = public_model.stage_facts_for_model_stage(ModelStage::Full);
+        const auto public_cast_fact = find_fact(public_facts, public_cast_stage->stage_name);
+        require(public_cast_fact != public_facts.end() && public_cast_fact->processcvu_contract &&
+                    public_cast_fact->processcvu_contract->physical_command_role ==
+                        sc::PhysicalCommandRole::Interstitial,
+                label + "the cast must be interstitial");
+        require(public_plan.infer.back().kind == ExecutionStageKind::HostTvm &&
+                    public_cast_stage + 1 != public_plan.infer.end(),
+                label + "the cast must run before the A65, got infer: " +
+                    stage_names(public_plan.infer));
+        const auto declared_in_order = [&](const auto& contracts) {
+          return contracts.size() == 2U && contracts[0].source_tensor_name == "pass_cast_in_0" &&
+                 contracts[1].source_tensor_name == "pass_output";
+        };
+        const auto public_capability =
+            simaai::neat::internal::extract_route_capability(public_model);
+        require(declared_in_order(public_capability.egress_contracts),
+                label + "the capability must list both declared outputs in order");
+        const auto public_route = plan_route(public_model);
+        require(!public_route.include_post_stage && public_route.post_chain.empty(),
+                label + "the route must not add a post stage");
+        require(declared_in_order(public_route.egress_contracts),
+                label + "the route must publish both declared outputs in order");
+      }
+      // Two casts fanned out of the terminal A65 are both post work and both published.
+      {
+        const std::string label = "1-MLA pack, two public casts after the terminal A65: ";
+        const fs::path package = make_mla_a65_package("neat-modelpack-two-casts-after-a65-unit", 1U,
+                                                      1U, MlaTailCast::TwoAfterA65);
+        ModelPack model(package.string());
+        model.prepare_for_execution();
+        const auto plan = model.execution_plan();
+        require(plan.infer.back().kind == ExecutionStageKind::HostTvm && !plan.post.empty(),
+                label + "the casts must be post-processing after the A65, got infer: " +
+                    stage_names(plan.infer) + "post: " + stage_names(plan.post));
+        require_published(label, package, plan_route(model),
+                          {{"cast_a", "output_a", {1, 1225}}, {"cast_b", "output_b", {1, 1225}}});
+      }
+
+      // The inference boundary holds for every materialized CVU kind, not only casts.
+      const auto make_cvu_tail_package = [&](const CvuTailA65 tail) {
+        const fs::path package =
+            root.parent_path() /
+            ("neat-modelpack-cvu-tail-a65-" + std::to_string(static_cast<int>(tail)) + "-unit");
+        fs::remove_all(package, ec);
+        fs::create_directories(package / "etc", ec);
+        fs::create_directories(package / "lib", ec);
+        fs::create_directories(package / "share", ec);
+        require(!ec, "failed to create synthetic CVU-tail package layout");
+        write_cvu_tail_a65_manifest(package / "etc" / "model_mpk.json", tail);
+        const auto shapes = cvu_tail_a65_shapes(tail);
+        write_topology_elf(package / "share" / "model.elf",
+                           "data.ifm.persistent.afe_direct_input_0.b0", 16U,
+                           "data.ofm.persistent.afe_mla_output_0.b0", shapes.mla_output_bytes);
+        write_unary_host_module(package / "lib" / "host.so", shapes.a65_input, shapes.a65_output,
+                                tail == CvuTailA65::DequantizeView ||
+                                    tail == CvuTailA65::DequantizeViewBesideDequantize);
+        return package;
+      };
+      // Dequantize, and detessellate + dequantize, feeding a terminal A65 that runs a command:
+      // the CVU work is inference, post is empty and only the A65 output is published.
+      for (const CvuTailA65 tail : {CvuTailA65::Dequantize, CvuTailA65::DetessDequantize}) {
+        const bool detess = tail == CvuTailA65::DetessDequantize;
+        const std::string label = std::string("1-MLA pack, ") +
+                                  (detess ? "detessellate and dequantize" : "dequantize") +
+                                  " before terminal A65: ";
+        const fs::path package = make_cvu_tail_package(tail);
+        ModelPack model(package.string());
+        model.prepare_for_execution();
+        const auto plan = model.execution_plan();
+        const auto& infer = plan.infer;
+        require(plan.post.empty() && infer.size() == 3U &&
+                    infer[0].kind == ExecutionStageKind::Mla &&
+                    infer[2].kind == ExecutionStageKind::HostTvm &&
+                    infer[1].execution_op_ids.size() == (detess ? 2U : 1U),
+                label + "inference must be the MLA, the CVU work and the A65, got infer: " +
+                    stage_names(infer) + "post: " + stage_names(plan.post));
+        const auto full = model.stage_facts_for_model_stage(ModelStage::Full);
+        require(model.stage_facts_for_model_stage(ModelStage::MlaOnly).size() == full.size(),
+                label + "the MLA-only view must keep the CVU work");
+        const auto cvu_fact = find_fact(full, infer[1].stage_name);
+        const auto a65_fact = find_fact(full, infer[2].stage_name);
+        require(cvu_fact != full.end() && cvu_fact->processcvu_contract &&
+                    cvu_fact->processcvu_contract->physical_command_role ==
+                        sc::PhysicalCommandRole::Interstitial &&
+                    a65_fact != full.end() && cvu_fact < a65_fact,
+                label + "the CVU work must be an interstitial command ahead of the A65");
+        const auto parsed = simaai::neat::internal::parse_model_from_pack(model);
+        require(!parsed.needs.post_dequantization && !parsed.needs.post_detessellation,
+                label + "the parser must not report post work");
+        const auto capability = simaai::neat::internal::extract_route_capability(model);
+        require(!capability.has_external_post && capability.ordered_post_ops.empty() &&
+                    capability.post_kind == PostRouteStageKind::None,
+                label + "the capability must not list post work");
+        const auto route = plan_route(model);
+        require(!route.include_post_stage && route.post_chain.empty() &&
+                    route.selected_post_kind == PostRouteStageKind::None,
+                label + "the route must not add a post stage");
+        const auto shape = cvu_tail_a65_shapes(tail).a65_output.get<std::vector<std::int64_t>>();
+        require_published(label, package, route, {{"APU_a65", "a65_out", shape}});
+      }
+      // An A65 that is only a reshape view runs no command and is not a compute sink: the
+      // dequantize in front of it stays post-processing and its output stays published, alone
+      // and beside a second public dequantize lane.
+      for (const CvuTailA65 tail :
+           {CvuTailA65::DequantizeView, CvuTailA65::DequantizeViewBesideDequantize}) {
+        const bool two_lanes = tail == CvuTailA65::DequantizeViewBesideDequantize;
+        const std::string label = std::string("1-MLA pack, dequantize before a view-only A65") +
+                                  (two_lanes ? " beside a public dequantize: " : ": ");
+        const fs::path package = make_cvu_tail_package(tail);
+        ModelPack model(package.string());
+        require(model.view_only_host_plugins() ==
+                    (two_lanes ? std::vector<bool>{false, false, false, true, false, false}
+                               : std::vector<bool>{false, false, true}),
+                label + "only the A65 must be classified as a view");
+        model.prepare_for_execution();
+        const auto plan = model.execution_plan();
+        std::size_t post_ops = 0U;
+        for (const auto& stage : plan.post)
+          post_ops += stage.execution_op_ids.size();
+        require(plan.infer.size() == 1U && plan.infer.front().kind == ExecutionStageKind::Mla &&
+                    post_ops == (two_lanes ? 2U : 1U),
+                label +
+                    "inference must end at the MLA and post must hold every dequantize, got "
+                    "infer: " +
+                    stage_names(plan.infer) + "post: " + stage_names(plan.post));
+        const auto full = model.stage_facts_for_model_stage(ModelStage::Full);
+        for (const auto& stage : plan.post) {
+          const auto fact = find_fact(full, stage.stage_name);
+          require(fact != full.end() && fact->processcvu_contract &&
+                      fact->processcvu_contract->physical_command_role ==
+                          sc::PhysicalCommandRole::Egress,
+                  label + "the dequantize work must be an egress command");
+        }
+        const auto capability = simaai::neat::internal::extract_route_capability(model);
+        require(capability.has_external_post &&
+                    capability.post_kind == PostRouteStageKind::Dequantize &&
+                    lists_post_op(capability, "dequant_0") &&
+                    lists_post_op(capability, "dequant_1") == two_lanes,
+                label + "the capability must list every dequantize as post");
+        const auto route = plan_route(model);
+        require(route.include_post_stage &&
+                    route.selected_post_kind == PostRouteStageKind::Dequantize,
+                label + "the route must keep the dequantize post stage");
+        std::vector<PublishedOutput> expected{{"dequant_0", "dequant_0_out", {1, 1225}}};
+        if (two_lanes)
+          expected.push_back({"dequant_1", "dequant_1_out", {1, 1225}});
+        require_published(label, package, route, expected);
       }
     }));
