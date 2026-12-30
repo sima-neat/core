@@ -1,0 +1,17 @@
+{
+  "scenario_id": "runtime_tensor_push_sample",
+  "model_id": "synthetic_fp32_tensor",
+  "pipeline_id": "tensor_input_output_async_push",
+  "run_mode": "async_sample_push",
+  "iterations": 1000,
+  "metrics_thresholds": {
+    "throughput_min": 20000.0,
+    "p50_max": 0.05,
+    "p95_max": 0.1,
+    "startup_max": 12000.0,
+    "rss_peak_kb_max": 1200000.0,
+    "input_drop_count_max": 0.0,
+    "output_drop_count_max": 0.0,
+    "regression_tolerance_percent": 10.0
+  }
+}

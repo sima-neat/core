@@ -133,7 +133,7 @@ def test_push_error_contract(method):
   finally:
     run.close()
 
-  for args, operation in [(([tensor],), "Run::push"), (("missing", [tensor]), f"{where}(name)")]:
+  for args, operation in [(([tensor],), where), (("missing", [tensor]), f"{where}(name)")]:
     _assert_submission_error(lambda: push(*args), "runtime.push", f"{operation}: stream is closed")
   assert run.pull(100) is None
 
@@ -155,8 +155,8 @@ def test_named_push_error_contract(method):
     _assert_submission_error(lambda: push("missing", [sample]), "misconfig.pipeline_shape",
                              'Run::push("missing"): unknown input. Available inputs: [alpha, zeta]')
     _assert_submission_error(lambda: push([tensor]), "misconfig.pipeline_shape",
-                             "Run::push: graph has no unambiguous default input; use push(name, ...). "
-                             "Available inputs: [alpha, zeta]")
+                             f"Run::{method}: graph has no unambiguous default input; "
+                             "use push(name, ...). Available inputs: [alpha, zeta]")
 
     error = _assert_submission_error(
         lambda: push("rtsp://example-user:example-password@example.test/stream", [tensor]),
@@ -190,7 +190,7 @@ def test_run_submission_error_contract(named):
     if named:
       _assert_submission_error(lambda: run.run([tensor, tensor], timeout_ms=2000),
                                "misconfig.input_shape",
-                               "Run::push: raw-image graph ingress supports exactly one tensor")
+                               "Run::run: raw-image graph ingress supports exactly one tensor")
     assert len(run.run([tensor], timeout_ms=2000)) == 1
     run.close_input()
     for inputs in ([tensor], [sample]):
@@ -206,7 +206,7 @@ def test_run_submission_error_contract(named):
     run.close()
   for inputs in ([tensor], [sample]):
     _assert_submission_error(lambda: run.run(inputs, timeout_ms=2000), "runtime.push",
-                             "Run::push: stream is closed")
+                             "Run::run: stream is closed")
 
 
 def test_run_output_wait_still_reports_pull_timeout():
@@ -236,7 +236,7 @@ def test_model_runner_run_submission_error_contract():
                            "Run::run: empty tensor list")
   for inputs in ([tensor], [sample]):
     _assert_submission_error(lambda: runner.run(inputs), "runtime.push",
-                             "Run::push: stream is closed")
+                             "Run::run: stream is closed")
   with pytest.raises(RuntimeError, match="expected list/tuple of Tensor or DLPack-compatible inputs"):
     runner.run(object())
 

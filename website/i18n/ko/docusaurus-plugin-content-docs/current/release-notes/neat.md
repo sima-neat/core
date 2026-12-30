@@ -42,6 +42,11 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
 
+### 입력 검증 {#v070-tensor-input-validation}
+
+- 이전에는 Run이 호환되지 않는 텐서를 수락한 후 중지될 수 있었습니다. 입력 사양이 정해지면 `Run::push`, `Run::try_push`, `Run::run`은 메타데이터가 일치하지 않는 텐서를 즉시 `misconfig.input_shape` 오류로 거부합니다. Run은 계속 실행되며 거부한 입력은 큐 공간을 차지하지 않습니다. 텐서 사양을 변경하려면 다시 빌드하세요.
+- `Run::push`, `Run::try_push`, `Run::run`은 이제 `RunOptions.advanced.max_input_bytes`보다 큰 그래프 입력을 즉시 `misconfig.input_capacity` 오류로 거부합니다. 이전에는 Run이 입력을 수락한 후 중지될 수 있었습니다. Run은 계속 실행되므로 더 작은 입력으로 다시 시도할 수 있습니다. 텐서 목록에서는 첫 번째 텐서만 검사합니다. 여러 텐서를 받는 모델이나 전처리 스테이지가 없는 모델에 직접 전달하는 입력에는 이 검사가 적용되지 않습니다.
+
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
