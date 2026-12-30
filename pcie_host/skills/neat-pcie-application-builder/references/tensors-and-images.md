@@ -15,7 +15,8 @@ For simple or one-shot C++ requests, prefer `Tensor::from_vector()` when ownersh
 matters. Moving the vector transfers its allocation without copying its elements:
 
 ```cpp
-const auto& spec = model.info().inputs.at(0);
+const pcie::ModelInfo info = model.info();
+const auto& spec = info.inputs.at(0);
 if (spec.dtype != "FP32" && spec.dtype != "FLOAT32") {
   throw std::runtime_error("example expects a float32 input");
 }
