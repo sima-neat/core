@@ -154,7 +154,9 @@ pcie-setup.sh --password '<bootstrap-password>'
 Password/`sshpass` is only a bootstrap path for installing the key. Runtime
 PCIe model APIs use passwordless SSH. If `~/.ssh/sima_neat_pcie_ed25519` exists,
 the PCIe host automatically passes it to `ssh`/`scp`; otherwise it falls back to
-the user's normal SSH configuration.
+the user's normal SSH configuration. Model and GenAI calls to the card do not
+use SSH connection sharing (`ControlMaster`), so each call stops at its time
+limit.
 
 ### ConnectionOptions
 
