@@ -88,6 +88,10 @@ int main() {
     ctx.mode = ValidationContext::Mode::Run;
     rep = reg.validate(run_ok, ctx);
     require(!rep.has_errors(), "Run mode should accept sink last");
+    require(reg.remove("NoNullNodes") && !reg.remove("NoNullNodes"),
+            "remove() should return true only for a registered id");
+    require(reg.ids() == std::vector<std::string>{"NonEmptyPipeline", "SinkLastForRun"},
+            "A removed contract should leave the order");
 
     simaai::neat::ValidationReport report;
     report.add_info("test", "NOTE", "info");
