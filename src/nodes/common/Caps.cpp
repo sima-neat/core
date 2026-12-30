@@ -2,6 +2,7 @@
 
 #include "builder/ConfigJsonWire.h"
 #include "builder/OutputSpec.h"
+#include "pipeline/FormatSpec.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TempJsonFileUtil.h"
 #include "gst/internal/GstLaunchBindings.h"
@@ -213,7 +214,7 @@ public:
     if (mem_ == simaai::neat::CapsMemory::SystemMemory)
       caps << "(memory:SystemMemory)";
     if (!format_.empty())
-      caps << ",format=" << format_;
+      caps << ",format=" << simaai::neat::normalize_caps_format_for_media("video/x-raw", format_);
     if (w_ > 0)
       caps << ",width=" << w_;
     if (h_ > 0)

@@ -200,7 +200,9 @@ std::string SimaDecode::backend_fragment(int node_index) const {
   const std::string vc = "n" + std::to_string(node_index) + "_videoconvert";
   const std::string cap = "n" + std::to_string(node_index) + "_raw_caps";
   ss << " ! videoconvert name=" << vc << " ! capsfilter name=" << cap << " caps=\""
-     << "video/x-raw(memory:SystemMemory),format=" << public_output_format(opt_.out_format) << "\"";
+     << "video/x-raw(memory:SystemMemory),format="
+     << normalize_caps_format_for_media("video/x-raw", public_output_format(opt_.out_format))
+     << "\"";
   return ss.str();
 }
 
