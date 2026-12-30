@@ -253,6 +253,25 @@ sample.tensor = tensor
 
 `TensorSet` の場合は、`tensors = sample.tensors` でリストを一度だけ読み取ります。各要素を編集し、`sample.tensors = tensors` でリスト全体を元のフィールドに代入します。
 
+`Bundle` の場合、`sample[index]`、`sample.fields`、およびサンプルに対するループは、フィールドのコピーを返します。コピーはテンソルデータを共有します。コピーを変更してもバンドルは変わらず、Python はエラーも報告しません。`bundle[0].frame_id = 7` はバンドルに何の影響も与えません。フィールドを変更するには、フィールドを読み取り、コピーを編集してから、インデックスを指定して代入し直します。
+
+```python
+field = bundle[0]
+field.frame_id = 7
+bundle[0] = field
+```
+
+多数のフィールドを変更するには、リストを一度だけ読み取り、各要素を編集してから、リスト全体を代入し直します。`sample.fields` は読み取るたびに新しいリストを作成するため、`bundle.fields[0] = field` は一時的なリストを変更するだけで、バンドルには影響しません。
+
+```python
+fields = bundle.fields
+for field in fields:
+    field.frame_id = 7
+bundle.fields = fields
+```
+
+ループは、ループ開始時点でバンドルが持っていたフィールドを反復処理します。バンドル内にバンドルがある場合は、まずフィールドを内側のバンドルに代入し直し、次に内側のバンドルを外側のバンドルに代入し直します。バンドルでないサンプルの場合、`sample[0]` はサンプル自体であり、`sample[0] = field` は `TypeError` を送出します。
+
 ### `TensorSet` または `Bundle` を選択する
 
 `TensorSet` と `Bundle` の両方で、1 つ以上のペイロードを伝送できますが、それぞれ意味が異なります。

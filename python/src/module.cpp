@@ -12,7 +12,6 @@
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
-#include <nanobind/make_iterator.h>
 
 #include "builder/Node.h"
 #include "builder/OutputSpec.h"
@@ -428,6 +427,18 @@ std::string sample_to_text_for_python(const Sample& sample) {
   }
 
   throw std::runtime_error("Sample.to_text: sample is not a text tensor");
+}
+
+// Index check of Sample item access; a negative index counts from the end.
+std::size_t sample_item_index(const Sample& sample, Py_ssize_t i) {
+  const auto n = static_cast<Py_ssize_t>(sample.size());
+  if (i < 0) {
+    i += n;
+  }
+  if (i < 0 || i >= n) {
+    throw nb::index_error("Sample index out of range");
+  }
+  return static_cast<std::size_t>(i);
 }
 
 // Format option fields are stored as C++ FormatSpec (a thin wrapper over FormatTag). In
@@ -2514,7 +2525,7 @@ NB_MODULE(_pyneat_core, m) {
       // again. A Tensor copy shares its storage.
       .def_rw("tensor", &Sample::tensor, nb::rv_policy::copy)
       .def_rw("tensors", &Sample::tensors, nb::rv_policy::copy)
-      .def_rw("fields", &Sample::fields)
+      .def_rw("fields", &Sample::fields, nb::rv_policy::copy)
       .def_rw("caps_string", &Sample::caps_string)
       .def_rw("payload_type", &Sample::payload_type)
       .def_rw("media_type", &Sample::media_type)
@@ -2550,23 +2561,34 @@ NB_MODULE(_pyneat_core, m) {
       .def("__bool__", [](const Sample& s) { return !s.empty(); })
       .def(
           "__getitem__",
-          [](Sample& s, Py_ssize_t i) -> Sample& {
-            const auto n = static_cast<Py_ssize_t>(s.size());
-            if (i < 0) {
-              i += n;
-            }
-            if (i < 0 || i >= n) {
-              throw nb::index_error("Sample index out of range");
-            }
-            return s[static_cast<std::size_t>(i)];
+          [](Sample& s, Py_ssize_t i) -> nb::typed<nb::object, Sample> {
+            const auto index = sample_item_index(s, i);
+            // A Bundle field is copied: a reference into `fields` dangles when the Bundle
+            // grows. Any other sample is returned as itself.
+            const bool is_field = s.kind == SampleKind::Bundle;
+            return nb::borrow<nb::typed<nb::object, Sample>>(
+                nb::cast(s[index], is_field ? nb::rv_policy::copy : nb::rv_policy::reference));
           },
-          "index"_a, nb::rv_policy::reference_internal)
+          "index"_a)
       .def(
-          "__iter__",
-          [](Sample& s) {
-            return nb::make_iterator(nb::type<Sample>(), "SampleIterator", s.begin(), s.end());
+          "__setitem__",
+          [](Sample& s, Py_ssize_t i, Sample field) {
+            if (s.kind != SampleKind::Bundle) {
+              throw nb::type_error("Sample item assignment needs a Bundle sample");
+            }
+            s.fields[sample_item_index(s, i)] = std::move(field);
           },
-          nb::keep_alive<0, 1>())
+          "index"_a, "sample"_a)
+      .def("__iter__",
+           [](Sample& s) {
+             // Iterates over copies taken now: a later change of the Bundle cannot reach a
+             // running loop. A non-Bundle sample yields one copy of itself.
+             nb::list copies;
+             for (Sample& field : s) {
+               copies.append(nb::cast(field, nb::rv_policy::copy));
+             }
+             return nb::borrow<nb::typed<nb::iterator, Sample>>(nb::iter(copies));
+           })
       .def(
           "append", [](Sample& s, Sample child) { s.push_back(std::move(child)); }, "sample"_a)
       .def("to_text", &sample_to_text_for_python);

@@ -253,6 +253,25 @@ sample.tensor = tensor
 
 `TensorSet`의 경우 `tensors = sample.tensors`로 목록을 한 번만 읽으세요. 항목을 수정한 후 `sample.tensors = tensors`로 전체 목록을 다시 할당하세요.
 
+`Bundle`의 경우 `sample[index]`, `sample.fields`, 그리고 샘플에 대한 반복문은 필드의 복사본을 반환합니다. 복사본은 텐서 데이터를 공유합니다. 복사본을 변경해도 번들은 바뀌지 않으며 Python은 오류를 보고하지 않습니다. `bundle[0].frame_id = 7`은 번들에 아무런 영향을 주지 않습니다. 필드를 변경하려면 필드를 읽어 복사본을 수정한 후 인덱스로 다시 할당하세요.
+
+```python
+field = bundle[0]
+field.frame_id = 7
+bundle[0] = field
+```
+
+여러 필드를 변경하려면 목록을 한 번만 읽고 항목을 수정한 후 전체 목록을 다시 할당하세요. `sample.fields`는 읽을 때마다 새 목록을 만들기 때문에 `bundle.fields[0] = field`는 임시 목록만 변경하며 번들에는 영향을 주지 않습니다.
+
+```python
+fields = bundle.fields
+for field in fields:
+    field.frame_id = 7
+bundle.fields = fields
+```
+
+반복문은 반복이 시작될 때 번들에 있던 필드를 순회합니다. 번들 안에 번들이 있으면 먼저 필드를 안쪽 번들에 다시 할당한 다음, 안쪽 번들을 바깥쪽 번들에 다시 할당하세요. 번들이 아닌 샘플의 경우 `sample[0]`은 샘플 자체이며, `sample[0] = field`는 `TypeError`를 발생시킵니다.
+
 ### `TensorSet` 또는 `Bundle` 선택
 
 `TensorSet`과 `Bundle`은 둘 다 하나 이상의 페이로드를 포함하지만, 의미가 다릅니다.

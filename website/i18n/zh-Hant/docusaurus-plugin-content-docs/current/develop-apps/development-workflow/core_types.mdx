@@ -254,6 +254,25 @@ sample.tensor = tensor
 
 使用 `TensorSet` 時，請用 `tensors = sample.tensors` 讀取一次清單。編輯項目後，再用 `sample.tensors = tensors` 將整份清單指派回原本的欄位。
 
+對於 `Bundle`，`sample[index]`、`sample.fields` 以及對樣本執行的迴圈都會傳回欄位的副本。副本會共用張量資料。變更副本不會改變 Bundle，而且 Python 不會回報錯誤：`bundle[0].frame_id = 7` 對 Bundle 沒有任何作用。若要變更某個欄位，請讀取該欄位、編輯副本，再依索引指派回去。
+
+```python
+field = bundle[0]
+field.frame_id = 7
+bundle[0] = field
+```
+
+若要變更多個欄位，請讀取一次清單、編輯項目，再將整份清單指派回去。`sample.fields` 每次讀取都會建立新的清單，因此 `bundle.fields[0] = field` 只會變更暫時的清單，對 Bundle 沒有任何作用。
+
+```python
+fields = bundle.fields
+for field in fields:
+    field.frame_id = 7
+bundle.fields = fields
+```
+
+迴圈會走訪迴圈開始時 Bundle 所含的欄位。若 Bundle 內還有 Bundle，請先將欄位指派回內層 Bundle，再將內層 Bundle 指派回外層。對於非 Bundle 的樣本，`sample[0]` 就是樣本本身，而 `sample[0] = field` 會引發 `TypeError`。
+
 ### 選擇 `TensorSet` 或 `Bundle`
 
 `TensorSet` 和 `Bundle` 都攜帶多個有效載荷，但它們代表不同的意義：
