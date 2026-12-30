@@ -403,6 +403,14 @@ int main() {
       require(out[0] == 0 && out[7] == 7, "i420 Y data mismatch");
       require(out[8] == 100 && out[9] == 101, "i420 U data mismatch");
       require(out[10] == 200 && out[11] == 201, "i420 V data mismatch");
+      std::vector<uint8_t> packed(out.size() + 1, 0xEE);
+      require(!i420.copy_i420_contiguous_to(packed.data(), out.size() - 1) &&
+                  packed == std::vector<uint8_t>(packed.size(), 0xEE),
+              "i420 copy accepted or wrote to a buffer below i420_required_bytes()");
+      require(i420.copy_i420_contiguous_to(packed.data(), packed.size()) &&
+                  std::vector<uint8_t>(packed.begin(), packed.end() - 1) == out &&
+                  packed.back() == 0xEE,
+              "i420 copy into a larger buffer wrote wrong bytes or past i420_required_bytes()");
       std::string err;
       require(i420.validate(&err), "i420 validate failed: " + err);
     }
