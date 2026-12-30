@@ -85,4 +85,20 @@ RUN_TEST("property_config_json_test", ([] {
                    "set_input_buffer_name_if_exists should not create missing input_buffers array");
              }
            }
+
+           const json unnamed = json::parse(R"({"input_buffers":[{}]})");
+           json j = unnamed;
+           require(!set_input_buffer_name_if_exists(j, "src") && j == unnamed,
+                   "set_input_buffer_name_if_exists should skip a lone entry without a name");
+           const json blank = json::parse(R"({"input_buffers":[{"name":""}]})");
+           j = blank;
+           require(!set_input_buffer_name_if_exists(j, "src") && j == blank,
+                   "set_input_buffer_name_if_exists should skip a lone entry with an empty name");
+           const json named = json::parse(R"({"input_buffers":[{"name":"old"}]})");
+           j = named;
+           require(!set_input_buffer_name_if_exists(j, "") && j == named,
+                   "set_input_buffer_name_if_exists should ignore an empty name");
+           const json renamed = json::parse(R"({"input_buffers":[{"name":"src"}]})");
+           require(set_input_buffer_name_if_exists(j, "src") && j == renamed,
+                   "set_input_buffer_name_if_exists should replace only the existing name");
          }));
