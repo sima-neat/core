@@ -60,7 +60,11 @@ CMakeが`SimaNeatConfig.cmake`（`lib/cmake/SimaNeat/`にインストールさ�
 `SYSROOT` をエクスポートし、`CMakeLists` で、それをプレフィックスパスに追加するようにします（[こんにちは、Neat テンプレート。](/develop-apps/hello-neat/minimal) はこれを行います）。
 ```cmake
 if(DEFINED ENV{SYSROOT} AND NOT "$ENV{SYSROOT}" STREQUAL "")
-  list(APPEND CMAKE_PREFIX_PATH "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu")
+  list(APPEND CMAKE_PREFIX_PATH
+    "$ENV{SYSROOT}/usr"
+    "$ENV{SYSROOT}/usr/lib"
+    "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu"
+  )
 endif()
 find_package(SimaNeat REQUIRED CONFIG)
 ```
