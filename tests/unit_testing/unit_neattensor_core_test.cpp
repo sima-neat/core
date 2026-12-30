@@ -296,6 +296,13 @@ int main() {
       require(map.data != nullptr, "map failed");
       std::memset(map.data, 0xAB, map.size_bytes);
     }
+    require(t.data_ptr<uint8_t>() == storage->data, "writable tensor gave a wrong mutable pointer");
+    simaai::neat::Tensor view = t;
+    view.read_only = true;
+    require_scalar_rejected([&] { (void)view.data_ptr<uint8_t>(); },
+                            "read-only tensor gave a mutable pointer");
+    require(static_cast<const simaai::neat::Tensor&>(view).data_ptr<uint8_t>() == storage->data,
+            "read-only tensor gave a wrong const pointer");
 
     simaai::neat::Tensor copy = t.clone();
     require(copy.is_contiguous(), "clone not contiguous");

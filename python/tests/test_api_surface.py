@@ -548,6 +548,17 @@ def test_model_option_structs_are_mutable():
   assert opt.boxdecode_resize_mode == pyneat.ResizeMode.Letterbox
 
 
+def test_model_options_decode_defaults():
+  opt = pyneat.ModelOptions()
+
+  assert opt.decode_type == pyneat.BoxDecodeType.Unspecified
+  assert opt.decode_type_option == pyneat.BoxDecodeTypeOption.Auto
+  assert opt.score_threshold == 0.0
+  assert opt.nms_iou_threshold == 0.0
+  assert opt.top_k == 0
+  assert opt.num_classes == 0
+
+
 def test_benchmark_options_are_mutable():
   opt = pyneat.BenchmarkOptions()
 
@@ -1931,6 +1942,19 @@ def test_graph_describe_backend_includes_explicit_h264_udp_output_chain():
   assert "udpsink" in text
   assert "host=10.0.0.5" in text
   assert "port=5500" in text
+
+
+def test_graph_describe_backend_uses_h264_packetize_defaults():
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input())
+  graph.add(pyneat.nodes.h264_parse())
+  graph.add(pyneat.nodes.h264_packetize())
+  graph.add(pyneat.nodes.udp_output())
+
+  # h264parse also has a config-interval. Read only the payloader's properties.
+  pay = graph.describe_backend().split("rtph264pay", 1)[1].split("!", 1)[0].split()
+  assert "pt=96" in pay
+  assert "config-interval=1" in pay
 
 
 def test_graph_describe_backend_includes_udp_h264_output_group():

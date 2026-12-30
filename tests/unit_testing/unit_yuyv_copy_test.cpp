@@ -85,6 +85,22 @@ void aliases() {
   require(normalize_caps_format_for_media("image/jpeg", "YUYV") == "YUYV" &&
               normalize_caps_format_for_media("video/x-raw", "NV12") == "NV12",
           "normalization must preserve unrelated media and formats");
+  const std::string tensor_media = "application/vnd.simaai.tensor";
+  for (const auto* alias : {"FP32", "FLOAT32"}) {
+    require(normalize_caps_format_for_media(tensor_media, alias) == "EVXX_FLOAT32",
+            "tensor caps must canonicalize FP32 aliases");
+  }
+  for (const auto* alias : {"BF16", "BFLOAT16"}) {
+    require(normalize_caps_format_for_media(tensor_media, alias) == "EVXX_BFLOAT16",
+            "tensor caps must canonicalize BF16 aliases");
+  }
+  require(normalize_caps_format_for_media(tensor_media, "INT8") == "EVXX_INT8" &&
+              normalize_caps_format_for_media(tensor_media, "INT16") == "EVXX_INT16" &&
+              normalize_caps_format_for_media(tensor_media, "INT32") == "EVXX_INT32",
+          "tensor caps must canonicalize integer formats");
+  require(normalize_caps_format_for_media(tensor_media, "NV12") == "NV12" &&
+              normalize_caps_format_for_media("video/x-raw", "FP32") == "FP32",
+          "tensor normalization must preserve unknown formats and other media");
 }
 } // namespace
 int main() {
