@@ -149,7 +149,7 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       runtime::ReservedSinkFrame reserved(core, endpoint->node, stamp);
       const auto seq = queued->sample.orig_input_seq >= 0 ? queued->sample.orig_input_seq
                                                           : queued->sample.input_seq;
-      if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+      if (seq < 0 || core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
         if (!reserved.restore(std::move(*queued))) {
           drop_run_output(core, queued->sample, queued->release_credits_on_pull);
         }
@@ -167,7 +167,7 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       if (core.pipeline.out_queue.empty())
         break;
       auto& sample = core.pipeline.out_queue.front();
-      if (sample.input_seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+      if (sample.input_seq < 0 || core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
         throw_uncorrelated_run_recovery();
       }
       discarded = std::move(sample);
@@ -185,7 +185,7 @@ bool is_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t 
   // A filter or KeepLatest queue may have dropped every earlier submission.
   const auto seq = core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
                                                                        : sample.input_seq;
-  if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+  if (seq < 0 || core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
     throw_uncorrelated_run_recovery();
   }
   std::uint64_t next = 0;
@@ -457,7 +457,7 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   }
   if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
     const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
-    if (core->caller_supplied_sequence.load(std::memory_order_relaxed)) {
+    if (core->caller_sequenced_inputs.load(std::memory_order_relaxed)) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::run: timeout with caller-supplied input sequences (status=Timeout). A later output "
@@ -490,7 +490,7 @@ template <typename Enqueue>
 std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue,
                                  const Sample* inputs = nullptr) {
   if (core && core->run_outputs_owed.load(std::memory_order_relaxed)) {
-    if (core->caller_supplied_sequence.load(std::memory_order_relaxed))
+    if (core->caller_sequenced_inputs.load(std::memory_order_relaxed))
       throw_uncorrelated_run_recovery();
     discard_ready_run_outputs(*core);
     if (inputs && core->run_outputs_owed.load(std::memory_order_relaxed) &&

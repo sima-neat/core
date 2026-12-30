@@ -331,7 +331,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
-  std::atomic<bool> caller_supplied_sequence{false};
+  std::atomic<std::uint64_t> caller_sequenced_inputs{0};
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push
