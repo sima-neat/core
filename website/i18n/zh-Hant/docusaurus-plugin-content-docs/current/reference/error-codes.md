@@ -19,6 +19,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.caps` 會導致在執行階段發生的 GStreamer 協商錯誤 | `misconfig.media_caps`，或者僅當格式不相容時，會發生 `misconfig.media_format` | 處理媒體程式碼。僅將 `misconfig.caps` 保留用於框架驗證，以驗證 caps 覆寫和相鄰節點合約。|
 | 每個 `gst_parse_launch` 失敗都匹配 `build.parse_launch` | `build.plugin_missing`、`build.property_invalid` 或 `build.pipeline_syntax` | 處理特定的建構錯誤碼。將 `build.parse_launch` 作為未分類的解析器失敗的後備方案。 |
 | 對於傳播的匯流排故障，執行 `runtime.pull` |。根本原因代碼，例如 `misconfig.media_caps`、`io.rtsp_connection_failed` 或 `resource.output_pool_exhausted` |。處理這些根本原因代碼，並保留一個預設分支。`runtime.pull` 仍然是針對沒有特定原因的本地拉取失敗的後備方案。|
+| 建置含有 `RtspDecodedInput` 或 `HttpMjpegDecodedInput` 的圖形，而其 `out_format` 是解碼器無法寫入的格式時的 `misconfig.pipeline_shape` | 建立群組或要求其輸出規格時的 `misconfig.option_out_of_range` | 請在建立群組的位置處理新的代碼。若要在 CPU 上轉換，請設定 `decoder_raw_output=false`。 |
 
 `Run::push` 和 `Run::try_push` 明確拒絕提交時，現在會擲出 `NeatError`。
 輸入缺失或數量錯誤時使用 `misconfig.input_shape`，輸入端點缺失或不明確時使用

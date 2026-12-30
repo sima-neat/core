@@ -19,6 +19,7 @@ Neat повідомляє про типізовані збої через `NeatE
 | `misconfig.caps` для помилки узгодження GStreamer під час виконання | `misconfig.media_caps` або `misconfig.media_format`, якщо несумісний лише формат | Обробляйте код помилки медіаданих. Залиште `misconfig.caps` лише для перевірки фреймворком перевизначень caps і контрактів суміжних вузлів. |
 | `build.parse_launch` для будь-якої помилки `gst_parse_launch` | `build.plugin_missing`, `build.property_invalid` або `build.pipeline_syntax` | Обробляйте конкретні коди збирання. Залиште `build.parse_launch` як резервний варіант для некласифікованої помилки парсера. |
 | `runtime.pull` для помилки шини, що поширилася далі | Код першопричини, наприклад `misconfig.media_caps`, `io.rtsp_connection_failed` або `resource.output_pool_exhausted` | Обробляйте коди першопричин і залиште гілку за замовчуванням. `runtime.pull` залишається резервним варіантом для локальної помилки отримання даних (pull) без конкретної причини. |
+| `misconfig.pipeline_shape` під час побудови графа з `RtspDecodedInput` або `HttpMjpegDecodedInput`, чий `out_format` декодер не може записати | `misconfig.option_out_of_range` під час створення групи або запиту її вихідної специфікації | Обробляйте новий код там, де створюєте групу. Щоб виконувати перетворення на CPU, задайте `decoder_raw_output=false`. |
 
 Тепер `Run::push` і `Run::try_push` повідомляють про явні помилки подання даних через
 `NeatError`. Код `misconfig.input_shape` означає відсутні вхідні дані або неправильну кількість

@@ -19,6 +19,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 런타임 GStreamer 협상 오류, 또는 `misconfig.caps` 또는 `misconfig.media_format` (형식만 호환되지 않는 경우)에 대한 미디어 코드 처리 | `misconfig.media_caps` | 캡 오버라이드 및 인접 노드 계약의 프레임워크 검증에 대해서만 `misconfig.caps`를 유지합니다. |
 | 모든 `gst_parse_launch` 실패, 즉 `build.plugin_missing`, `build.property_invalid` 또는 `build.pipeline_syntax` 오류에 대해 `build.parse_launch`를 사용합니다. | 특정 빌드 코드를 처리합니다. 분류되지 않은 파서 오류의 경우 `build.parse_launch`를 기본값으로 사용합니다. | |
 | 전파된 버스 오류에 대한 `runtime.pull` | 근본 원인 코드(예: `misconfig.media_caps`, `io.rtsp_connection_failed` 또는 `resource.output_pool_exhausted`) | 근본 원인 코드를 처리하고 기본 분기를 유지합니다. `runtime.pull`은 특정 원인이 없는 로컬 풀 오류에 대한 대체 방법으로 유지됩니다. |
+| 디코더가 기록할 수 없는 `out_format`을 지정한 `RtspDecodedInput` 또는 `HttpMjpegDecodedInput`이 있는 그래프를 빌드할 때의 `misconfig.pipeline_shape` | 그룹을 생성하거나 출력 사양을 요청할 때의 `misconfig.option_out_of_range` | 그룹을 생성하는 위치에서 새 코드를 처리하세요. CPU에서 변환하려면 `decoder_raw_output=false`로 설정하세요. |
 
 `Run::push`와 `Run::try_push`에서 입력 제출을 명시적으로 거부하면 이제 `NeatError`가 발생합니다.
 입력이 없거나 개수가 잘못된 경우 `misconfig.input_shape`를, 입력 경계가 없거나 모호한 경우

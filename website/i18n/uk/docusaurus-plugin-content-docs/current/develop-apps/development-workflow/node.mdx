@@ -38,7 +38,7 @@ Graph = nodes wired together
 
 Приклади:
 
-- `VideoInputGroup(...)`: джерело (файл або відео) + шлях декодування.
+- `VideoInputGroup(...)`: файл MP4/MOV з відеодоріжкою H.264 + шлях декодування.
 - `RtspDecodedInput(...)`: джерело RTSP + шлях декодування.
 - фрагменти маршруту моделі: попередня обробка + інференс + декодування/постобробка навколо скомпільованої моделі.
 
@@ -82,7 +82,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | --- | --- | --- |
 | Застосунок надсилає тензори, зображення або зразки | `nodes::Input("name", options)` | `pyneat.nodes.input("name", options)` |
 | Застосунок отримує повний зразок | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
-| Зчитати кадри з файлу | `nodes::FileInput(...)` плюс вузли декодування або `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` плюс вузли декодування або `pyneat.groups.video_input(...)` |
+| Зчитати кадри з файлу (`VideoInputGroup`: H.264 у MP4 або MOV) | `nodes::FileInput(...)` плюс вузли декодування або `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` плюс вузли декодування або `pyneat.groups.video_input(...)` |
 | Передати нерухоме зображення через `run_rtsp()` | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
 | Зчитати дані з камери MIPI/libcamera | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
 | Зчитати дані з камери USB (UVC) MJPEG | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
@@ -94,7 +94,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | Декодувати кадри MJPEG з камери (4:2:0 або 4:2:2) | `usb_camera_info(...).decoded_format` як `out_format` для `nodes::SimaDecode(...)` і такий самий вхідний формат моделі | `pyneat.usb_camera_info(...).decoded_format` як `out_format` для `pyneat.nodes.sima_decode(...)` і такий самий вхідний формат моделі |
 | Масштабувати відео або обмежити його частоту кадрів | `nodes::VideoScale()`, `VideoRate()`, `ImageFreeze()` | `pyneat.nodes.video_scale()`, `video_rate()`, `image_freeze()` |
 | Зібрати повторно використовуваний шлях входу для зображень | `nodes::groups::ImageInputGroup(...)` | `pyneat.groups.image_input(...)` |
-| Зібрати повторно використовуваний шлях входу для відео | `nodes::groups::VideoInputGroup(...)` | `pyneat.groups.video_input(...)` |
+| Зібрати повторно використовуваний шлях входу для відеофайлу (H.264 у MP4 або MOV) | `nodes::groups::VideoInputGroup(...)` | `pyneat.groups.video_input(...)` |
 | Надіслати відео | `nodes::groups::VideoSender(...)` або допоміжні засоби виводу H.264/UDP | `pyneat.groups.video_sender(...)` або допоміжні засоби виводу H.264/UDP |
 | Надіслати метадані | `MetadataSender` | `pyneat.MetadataSender` |
 | Відобразити результати виявлення | `nodes::SimaRender(...)` | `pyneat.nodes.sima_render(...)` |
@@ -225,7 +225,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-Для `HttpMjpegDecodedInput(...)` і `RtspDecodedInput(...)` з MJPEG залиште `decoder_raw_output` увімкненим (типово). Задайте `out_format` як `NV12` (типово) для 4:2:0 або `NV16` для 4:2:2. `I420` використовує перетворення й працює з обома. Для 4:2:2 і `NV16`, і `I420` потребують коефіцієнтів дискретизації Y=2x1, Cb=1x1 і Cr=1x1. Нативний декодер не підтримує інші схеми 4:2:2 і 4:4:4; налаштуйте джерело так, щоб воно надсилало 4:2:0 або 4:2:2 з цими коефіцієнтами.
+Для `HttpMjpegDecodedInput(...)` і `RtspDecodedInput(...)` з MJPEG залиште `decoder_raw_output` увімкненим (типово); лише щоб отримувати кадри RGB або BGR із джерела 4:2:0, задайте `false`. В інших випадках задайте `out_format` як `NV12` (типово) для 4:2:0 або `NV16` для 4:2:2. `I420` використовує перетворення й працює з обома. Для 4:2:2 і `NV16`, і `I420` потребують коефіцієнтів дискретизації Y=2x1, Cb=1x1 і Cr=1x1. Нативний декодер не підтримує інші схеми 4:2:2 і 4:4:4; налаштуйте джерело так, щоб воно надсилало 4:2:0 або 4:2:2 з цими коефіцієнтами.
 
 ### Збереження вхідного потоку RTSP закодованим
 
@@ -310,7 +310,7 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 | Потрібно | Група | Основні поля, які слід задати насамперед | Поширені поля для подальшого налаштування |
 | --- | --- | --- | --- |
 | Статичне зображення для тестування | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` з `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Відеофайл | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
+| Відеофайл (H.264 у MP4 або MOV) | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
 | Декодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, декодовані ширина/висота, `out_format`, `output_caps` |
@@ -321,6 +321,14 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 :::note
 Статичне зображення зберігає сітку кольоровості свого вихідного формату: NV12 та I420 потребують парних ширини й висоти, NV16 та YUYV — парної ширини, а RGB, BGR і GRAY8 зберігають будь-який розмір. Якщо `output_caps` не задає потрібний розмір, задає формат `Auto` або вимкнено, `ImageInputGroup` один раз змінює розмір декодованого зображення перед його повторенням, тож фото 640x427 може надійти як 640x426. Для координат і збережених кадрів використовуйте розмір отриманого кадру. Додатне непарне значення `output_caps.width` або `output_caps.height`, яке формат не допускає, спричиняє `misconfig.caps` під час створення групи. Якщо `use_videoconvert` увімкнено, а формат не зафіксовано, група видає лише NV12, I420, NV16, YUYV, RGB, BGR або GRAY8. Для іншого формату, наприклад RGBA з PNG, задайте `use_videoconvert` значення `false` і виконайте перетворення після групи, наприклад за допомогою `videoconvert` у власному вузлі.
 :::
+
+:::note
+`RtspDecodedInput` і `HttpMjpegDecodedInput` застосовують `output_caps` лише тоді, коли `output_caps.enable` дорівнює `true`. Якщо воно `false`, група виводить попередження про задані, але не використані ширину, висоту чи частоту кадрів. RTSP MJPEG усе ж може використати ці значення як параметри декодера. `ImageInputGroup` і `VideoInputGroup` застосовують `output_caps` також тоді, коли ширина, висота або частота кадрів додатна.
+
+Ці дві групи для потокового входу видають формати, які записує декодер: `NV12`, `I420` та `NV16` для MJPEG 4:2:2. Щоб отримувати `RGB` або `BGR`, задайте цей формат у `out_format`, а `decoder_raw_output` установіть у `false`. Тоді CPU перетворює кадри в системну пам’ять. Якщо залишити `decoder_raw_output` рівним `true`, створення групи завершиться помилкою `misconfig.option_out_of_range`. `VideoInputGroup` не потребує цього параметра: вона виконує перетворення, коли цього вимагає `out_format`.
+:::
+
+`VideoInputGroup` читає файли MP4 і MOV та декодує вибрану відеодоріжку, яка має бути у форматі H.264. Інші контейнери й кодеки спочатку перетворіть.
 
 MP4 може не оголошувати частоту кадрів (`framerate=0/1`), наприклад запис зі змінною частотою кадрів, і декодер такий потік відхиляє. Задайте в `VideoInputGroupOptions` поле `source_fps` рівним номінальній частоті кадрів файлу, наприклад `30` для запису, зробленого з частотою 30 fps. Частота, оголошена у файлі, має перевагу, а мітки часу кадрів зберігаються. `output_caps.fps` тут не допоможе: це поле застосовується після декодера, який уже відхилив потік. Збережений граф не зберігає ні цього параметра, ні ролі файлового джерела, тож після завантаження створіть групу заново з її параметрів, як і для груп RTSP.
 

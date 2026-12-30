@@ -23,6 +23,7 @@ unchanged, but code that compares exact error strings may need to migrate:
 | `misconfig.caps` for a runtime GStreamer negotiation error | `misconfig.media_caps`, or `misconfig.media_format` when only the format is incompatible | Handle the media code. Keep `misconfig.caps` only for framework validation of caps overrides and adjacent Node contracts. |
 | `build.parse_launch` for every `gst_parse_launch` failure | `build.plugin_missing`, `build.property_invalid`, or `build.pipeline_syntax` | Handle the specific build codes. Keep `build.parse_launch` as the fallback for an unclassified parser failure. |
 | `runtime.pull` for a propagated bus failure | The root-cause code, such as `misconfig.media_caps`, `io.rtsp_connection_failed`, or `resource.output_pool_exhausted` | Handle the root-cause codes and keep a default branch. `runtime.pull` remains the fallback for a local pull failure with no specific cause. |
+| `misconfig.pipeline_shape` when building a graph with `RtspDecodedInput` or `HttpMjpegDecodedInput` whose `out_format` the decoder cannot write | `misconfig.option_out_of_range` when the group is created or its output spec is requested | Handle the new code where you create the group. Set `decoder_raw_output=false` to convert on the CPU. |
 
 `Run::push` and `Run::try_push` now report explicit submission errors as `NeatError`. Use
 `misconfig.input_shape` for missing inputs or the wrong input count, `misconfig.pipeline_shape`

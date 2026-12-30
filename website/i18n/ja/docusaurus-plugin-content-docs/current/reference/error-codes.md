@@ -19,6 +19,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.caps` ランタイム向けに GStreamer 交渉エラー | `misconfig.media_caps`または `misconfig.media_format` 形式が互換性がない場合に限る | メディアコードを処理します。保持します。 `misconfig.caps` これは、キャップのオーバーライドと隣接するノードのコントラクトに関するフレームワークの検証にのみ使用されます。 |
 | 各`gst_parse_launch`の失敗に対して、`build.parse_launch`を処理します。| プラグインが見つからない、プロパティが無効、またはパイプラインの構文エラーなど、`build.plugin_missing`、`build.property_invalid`、または`build.pipeline_syntax`などの具体的なエラーコードを処理します。| 分類されていないパーサーの失敗の場合は、`build.parse_launch`をフォールバックとして使用します。|
 | 伝播されたバス障害に対する`runtime.pull` | 根本原因コード（例：`misconfig.media_caps`、`io.rtsp_connection_failed`、または`resource.output_pool_exhausted`）| 根本原因コードを処理し、デフォルトのブランチを維持します。`runtime.pull`は、特定の原因がないローカルのプル障害に対するフォールバックとして残ります。|
+| デコーダーが書き出せない `out_format` を指定した `RtspDecodedInput` または `HttpMjpegDecodedInput` を含むグラフのビルド時の `misconfig.pipeline_shape` | グループの作成時または出力仕様の取得時の `misconfig.option_out_of_range` | グループを作成する箇所で新しいコードを処理してください。CPU で変換するには `decoder_raw_output=false` を設定します。 |
 
 `Run::push` と `Run::try_push` は、入力の送信を明示的に拒否するときに `NeatError` を
 送出するようになりました。入力がない場合や個数が違う場合は `misconfig.input_shape`、
