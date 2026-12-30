@@ -35,6 +35,7 @@ nanobind_add_module(_pyneatpcie_core
 target_link_libraries(_pyneatpcie_core PRIVATE sima_neat_pcie_host)
 target_include_directories(_pyneatpcie_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${SIMA_NEAT_CORE_ROOT}/shared/python
 )
 
 set(SIMAPCIE_PYTHON_RPATH_DIRS

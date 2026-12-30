@@ -14,6 +14,7 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/make_iterator.h>
 
+#include "Gil.h"
 #include "builder/Node.h"
 #include "builder/OutputSpec.h"
 #include "genai/ASRModel.h"
@@ -132,6 +133,11 @@ NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
+using simaai::neat::python_internal::AcquireGil;
+using simaai::neat::python_internal::call_python;
+using simaai::neat::python_internal::can_enter_python;
+using simaai::neat::python_internal::PythonObjectHolder;
+using simaai::neat::python_internal::ReleaseGil;
 
 namespace {
 
@@ -817,7 +823,7 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   const Tensor source_pin = input;
   Tensor tensor = source_pin;
   if (tensor.device.type != DeviceType::CPU) {
-    nb::gil_scoped_release release;
+    ReleaseGil release;
     tensor = source_pin.cpu();
   }
   if (!tensor.is_dense()) {
@@ -852,7 +858,7 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   auto owner = std::make_unique<DlpackExportOwner>();
   owner->tensor = std::move(tensor);
   {
-    nb::gil_scoped_release release;
+    ReleaseGil release;
     owner->mapping = owner->tensor.map_read();
   }
   if (!owner->mapping.data)
@@ -945,7 +951,7 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
 
   auto deleter = [](DLManagedTensor* ptr) {
     if (ptr && ptr->deleter) {
-      ptr->deleter(ptr);
+      call_python([&] { ptr->deleter(ptr); }); // can drop the last reference to the array
     }
   };
   std::unique_ptr<DLManagedTensor, decltype(deleter)> managed_owner(managed, deleter);
@@ -1016,10 +1022,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     span = span_bytes(out.shape, out.strides_bytes, elem);
   }
 
+  // A pipeline thread can release this holder. The producer's deleter takes the GIL itself if
+  // it needs it (NumPy's does), so this code does not take it.
   auto holder = std::shared_ptr<void>(managed_owner.release(), [](void* ptr) {
     auto* dl = static_cast<DLManagedTensor*>(ptr);
-    if (dl && dl->deleter) {
-      dl->deleter(dl);
+    if (dl && dl->deleter && can_enter_python()) {
+      call_python([&] { dl->deleter(dl); });
     }
   });
 
@@ -1068,7 +1076,7 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     Tensor placed;
     {
       // Keep the DLPack owner alive until Python ownership operations are safe again.
-      nb::gil_scoped_release release;
+      ReleaseGil release;
       placed = memory == TensorMemory::DSP ? out.dsp() : out.mla(true);
     }
     return placed;
@@ -1335,7 +1343,7 @@ private:
 
 void run_python_source(Graph& graph, std::string_view operation) {
   ActiveSourceGraph active(graph, operation);
-  nb::gil_scoped_release release;
+  ReleaseGil release;
   graph.run();
 }
 
@@ -1353,15 +1361,23 @@ void set_python_tensor_callback(Graph& graph, nb::object callback) {
   if (!PyCallable_Check(callback.ptr())) {
     throw nb::type_error("Graph.set_tensor_callback: expected a callable or None");
   }
-  auto callable = nb::cast<std::function<nb::object(nb::object)>>(callback);
+  auto callable = std::make_shared<PythonObjectHolder>(callback.ptr());
   graph.set_tensor_callback([callable = std::move(callable)](const Tensor& tensor) {
-    nb::gil_scoped_acquire acquire;
-    auto result = callable(nb::cast(Tensor(tensor), nb::rv_policy::move));
+    AcquireGil gil;
+    if (!gil) {
+      return false; // Python is gone: end the source run
+    }
+    nb::object result = call_python([&] {
+      return nb::handle(callable->object)(nb::cast(Tensor(tensor), nb::rv_policy::move));
+    });
     if (!PyBool_Check(result.ptr())) {
-      throw nb::type_error(
+      const auto error = nb::type_error(
           (std::string("Graph.set_tensor_callback: callback must return bool, got ") +
            Py_TYPE(result.ptr())->tp_name + "; return True or False, e.g. bool(value)")
               .c_str());
+      // Not in ~object, which is noexcept: the result's finalizer can run here.
+      call_python([&] { Py_DECREF(result.release().ptr()); });
+      throw error;
     }
     return result.ptr() == Py_True;
   });
@@ -1471,7 +1487,7 @@ GraphReport validate_python_input(const Graph& graph, const ValidateOptions& opt
     return failure("Graph.validate: input[0] cannot be viewed as a packed HW/HWC matrix: " +
                    reason);
   }
-  nb::gil_scoped_release release;
+  ReleaseGil release;
   // The tensor, with its declared image format, sets the input caps as Graph.run does.
   return graph.validate_internal(options, view->mat, &tensor);
 }
@@ -1637,7 +1653,7 @@ TensorList python_stage_preproc(const nb::object& images, const simaai::neat::Mo
       python_preproc_images_to_cv_mats(images, model, image_format, copy);
   TensorList out;
   {
-    nb::gil_scoped_release release;
+    ReleaseGil release;
     if (rois.has_value()) {
       out = simaai::neat::stages::Preproc(batch.mats, model, *rois);
     } else {
@@ -1793,7 +1809,7 @@ snapshot_generation_request(const PythonGenerationRequest& request) {
 template <typename Model, auto Operation>
 auto submit_generation_request(Model& model, const PythonGenerationRequest& request) {
   auto snapshot = snapshot_generation_request(request);
-  nb::gil_scoped_release release;
+  ReleaseGil release;
   return (model.*Operation)(snapshot);
 }
 
@@ -1854,17 +1870,24 @@ Sample sample_batch_from_python_input(const nb::object& input) {
 
 // RunOptions.on_input_drop holding a Python callable. Native code calls it on the thread that
 // dropped the input, with or without the GIL, and must not see its exceptions: it takes the GIL
-// and reports a Python exception through sys.unraisablehook. Like nanobind's own callable
-// wrapper, copying and destroying it take the GIL.
-struct PyInputDropCallback : nb::detail::pyfunc_wrapper {
-  using pyfunc_wrapper::pyfunc_wrapper;
+// and reports a Python exception through sys.unraisablehook. A drop while Python exits is not
+// reported.
+struct PyInputDropCallback {
+  std::shared_ptr<PythonObjectHolder> callable;
   void operator()(const simaai::neat::InputDropInfo& info) const {
-    nb::gil_scoped_acquire gil;
-    try {
-      nb::handle{f}(info);
-    } catch (nb::python_error& e) {
-      e.discard_as_unraisable(nb::handle(f));
+    AcquireGil gil;
+    if (!gil) {
+      return;
     }
+    call_python([&] {
+      try {
+        nb::object result = nb::handle(callable->object)(info);
+        Py_DECREF(result.release().ptr()); // not in ~object (noexcept): it can run a finalizer
+      } catch (nb::python_error& e) {
+        e.restore(); // discard_as_unraisable() is noexcept and would abort if Python exits here
+        PyErr_WriteUnraisable(callable->object);
+      }
+    });
   }
 };
 
@@ -1948,7 +1971,7 @@ template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
   PullError error;
   PullStatus status;
   {
-    nb::gil_scoped_release release;
+    ReleaseGil release;
     status = run.pull(args..., sample, &error);
   }
   return nb::make_tuple(status, std::move(sample), std::move(error));
@@ -2961,10 +2984,8 @@ NB_MODULE(_pyneat_core, m) {
           });
 
   nb::class_<simaai::neat::genai::GenerationStream>(m, "GenerationStream")
-      .def("next", &simaai::neat::genai::GenerationStream::next,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("cancel", &simaai::neat::genai::GenerationStream::cancel,
-           nb::call_guard<nb::gil_scoped_release>())
+      .def("next", &simaai::neat::genai::GenerationStream::next, nb::call_guard<ReleaseGil>())
+      .def("cancel", &simaai::neat::genai::GenerationStream::cancel, nb::call_guard<ReleaseGil>())
       .def(
           "__iter__",
           [](simaai::neat::genai::GenerationStream& stream)
@@ -2973,7 +2994,7 @@ NB_MODULE(_pyneat_core, m) {
       .def("__next__", [](simaai::neat::genai::GenerationStream& stream) {
         std::optional<simaai::neat::genai::TokenSample> token;
         {
-          nb::gil_scoped_release release;
+          ReleaseGil release;
           token = stream.next();
         }
         if (!token.has_value()) {
@@ -2990,21 +3011,21 @@ NB_MODULE(_pyneat_core, m) {
       .def("accepts_image", &simaai::neat::genai::VisionLanguageModel::accepts_image)
       .def("model_id", &simaai::neat::genai::VisionLanguageModel::model_id)
       .def("set_lora", &simaai::neat::genai::VisionLanguageModel::set_lora, "adapter_name"_a,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("unset_lora", &simaai::neat::genai::VisionLanguageModel::unset_lora,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("cache_count", &simaai::neat::genai::VisionLanguageModel::cache_count)
       .def("remove_cache", &simaai::neat::genai::VisionLanguageModel::remove_cache, "cache_id"_a,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("clear_caches", &simaai::neat::genai::VisionLanguageModel::clear_caches,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("cache_bytes_per_slot", &simaai::neat::genai::VisionLanguageModel::cache_bytes_per_slot)
       .def("cached_image_count", &simaai::neat::genai::VisionLanguageModel::cached_image_count)
       .def(
           "encode",
           [](simaai::neat::genai::VisionLanguageModel& model, const nb::object& images) {
             auto tensors = genai_image_tensors_from_python(images);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return model.encode(tensors);
           },
           "images"_a)
@@ -3040,14 +3061,13 @@ NB_MODULE(_pyneat_core, m) {
       .def("accepts_audio", &simaai::neat::genai::GenAIModel::accepts_audio)
       .def("model_id", &simaai::neat::genai::GenAIModel::model_id)
       .def("set_lora", &simaai::neat::genai::GenAIModel::set_lora, "adapter_name"_a,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("unset_lora", &simaai::neat::genai::GenAIModel::unset_lora,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
+      .def("unset_lora", &simaai::neat::genai::GenAIModel::unset_lora, nb::call_guard<ReleaseGil>())
       .def("cache_count", &simaai::neat::genai::GenAIModel::cache_count)
       .def("remove_cache", &simaai::neat::genai::GenAIModel::remove_cache, "cache_id"_a,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("clear_caches", &simaai::neat::genai::GenAIModel::clear_caches,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("cache_bytes_per_slot", &simaai::neat::genai::GenAIModel::cache_bytes_per_slot)
       .def("run",
            &submit_generation_request<simaai::neat::genai::GenAIModel,
@@ -3090,13 +3110,11 @@ NB_MODULE(_pyneat_core, m) {
       .def("model_names", &simaai::neat::genai::GenAIServer::model_names)
       .def("cache_count", &simaai::neat::genai::GenAIServer::cache_count, "served_name"_a)
       .def("remove_cache", &simaai::neat::genai::GenAIServer::remove_cache, "served_name"_a,
-           "cache_id"_a, nb::call_guard<nb::gil_scoped_release>())
+           "cache_id"_a, nb::call_guard<ReleaseGil>())
       .def("clear_caches", &simaai::neat::genai::GenAIServer::clear_caches, "served_name"_a,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("start", &simaai::neat::genai::GenAIServer::start,
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("stop", &simaai::neat::genai::GenAIServer::stop,
-           nb::call_guard<nb::gil_scoped_release>());
+           nb::call_guard<ReleaseGil>())
+      .def("start", &simaai::neat::genai::GenAIServer::start, nb::call_guard<ReleaseGil>())
+      .def("stop", &simaai::neat::genai::GenAIServer::stop, nb::call_guard<ReleaseGil>());
 
   nb::module_ genai_mod = m.def_submodule("genai", "Generative AI aliases and helpers");
   genai_mod.attr("GenAITask") = m.attr("GenAITask");
@@ -3339,13 +3357,15 @@ NB_MODULE(_pyneat_core, m) {
           [](const RunOptions& self) -> nb::object {
             // Return the assigned callable itself, not a wrapper.
             if (const auto* callback = self.on_input_drop.target<PyInputDropCallback>())
-              return nb::borrow(callback->f);
+              return nb::borrow(callback->callable->object);
             return nb::cast(self.on_input_drop);
           },
           [](RunOptions& self, std::optional<nb::callable> callback) {
-            self.on_input_drop = callback ? std::function<void(const simaai::neat::InputDropInfo&)>(
-                                                PyInputDropCallback(callback->ptr()))
-                                          : nullptr;
+            self.on_input_drop =
+                callback
+                    ? std::function<void(const simaai::neat::InputDropInfo&)>(PyInputDropCallback{
+                          std::make_shared<PythonObjectHolder>(callback->ptr())})
+                    : nullptr;
           },
           nb::for_setter(nb::arg("callback").none()))
       .def(
@@ -3560,12 +3580,12 @@ NB_MODULE(_pyneat_core, m) {
       .def("input_names", &Run::input_names)
       .def("output_names", &Run::output_names)
       .def("push_tensors", static_cast<bool (Run::*)(const simaai::neat::TensorList&)>(&Run::push),
-           "inputs"_a, nb::call_guard<nb::gil_scoped_release>())
+           "inputs"_a, nb::call_guard<ReleaseGil>())
       .def(
           "push_samples",
           [](Run& run, const simaai::neat::Sample& inputs) {
             auto snapshot = inputs;
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return run.push(snapshot);
           },
           "inputs"_a)
@@ -3581,11 +3601,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Run.push(name)");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               return run.push(name, samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return run.push(name, tensors);
           },
           "name"_a, "input"_a, "copy"_a = false, "layout"_a = nb::none(),
@@ -3597,11 +3617,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Run.push");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               return run.push(samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return run.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
@@ -3638,25 +3658,25 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull",
           [](Run& run, std::string name, int timeout_ms) { return run.pull(name, timeout_ms); },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def("pull", static_cast<std::optional<Sample> (Run::*)(int)>(&Run::pull),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def(
           "pull_tensors",
           [](Run& run, std::string name, int timeout_ms) {
             return run.pull_tensors(name, timeout_ms);
           },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def("pull_tensors", static_cast<TensorList (Run::*)(int)>(&Run::pull_tensors),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def(
           "pull_samples",
           [](Run& run, std::string name, int timeout_ms) {
             return run.pull_samples(name, timeout_ms);
           },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def("pull_samples", static_cast<Sample (Run::*)(int)>(&Run::pull_samples),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def(
           "run",
           [](Run& run, nb::object input, int timeout_ms, bool copy,
@@ -3667,7 +3687,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                ReleaseGil release;
                 out = run.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -3675,7 +3695,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               out = run.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -4010,7 +4030,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                ReleaseGil release;
                 out = self.run(samples, options);
               }
               return nb::cast(std::move(out));
@@ -4018,7 +4038,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               out = self.run(tensors, options);
             }
             return nb::cast(std::move(out));
@@ -4026,9 +4046,9 @@ NB_MODULE(_pyneat_core, m) {
           "input"_a, "options"_a = RunOptions{}, "copy"_a = false, "layout"_a = nb::none(),
           "image_format"_a = nb::none())
       .def("build_source", static_cast<Run (Graph::*)(const RunOptions&)>(&Graph::build),
-           "options"_a = RunOptions{}, nb::call_guard<nb::gil_scoped_release>())
+           "options"_a = RunOptions{}, nb::call_guard<ReleaseGil>())
       .def("build", static_cast<Run (Graph::*)(const RunOptions&)>(&Graph::build),
-           "options"_a = RunOptions{}, nb::call_guard<nb::gil_scoped_release>())
+           "options"_a = RunOptions{}, nb::call_guard<ReleaseGil>())
       .def(
           "build",
           [](Graph& self, nb::object input, const RunOptions& options, bool copy,
@@ -4037,16 +4057,16 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Graph.build");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               return self.build(samples, options);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return self.build(tensors, options);
           },
           "input"_a, "options"_a = RunOptions{}, "copy"_a = false, "layout"_a = nb::none(),
           "image_format"_a = nb::none())
-      .def("run_rtsp", &Graph::run_rtsp, "options"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("run_rtsp", &Graph::run_rtsp, "options"_a, nb::call_guard<ReleaseGil>())
       .def("validate",
            static_cast<GraphReport (Graph::*)(const ValidateOptions&) const>(&Graph::validate),
            "options"_a = ValidateOptions{})
@@ -4242,7 +4262,7 @@ NB_MODULE(_pyneat_core, m) {
   m.def("usb_camera_ids", &simaai::neat::usb_camera_ids);
   // Checking the camera reads a frame; let other Python threads run meanwhile.
   m.def("usb_camera_info", &simaai::neat::usb_camera_info, "options"_a,
-        nb::call_guard<nb::gil_scoped_release>());
+        nb::call_guard<ReleaseGil>());
 
   nb::module_ graphs_mod = m.def_submodule("graphs", "Reusable public Graph fragment helpers");
   graphs_mod.def("branch", &simaai::neat::graphs::Branch, "input"_a, "outputs"_a);
@@ -5104,13 +5124,13 @@ NB_MODULE(_pyneat_core, m) {
       "usb_camera_input",
       static_cast<std::shared_ptr<simaai::neat::Node> (*)(simaai::neat::UsbCameraInputOptions)>(
           &simaai::neat::nodes::UsbCameraInput),
-      "options"_a, nb::call_guard<nb::gil_scoped_release>());
+      "options"_a, nb::call_guard<ReleaseGil>());
   // Reuses usb_camera_info()'s result: checks sysfs only, without opening the camera.
   nodes_mod.def("usb_camera_input",
                 static_cast<std::shared_ptr<simaai::neat::Node> (*)(
                     simaai::neat::UsbCameraInputOptions, const simaai::neat::UsbCameraInfo&)>(
                     &simaai::neat::nodes::UsbCameraInput),
-                "options"_a, "info"_a, nb::call_guard<nb::gil_scoped_release>());
+                "options"_a, "info"_a, nb::call_guard<ReleaseGil>());
   nodes_mod.def("output",
                 static_cast<std::shared_ptr<simaai::neat::Node> (*)(simaai::neat::OutputOptions)>(
                     &simaai::neat::nodes::Output),
@@ -5700,12 +5720,12 @@ NB_MODULE(_pyneat_core, m) {
       .def("push_tensors",
            static_cast<bool (simaai::neat::Model::Runner::*)(const simaai::neat::TensorList&)>(
                &simaai::neat::Model::Runner::push),
-           "inputs"_a, nb::call_guard<nb::gil_scoped_release>())
+           "inputs"_a, nb::call_guard<ReleaseGil>())
       .def(
           "push_samples",
           [](simaai::neat::Model::Runner& runner, const simaai::neat::Sample& inputs) {
             auto snapshot = inputs;
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return runner.push(snapshot);
           },
           "inputs"_a)
@@ -5717,11 +5737,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "ModelRunner.push");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               return runner.push(samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return runner.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
@@ -5735,7 +5755,7 @@ NB_MODULE(_pyneat_core, m) {
             }
             return out;
           },
-          "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "timeout_ms"_a = -1, nb::call_guard<ReleaseGil>())
       .def(
           "run",
           [](simaai::neat::Model::Runner& runner, nb::object input, int timeout_ms, bool copy,
@@ -5746,7 +5766,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                ReleaseGil release;
                 out = runner.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -5754,7 +5774,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               out = runner.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -5815,7 +5835,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_ro("mla_memory_mib", &Telemetry::mla_memory_mib)
       .def_ro("ev74_memory_mib", &Telemetry::ev74_memory_mib)
       .def_ro("linux_memory_used_mib", &Telemetry::linux_memory_used_mib)
-      .def("save", &Telemetry::save, "file_path"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("save", &Telemetry::save, "file_path"_a, nb::call_guard<ReleaseGil>())
       .def("__str__",
            [](const Telemetry& telemetry) {
              std::ostringstream text;
@@ -5832,9 +5852,9 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<TelemetryMonitor>(m, "TelemetryMonitor")
       .def(nb::init<>())
       .def(nb::init<std::string>(), "socket_path"_a)
-      .def("start", &TelemetryMonitor::start, nb::call_guard<nb::gil_scoped_release>())
-      .def("read", &TelemetryMonitor::read, nb::call_guard<nb::gil_scoped_release>())
-      .def("stop", &TelemetryMonitor::stop, nb::call_guard<nb::gil_scoped_release>())
+      .def("start", &TelemetryMonitor::start, nb::call_guard<ReleaseGil>())
+      .def("read", &TelemetryMonitor::read, nb::call_guard<ReleaseGil>())
+      .def("stop", &TelemetryMonitor::stop, nb::call_guard<ReleaseGil>())
       .def("running", &TelemetryMonitor::running);
 
   // Benchmark results, not user-built.
@@ -5876,7 +5896,7 @@ NB_MODULE(_pyneat_core, m) {
           [](const simaai::neat::BenchmarkReport& report, const std::filesystem::path& file_path) {
             // Snapshot mutable Python fields before releasing the GIL for filesystem I/O.
             const auto snapshot = report;
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return snapshot.save(file_path);
           },
           "file_path"_a);
@@ -6047,8 +6067,7 @@ NB_MODULE(_pyneat_core, m) {
   // ── Phase 6 (plan slice): runtime warm-up + build/version info ───────────────────────────────
   // prewarm_runtime kept (S-naming: no warm_up_runtime alias); prewarm_runtime_async dropped.
   // build_info() preferred over version_info() — returns a dict of the three version strings.
-  m.def("prewarm_runtime", &simaai::neat::prewarm_runtime,
-        nb::call_guard<nb::gil_scoped_release>());
+  m.def("prewarm_runtime", &simaai::neat::prewarm_runtime, nb::call_guard<ReleaseGil>());
   m.def("build_info", []() {
     nb::dict info;
     info["version"] = ::sima_neat_version();
@@ -6230,11 +6249,11 @@ NB_MODULE(_pyneat_core, m) {
       .def("build",
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(const RunOptions&)>(
                &simaai::neat::Model::build),
-           "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
+           "run_options"_a, nb::call_guard<ReleaseGil>())
       .def("build", model_build_route_run, "route_options"_a, "run_options"_a,
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<ReleaseGil>())
       .def("build_with_route_options", model_build_route_run, "options"_a,
-           "run_options"_a = RunOptions{}, nb::call_guard<nb::gil_scoped_release>())
+           "run_options"_a = RunOptions{}, nb::call_guard<ReleaseGil>())
       .def(
           "build",
           [](simaai::neat::Model& model, nb::object input,
@@ -6260,7 +6279,7 @@ NB_MODULE(_pyneat_core, m) {
             return model.execution_plan(route_options, run_options);
           },
           "route_options"_a = simaai::neat::Model::RouteOptions{}, "run_options"_a = RunOptions{},
-          nb::call_guard<nb::gil_scoped_release>())
+          nb::call_guard<ReleaseGil>())
       .def(
           "execution_plan",
           [](simaai::neat::Model& model, nb::object input,
@@ -6269,11 +6288,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Model.execution_plan");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               return model.execution_plan(samples, route_options, run_options);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, std::nullopt, std::nullopt);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return model.execution_plan(tensors, route_options, run_options);
           },
           "input"_a, "route_options"_a = simaai::neat::Model::RouteOptions{},
@@ -6287,7 +6306,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                ReleaseGil release;
                 out = model.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -6295,19 +6314,19 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, std::nullopt, std::nullopt);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               out = model.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
           },
           "input"_a, "timeout_ms"_a = -1, "copy"_a = false)
       .def("benchmark", model_benchmark_int_bool, "num_samples"_a = 100,
-           "include_plugin_latency"_a = false, nb::call_guard<nb::gil_scoped_release>(),
+           "include_plugin_latency"_a = false, nb::call_guard<ReleaseGil>(),
            "include_plugin_latency is deprecated and will be removed.")
       .def("benchmark",
            static_cast<simaai::neat::BenchmarkReport (simaai::neat::Model::*)(
                const simaai::neat::BenchmarkOptions&)>(&simaai::neat::Model::benchmark),
-           "options"_a, nb::call_guard<nb::gil_scoped_release>());
+           "options"_a, nb::call_guard<ReleaseGil>());
 
   // from-Model constructors for the CVU-atom options (registered here, after Model — pulls tile
   // geometry / quant params / model-managed buffer counts so the standalone nodes are actually

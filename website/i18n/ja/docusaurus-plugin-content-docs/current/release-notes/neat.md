@@ -52,6 +52,10 @@ SiMa.ai Neat Library のリリースノート。
 - 各通知には、破棄した入力の種類、`frame_id`、`stream_id`、`port_name` が含まれます。入力形式の変更中に破棄した入力の通知で、すべての入力を `TensorSet` と表示することはなくなりました。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。
 - コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。コールバックが実行されるスレッドについては、[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
 
+### Python プログラムの終了 {#v070-python-exit}
+
+- 別のスレッドが PyNeat または PyNeatPCIe の呼び出し内にいる状態で Python プログラムが終了しても、`terminate called without an active exception` と終了ステータス 134 で異常終了しなくなりました。そのスレッドはプロセスが終了するまでブロックされたままになるため、Python の終了中にそのスレッドを待つコードは永久に待ち続けます。ただし、`__dlpack__` のように、渡されたオブジェクトのメソッドを PyNeat が実行している間に Python が終了すると、プログラムがクラッシュする可能性があります。[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
