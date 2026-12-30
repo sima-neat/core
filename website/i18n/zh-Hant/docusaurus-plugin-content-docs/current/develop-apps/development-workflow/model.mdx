@@ -380,6 +380,8 @@ print(plan.to_debug_string())
 | 實際輸出和邏輯輸出各有多少？ | `output_topology.physical_outputs`、`logical_outputs`、`packed_outputs` |
 | 路徑規劃器產生了哪些警告？ | `warnings` |
 
+`output_topology` 計算的是模型本身產生的內容：輸出緩衝區，以及其中的張量數量。它不會隨模型選項（例如解碼器或較早的推論終端）而改變。若要查看所選路由會傳回什麼，請使用 `output_specs()`。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -562,6 +564,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 | `find_config_path_by_plugin(plugin_id)` | C++ 和 Python | 在收集證據時，您需要提取特定外掛程式的設定檔。 |
 | `find_config_path_by_processor(processor)` | C++ 和 Python | 您需要處理器（例如 MLA、CVU 或 APU）的設定檔。 |
 | `infer_output_name()` | C++ 和 Python | 您需要用於診斷的標準推論階段輸出元素名稱。 |
+
+兩個 `find_config_path` 輔助函式使用封存檔中 `pipeline_sequence.json` 所列的名稱：`find_config_path_by_plugin` 接受外掛程式 ID、核心或階段名稱，`find_config_path_by_processor` 接受處理器。該檔案將 EV74 處理器列為 `CVU`。系統會選擇第一個相符且具有設定檔的階段。如果相符的階段都沒有設定檔，結果為空。若名稱未列在該檔案中，或封存檔沒有該檔案，則會改為與設定檔名稱比對。
 
 如果某個輔助工具公開後端名稱或提取的檔案，則將結果視為證據，而不是應用程式控制流程。公開的 `Model`、`Graph`、`Run`、`Input` 和 `Output` API 應使用正常的應用程式路徑。
 

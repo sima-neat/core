@@ -380,6 +380,8 @@ print(plan.to_debug_string())
 | 物理的な出力と論理的な出力はそれぞれいくつありますか？ | `output_topology.physical_outputs`, `logical_outputs`, `packed_outputs` |
 | ルートプランナーはどのような警告を表示しましたか？ | `warnings` |
 
+`output_topology`は、モデル自体が生成するもの、つまり出力バッファとその中に含まれるテンソルの数を示します。デコーダーや、より手前の推論終端などのモデルオプションによって変わることはありません。選択したルートが何を返すかを確認するには、`output_specs()`を使用します。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -562,6 +564,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 | `find_config_path_by_plugin(plugin_id)` | C++とPython | 証拠を収集する際に、特定のプラグインの構成ファイルが必要になります。 |
 | `find_config_path_by_processor(processor)` | C++とPython | MLA、CVU、またはAPUなどのプロセッサを使用するには、設定ファイルが必要です。 |
 | `infer_output_name()` | C++とPython | 診断のために、標準的な推論段階の出力要素名が必要です。 |
+
+2つの`find_config_path`ヘルパーは、アーカイブの`pipeline_sequence.json`に記載された名前を使用します。`find_config_path_by_plugin`にはプラグインID、カーネル、またはステージ名を、`find_config_path_by_processor`にはプロセッサを指定します。このファイルでは、EV74プロセッサは`CVU`と記載されます。一致するステージのうち、構成ファイルを持つ最初のものが選ばれます。一致するどのステージにも構成ファイルがない場合、結果は空になります。このファイルに記載されていない名前、またはこのファイルがないアーカイブでのすべての名前は、代わりに構成ファイル名と照合されます。
 
 ヘルパーがバックエンドの名前や抽出されたファイルを公開した場合、その結果をアプリケーションの制御フローではなく、証拠として扱うものとします。公開されている`Model`、`Graph`、`Run`、`Input`、および`Output` APIは、通常のアプリケーションパスを使用する必要があります。
 

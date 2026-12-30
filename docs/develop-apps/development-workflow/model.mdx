@@ -386,6 +386,8 @@ Use `info()` when you need a compact route snapshot without reading the model ar
 | How many outputs are physical versus logical? | `output_topology.physical_outputs`, `logical_outputs`, `packed_outputs` |
 | What warnings did the route planner produce? | `warnings` |
 
+`output_topology` counts what the model itself produces: the output buffers and the tensors inside them. It does not change with model options such as a decoder or an earlier inference terminal. Use `output_specs()` to see what the selected route returns.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -573,6 +575,8 @@ Advanced helpers are for diagnostics and deliberate composition. Keep them out o
 | `find_config_path_by_plugin(plugin_id)` | C++ and Python | You need the extracted config file for a specific plugin while collecting evidence. |
 | `find_config_path_by_processor(processor)` | C++ and Python | You need a config file for a processor such as MLA, CVU, or APU. |
 | `infer_output_name()` | C++ and Python | You need the canonical inference-stage output element name for diagnostics. |
+
+The two `find_config_path` helpers use the names in the archive's `pipeline_sequence.json`: `find_config_path_by_plugin` takes a plugin id, kernel or stage name, and `find_config_path_by_processor` takes a processor. The listing names the EV74 processor `CVU`. The first matching stage that has a config file wins. If none of the matching stages has one, the result is empty. A name that the file does not list, or any name in an archive without this file, is matched against the config file names instead.
 
 If a helper exposes backend names or extracted files, treat the result as evidence, not as application control flow. Public `Model`, `Graph`, `Run`, `Input`, and `Output` APIs should carry the normal app path.
 

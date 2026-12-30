@@ -51,6 +51,7 @@
 #include <filesystem>
 #include <fstream>
 #include <fcntl.h>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -2750,25 +2751,60 @@ static PipelineType get_pipeline_type(PipelineType requested_pipeline_type) {
 
 // Sequence parsing is internal to the model archive loader.
 
-static std::string find_config_by_substr(const std::string& etc_dir, const std::string& needle) {
-  if (needle.empty())
-    return "";
-  const std::string want = to_lower(needle);
+// A per-stage config: a JSON file in etc/ that is not the stage listing, the model metadata or the
+// MPK manifest. A file whose status cannot be read is not one.
+static bool is_stage_config_file(const fs::path& path) {
   std::error_code ec;
-  for (const auto& entry : fs::directory_iterator(etc_dir, ec)) {
-    if (ec)
-      break;
-    if (!entry.is_regular_file())
-      continue;
-    const fs::path p = entry.path();
-    if (p.extension() != ".json")
-      continue;
-    const std::string name = to_lower(p.filename().string());
-    if (name.find(want) != std::string::npos) {
-      return p.string();
+  if (path.extension() != ".json" || !fs::is_regular_file(path, ec) || ec)
+    return false;
+  const std::string name = to_lower(path.filename().string());
+  return name != "pipeline_sequence.json" && name != "metadata.json" && name != "mpk.json" &&
+         !name.ends_with("_mpk.json");
+}
+
+// First usable config of a stage in the optional, unvalidated etc/pipeline_sequence.json.
+// "" when the stage is listed without one, nullopt when it is not listed; bad records are skipped.
+static std::optional<std::string>
+find_config_in_stage_listing(const std::string& etc_dir, const std::string& needle,
+                             std::initializer_list<const char*> identity_keys) {
+  json listing;
+  try {
+    std::ifstream in(fs::path(etc_dir) / "pipeline_sequence.json");
+    in >> listing;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+
+  static const json kNoElements = json::array();
+  const auto elements_of = [](const json& record, const char* key) -> const json& {
+    const auto it = record.find(key);
+    return it != record.end() && it->is_array() ? *it : kNoElements;
+  };
+  const auto string_of = [](const json& record, const char* key) -> const std::string* {
+    const auto it = record.find(key);
+    return it != record.end() ? it->get_ptr<const std::string*>() : nullptr;
+  };
+
+  const std::string want = to_lower(needle);
+  bool listed = false;
+  for (const json& pipeline : elements_of(listing, "pipelines")) {
+    for (const json& stage : elements_of(pipeline, "sequence")) {
+      if (std::none_of(identity_keys.begin(), identity_keys.end(), [&](const char* key) {
+            const std::string* identity = string_of(stage, key);
+            return identity && to_lower(*identity) == want;
+          }))
+        continue;
+      listed = true;
+      const std::string* config = string_of(stage, "configPath");
+      // configPath must name a file directly in etc/, so it may hold no separator or NUL.
+      if (!config || config->find_first_of(std::string_view("/\\\0", 3)) != std::string::npos)
+        continue;
+      const fs::path path = fs::path(etc_dir) / *config;
+      if (is_stage_config_file(path))
+        return path.string();
     }
   }
-  return "";
+  return listed ? std::optional<std::string>("") : std::nullopt;
 }
 
 static const json* params_or_root_local(const json& cfg) {
@@ -3461,7 +3497,7 @@ void ModelPack::init_from_config(const std::string& tar_gz, Config cfg) {
     }
   }
   {
-    const std::string mla_cfg = find_config_path_by_processor("MLA");
+    const std::string mla_cfg = find_config_path_by_file_name("MLA");
     if (!mla_cfg.empty()) {
       if (!mpk_contract_.has_value()) {
         throw std::runtime_error(
@@ -3561,13 +3597,32 @@ void ModelPack::prepare_for_execution() const {
 std::string ModelPack::find_config_path_by_plugin(const std::string& plugin_id) const {
   if (plugin_id.empty())
     return "";
-  return find_config_by_substr(etc_dir_, plugin_id);
+  if (const auto listed =
+          find_config_in_stage_listing(etc_dir_, plugin_id, {"pluginId", "kernel", "name"}))
+    return *listed;
+  return find_config_path_by_file_name(plugin_id);
 }
 
 std::string ModelPack::find_config_path_by_processor(const std::string& processor) const {
   if (processor.empty())
     return "";
-  return find_config_by_substr(etc_dir_, processor);
+  if (const auto listed = find_config_in_stage_listing(etc_dir_, processor, {"processor"}))
+    return *listed;
+  return find_config_path_by_file_name(processor);
+}
+
+// Directory order is unspecified, so the smallest matching name wins.
+std::string ModelPack::find_config_path_by_file_name(const std::string& word) const {
+  const std::string want = to_lower(word);
+  std::string found;
+  std::error_code ec;
+  for (fs::directory_iterator it(etc_dir_, ec), end; !ec && it != end; it.increment(ec)) {
+    const std::string path = it->path().string();
+    if (to_lower(it->path().filename().string()).find(want) != std::string::npos &&
+        is_stage_config_file(it->path()) && (found.empty() || path < found))
+      found = path;
+  }
+  return found;
 }
 
 const pipeline_internal::sima::RouteGraph& ModelPack::route_graph() const {

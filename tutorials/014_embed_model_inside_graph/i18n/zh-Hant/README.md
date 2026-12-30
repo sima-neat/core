@@ -33,7 +33,7 @@
 
 ### 檢查模型 {#step-inspect-model}
 
-最後，我們讀取模型片段實際貢獻的內容。這確認模型已正確載入，並讓您可以看到圖將在下游產生的輸出拓撲。
+最後，我們讀取模型片段實際貢獻的內容。這確認模型已正確載入，並讓您可以看到模型的輸出拓撲。這兩個數字描述的是模型本身的輸出（張量以及存放它們的緩衝區），而不是圖的輸出端點數量。
 
 **C++：**`model.info()` 傳回一個資訊結構；我們列印 `model_name` 以及 `output_topology.physical_outputs` 和 `logical_outputs`，以便模型輸出的接線是明確的。
 
@@ -65,7 +65,7 @@ python3 share/sima-neat/tutorials/014_embed_model_inside_graph/embed_model_insid
 預期的輸出結果（C++ 建置也會先印出建置後的圖描述）：
 
 ```text
-model=yolo_v8s physical_outputs=1 logical_outputs=1
+model=yolov8s_w8a8 physical_outputs=6 logical_outputs=6
 [OK] 014_embed_model_inside_graph
 ```
 

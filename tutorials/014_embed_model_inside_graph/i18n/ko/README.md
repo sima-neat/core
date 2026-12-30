@@ -33,7 +33,7 @@
 
 ### 모델 검사 {#step-inspect-model}
 
-마지막으로 모델 조각이 실제로 어떤 역할을 하는지 확인합니다. 이를 통해 모델이 올바르게 로드되었는지 확인하고 그래프가 다운스트림에서 생성할 출력 토폴로지를 확인할 수 있습니다.
+마지막으로 모델 조각이 실제로 어떤 역할을 하는지 확인합니다. 이를 통해 모델이 올바르게 로드되었는지와 모델의 출력 토폴로지를 확인할 수 있습니다. 두 숫자는 그래프 출력 엔드포인트의 수가 아니라 모델 자체의 출력(텐서와 이를 담는 버퍼)을 나타냅니다.
 
 **C++:** `model.info()`는 정보 구조체를 반환합니다. `model_name`와 `output_topology.physical_outputs` 및 `logical_outputs`를 출력하여 모델의 출력 연결이 명확하게 표시되도록 합니다.
 
@@ -65,7 +65,7 @@ python3 share/sima-neat/tutorials/014_embed_model_inside_graph/embed_model_insid
 예상 출력(C++ 빌드도 먼저 구성된 그래프 설명을 출력합니다):
 
 ```text
-model=yolo_v8s physical_outputs=1 logical_outputs=1
+model=yolov8s_w8a8 physical_outputs=6 logical_outputs=6
 [OK] 014_embed_model_inside_graph
 ```
 

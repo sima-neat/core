@@ -380,6 +380,8 @@ print(plan.to_debug_string())
 | 물리적 출력과 논리적 출력의 수는 얼마입니까? | `output_topology.physical_outputs`, `logical_outputs`, `packed_outputs` |
 | 경로 플래너에서 어떤 경고가 발생했습니까? | `warnings` |
 
+`output_topology`는 모델 자체가 생성하는 것, 즉 출력 버퍼와 그 안에 있는 텐서의 수를 나타냅니다. 디코더나 더 앞선 추론 종료 지점 같은 모델 옵션에 따라 달라지지 않습니다. 선택한 경로가 무엇을 반환하는지 확인하려면 `output_specs()`를 사용합니다.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -562,6 +564,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 | `find_config_path_by_plugin(plugin_id)` | C++ 및 Python | 증거를 수집하는 동안 특정 플러그인에 대한 추출된 구성 파일이 필요합니다. |
 | `find_config_path_by_processor(processor)` | C++ 및 Python | MLA, CVU 또는 APU와 같은 프로세서에 대한 구성 파일이 필요합니다. |
 | `infer_output_name()` | C++ 및 Python | 진단을 위해 추론 단계의 표준 출력 요소 이름이 필요합니다. |
+
+두 `find_config_path` 도우미는 아카이브의 `pipeline_sequence.json`에 있는 이름을 사용합니다. `find_config_path_by_plugin`은 플러그인 ID, 커널 또는 스테이지 이름을 받고, `find_config_path_by_processor`는 프로세서를 받습니다. 이 파일에서 EV74 프로세서의 이름은 `CVU`입니다. 일치하는 스테이지 중 구성 파일이 있는 첫 번째 스테이지가 선택됩니다. 일치하는 스테이지 중 어느 것에도 구성 파일이 없으면 결과는 비어 있습니다. 이 파일에 없는 이름이나 이 파일이 없는 아카이브에서의 모든 이름은 대신 구성 파일 이름과 비교합니다.
 
 헬퍼가 백엔드 이름 또는 추출된 파일을 노출하는 경우 결과를 애플리케이션 제어 흐름이 아닌 증거로 처리합니다. 공개 `Model`, `Graph`, `Run`, `Input` 및 `Output` API는 일반적인 애플리케이션 경로를 따라야 합니다.
 

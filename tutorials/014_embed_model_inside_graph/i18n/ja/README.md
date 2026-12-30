@@ -33,7 +33,7 @@
 
 ### モデルの確認 {#step-inspect-model}
 
-最後に、モデルフラグメントが実際にどのようなものを提供するかを読み取ります。これにより、モデルが正しくロードされたことを確認し、グラフが下流で生成する出力トポロジを確認できます。
+最後に、モデルフラグメントが実際にどのようなものを提供するかを読み取ります。これにより、モデルが正しくロードされたことと、その出力トポロジを確認できます。この2つの数値は、グラフの出力エンドポイントの数ではなく、モデル自体の出力（テンソルと、それを格納するバッファ）を表します。
 
 **C++:** `model.info()`は、情報構造体を返します。`model_name`と`output_topology.physical_outputs`および`logical_outputs`を出力することで、モデルの出力の配線が明確になります。
 
@@ -65,7 +65,7 @@ python3 share/sima-neat/tutorials/014_embed_model_inside_graph/embed_model_insid
 期待される出力（C++ビルドでは、まず合成されたグラフの説明が出力されます）：
 
 ```text
-model=yolo_v8s physical_outputs=1 logical_outputs=1
+model=yolov8s_w8a8 physical_outputs=6 logical_outputs=6
 [OK] 014_embed_model_inside_graph
 ```
 

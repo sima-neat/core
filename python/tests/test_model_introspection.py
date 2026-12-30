@@ -7,6 +7,11 @@ test exercises the methods against a real model fixture and skips when none is a
 
 from __future__ import annotations
 
+import io
+import json
+import tarfile
+from pathlib import Path
+
 import pytest
 
 import model_fixture_helpers as model_fixtures
@@ -82,6 +87,15 @@ def test_info_snapshot(resnet_model):
   assert isinstance(info.selection.preprocess_graph, str)
 
 
+def test_summary_unpacked_output(resnet_model):
+  topology = resnet_model.info().output_topology
+  assert not topology.packed_outputs
+  expected = (
+      f"outputs: {topology.logical_outputs} logical / {topology.physical_outputs} physical"
+  )
+  assert expected in [line.strip() for line in resnet_model.summary().splitlines()]
+
+
 def test_compiled_batch_size(resnet_model):
   assert resnet_model.compiled_batch_size() >= 1
 
@@ -106,3 +120,62 @@ def test_preprocess_plan_alias_and_tree(resnet_model):
   # to_debug_string()/__repr__ render a human-readable summary.
   assert isinstance(plan.to_debug_string(), str)
   assert plan.to_debug_string() == repr(plan)
+
+
+# ── Functional (model archive built from a checked-in compiler manifest) ─────────────────────
+
+
+def _strict_seed(name) -> bytes:
+  rel = Path("model-archive/strict-seeds") / name
+  for root in Path(__file__).resolve().parents:
+    for assets in ("tests/assets", "lib/sima-neat/test-assets"):
+      path = root / assets / rel
+      if path.is_file():
+        return path.read_bytes()
+  # A missing seed must fail, not skip, or the check silently stops running.
+  raise AssertionError(f"{rel} is not installed")
+
+
+@pytest.fixture(scope="module")
+def packed_model(tmp_path_factory):
+  stages = [
+      ("quanttess_0", "processcvu", "quanttess", "CVU", "0_quanttess.json"),
+      ("mla_0", "processmla", "mla", "MLA", "0_process_mla.json"),
+      ("detessdequant_0", "processcvu", "detessdequant", "CVU", "0_postproc.json"),
+  ]
+  keys = ("name", "pluginId", "kernel", "processor", "configPath")
+  listing = {"pipelines": [{"sequence": [dict(zip(keys, stage)) for stage in stages]}]}
+  files = {
+      "etc/strict_seed_mpk.json": _strict_seed("yolo_v9c_seg_mpk.json"),
+      "etc/pipeline_sequence.json": json.dumps(listing).encode(),
+      **{f"etc/{stage[-1]}": b"{}" for stage in stages},
+      "share/placeholder.elf": b"\x7fELF\x02\x01\x01",
+  }
+  path = tmp_path_factory.mktemp("packed_model") / "packed_mpk.tar.gz"
+  with tarfile.open(path, "w:gz") as archive:
+    for name, data in files.items():
+      member = tarfile.TarInfo(name)
+      member.size = len(data)
+      archive.addfile(member, io.BytesIO(data))
+  return pyneat.Model(str(path))
+
+
+def test_find_config_path_uses_stage_listing(packed_model):
+  found = {
+      "detessdequant": packed_model.find_config_path_by_plugin("detessdequant"),
+      "processmla": packed_model.find_config_path_by_plugin("processmla"),
+      "CVU": packed_model.find_config_path_by_processor("CVU"),
+  }
+  assert {word: Path(path).name for word, path in found.items()} == {
+      "detessdequant": "0_postproc.json",
+      "processmla": "0_process_mla.json",
+      "CVU": "0_quanttess.json",
+  }
+
+
+def test_packed_output_topology(packed_model):
+  topology = packed_model.info().output_topology
+  counts = (topology.logical_outputs, topology.physical_outputs, topology.packed_outputs)
+  assert counts == (10, 1, True)
+  lines = [line.strip() for line in packed_model.summary().splitlines()]
+  assert "outputs: 10 logical / 1 physical (packed)" in lines
