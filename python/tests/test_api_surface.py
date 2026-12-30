@@ -589,6 +589,14 @@ def test_benchmark_options_are_mutable():
   assert opt.include_mla_layer_stats is True
   assert opt.include_mla_stage_stats is True
 
+  opt.original_width = None
+  opt.original_height = None
+  opt.resize_mode = None
+  assert opt.original_width is None
+  assert opt.original_height is None
+  assert opt.resize_mode is None
+  assert opt.num_samples == 7
+
 
 def test_benchmark_options_hold_provided_inputs():
   opt = pyneat.BenchmarkOptions()

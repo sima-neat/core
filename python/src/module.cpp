@@ -2054,7 +2054,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::QueueOptions>(m, "QueueOptions")
       .def(nb::init<>())
-      .def_rw("max_buffers", &simaai::neat::QueueOptions::max_buffers)
+      .def_rw("max_buffers", &simaai::neat::QueueOptions::max_buffers,
+              nb::for_setter(nb::arg("max_buffers").none()))
       .def_rw("overflow_policy", &simaai::neat::QueueOptions::overflow_policy);
 
   nb::enum_<RunPreset>(m, "RunPreset")
@@ -2407,7 +2408,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("device", &TensorConstraint::device)
       .def_rw("allowed_devices", &TensorConstraint::allowed_devices)
       .def_rw("preferred_device", &TensorConstraint::preferred_device)
-      .def_rw("image_format", &TensorConstraint::image_format)
+      .def_rw("image_format", &TensorConstraint::image_format,
+              nb::for_setter(nb::arg("image_format").none()))
       .def_rw("required_segments", &TensorConstraint::required_segments)
       .def_rw("required_segment_names", &TensorConstraint::required_segment_names)
       .def_rw("allow_composite", &TensorConstraint::allow_composite)
@@ -2512,7 +2514,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("owned", &Sample::owned)
       // Copies: a reference into the Sample would change or dangle when the field is assigned
       // again. A Tensor copy shares its storage.
-      .def_rw("tensor", &Sample::tensor, nb::rv_policy::copy)
+      .def_rw("tensor", &Sample::tensor, nb::rv_policy::copy,
+              nb::for_setter(nb::arg("tensor").none()))
       .def_rw("tensors", &Sample::tensors, nb::rv_policy::copy)
       .def_rw("fields", &Sample::fields)
       .def_rw("caps_string", &Sample::caps_string)
@@ -2914,8 +2917,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("metrics", &simaai::neat::genai::GenerationResult::metrics)
       .def_rw("finish_reason", &simaai::neat::genai::GenerationResult::finish_reason)
       .def_rw("language", &simaai::neat::genai::GenerationResult::language)
-      .def_rw("no_speech_prob", &simaai::neat::genai::GenerationResult::no_speech_prob)
-      .def_rw("avg_logprob", &simaai::neat::genai::GenerationResult::avg_logprob)
+      .def_rw("no_speech_prob", &simaai::neat::genai::GenerationResult::no_speech_prob,
+              nb::for_setter(nb::arg("no_speech_prob").none()))
+      .def_rw("avg_logprob", &simaai::neat::genai::GenerationResult::avg_logprob,
+              nb::for_setter(nb::arg("avg_logprob").none()))
       .def_prop_rw(
           "tool_calls",
           [](const simaai::neat::genai::GenerationResult& result) {
@@ -2933,8 +2938,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("is_final", &simaai::neat::genai::TokenSample::is_final)
       .def_rw("finish_reason", &simaai::neat::genai::TokenSample::finish_reason)
       .def_rw("language", &simaai::neat::genai::TokenSample::language)
-      .def_rw("no_speech_prob", &simaai::neat::genai::TokenSample::no_speech_prob)
-      .def_rw("avg_logprob", &simaai::neat::genai::TokenSample::avg_logprob)
+      .def_rw("no_speech_prob", &simaai::neat::genai::TokenSample::no_speech_prob,
+              nb::for_setter(nb::arg("no_speech_prob").none()))
+      .def_rw("avg_logprob", &simaai::neat::genai::TokenSample::avg_logprob,
+              nb::for_setter(nb::arg("avg_logprob").none()))
       .def_prop_rw(
           "tool_calls",
           [](const simaai::neat::genai::TokenSample& sample) {
@@ -3161,20 +3168,26 @@ NB_MODULE(_pyneat_core, m) {
       .def_prop_rw(
           "preprocess_target",
           [](const AdvancedExecutionOptions& opt) { return opt.preprocess_target; },
-          executor_target_setter(&AdvancedExecutionOptions::preprocess_target))
+          executor_target_setter(&AdvancedExecutionOptions::preprocess_target),
+          nb::for_setter(nb::arg("preprocess_target").none()))
       .def_prop_rw(
           "postprocess_target",
           [](const AdvancedExecutionOptions& opt) { return opt.postprocess_target; },
-          executor_target_setter(&AdvancedExecutionOptions::postprocess_target))
-      .def_rw("preprocess_async", &simaai::neat::AdvancedExecutionOptions::preprocess_async)
-      .def_rw("inference_async", &simaai::neat::AdvancedExecutionOptions::inference_async)
+          executor_target_setter(&AdvancedExecutionOptions::postprocess_target),
+          nb::for_setter(nb::arg("postprocess_target").none()))
+      .def_rw("preprocess_async", &simaai::neat::AdvancedExecutionOptions::preprocess_async,
+              nb::for_setter(nb::arg("preprocess_async").none()))
+      .def_rw("inference_async", &simaai::neat::AdvancedExecutionOptions::inference_async,
+              nb::for_setter(nb::arg("inference_async").none()))
       .def_rw("inference_output_buffers",
-              &simaai::neat::AdvancedExecutionOptions::inference_output_buffers)
+              &simaai::neat::AdvancedExecutionOptions::inference_output_buffers,
+              nb::for_setter(nb::arg("inference_output_buffers").none()))
       .def_rw("defer_output_cache_sync",
-              &simaai::neat::AdvancedExecutionOptions::defer_output_cache_sync)
+              &simaai::neat::AdvancedExecutionOptions::defer_output_cache_sync,
+              nb::for_setter(nb::arg("defer_output_cache_sync").none()))
       .def_rw("prepared_runner", &simaai::neat::AdvancedExecutionOptions::prepared_runner)
-      .def_rw("internal_queue_depth",
-              &simaai::neat::AdvancedExecutionOptions::internal_queue_depth);
+      .def_rw("internal_queue_depth", &simaai::neat::AdvancedExecutionOptions::internal_queue_depth,
+              nb::for_setter(nb::arg("internal_queue_depth").none()));
 
   nb::enum_<GraphLinkPolicy>(m, "GraphLinkPolicy")
       .value("Default", GraphLinkPolicy::Default)
@@ -4895,13 +4908,20 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<>())
       .def_rw("type", &simaai::neat::SimaEncodeOptions::type)
       .def_rw("fps", &simaai::neat::SimaEncodeOptions::fps)
-      .def_rw("bitrate_kbps", &simaai::neat::SimaEncodeOptions::bitrate_kbps)
-      .def_rw("rate_control", &simaai::neat::SimaEncodeOptions::rate_control)
-      .def_rw("profile", &simaai::neat::SimaEncodeOptions::profile)
-      .def_rw("level", &simaai::neat::SimaEncodeOptions::level)
-      .def_rw("gop_length", &simaai::neat::SimaEncodeOptions::gop_length)
-      .def_rw("idr_interval", &simaai::neat::SimaEncodeOptions::idr_interval)
-      .def_rw("quality", &simaai::neat::SimaEncodeOptions::quality)
+      .def_rw("bitrate_kbps", &simaai::neat::SimaEncodeOptions::bitrate_kbps,
+              nb::for_setter(nb::arg("bitrate_kbps").none()))
+      .def_rw("rate_control", &simaai::neat::SimaEncodeOptions::rate_control,
+              nb::for_setter(nb::arg("rate_control").none()))
+      .def_rw("profile", &simaai::neat::SimaEncodeOptions::profile,
+              nb::for_setter(nb::arg("profile").none()))
+      .def_rw("level", &simaai::neat::SimaEncodeOptions::level,
+              nb::for_setter(nb::arg("level").none()))
+      .def_rw("gop_length", &simaai::neat::SimaEncodeOptions::gop_length,
+              nb::for_setter(nb::arg("gop_length").none()))
+      .def_rw("idr_interval", &simaai::neat::SimaEncodeOptions::idr_interval,
+              nb::for_setter(nb::arg("idr_interval").none()))
+      .def_rw("quality", &simaai::neat::SimaEncodeOptions::quality,
+              nb::for_setter(nb::arg("quality").none()))
       .def_rw("num_buffers", &simaai::neat::SimaEncodeOptions::num_buffers)
       .def_rw("input_policy", &simaai::neat::SimaEncodeOptions::input_policy);
   nb::enum_<simaai::neat::SimaDecodeType>(m, "SimaDecodeType")
@@ -5592,10 +5612,14 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::Model::InferenceTerminalPolicy>(m, "InferenceTerminalPolicy")
       .def(nb::init<>())
       .def_rw("mla_only", &simaai::neat::Model::InferenceTerminalPolicy::mla_only)
-      .def_rw("last_stage_index", &simaai::neat::Model::InferenceTerminalPolicy::last_stage_index)
-      .def_rw("last_stage_name", &simaai::neat::Model::InferenceTerminalPolicy::last_stage_name)
-      .def_rw("last_plugin_id", &simaai::neat::Model::InferenceTerminalPolicy::last_plugin_id)
-      .def_rw("last_processor", &simaai::neat::Model::InferenceTerminalPolicy::last_processor);
+      .def_rw("last_stage_index", &simaai::neat::Model::InferenceTerminalPolicy::last_stage_index,
+              nb::for_setter(nb::arg("last_stage_index").none()))
+      .def_rw("last_stage_name", &simaai::neat::Model::InferenceTerminalPolicy::last_stage_name,
+              nb::for_setter(nb::arg("last_stage_name").none()))
+      .def_rw("last_plugin_id", &simaai::neat::Model::InferenceTerminalPolicy::last_plugin_id,
+              nb::for_setter(nb::arg("last_plugin_id").none()))
+      .def_rw("last_processor", &simaai::neat::Model::InferenceTerminalPolicy::last_processor,
+              nb::for_setter(nb::arg("last_processor").none()));
 
   nb::class_<simaai::neat::Model::SemanticSegmentationOptions>(m,
                                                                "ModelSemanticSegmentationOptions")
@@ -5619,7 +5643,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("semantic_segmentation", &simaai::neat::Model::Options::semantic_segmentation)
       .def_rw("boxdecode_original_width", &simaai::neat::Model::Options::boxdecode_original_width)
       .def_rw("boxdecode_original_height", &simaai::neat::Model::Options::boxdecode_original_height)
-      .def_rw("boxdecode_resize_mode", &simaai::neat::Model::Options::boxdecode_resize_mode)
+      .def_rw("boxdecode_resize_mode", &simaai::neat::Model::Options::boxdecode_resize_mode,
+              nb::for_setter(nb::arg("boxdecode_resize_mode").none()))
       .def_rw("multimask_output", &simaai::neat::Model::Options::multimask_output,
               "Segment Anything decoders: True keeps the best of the multimask candidates, False "
               "the single-mask answer (upstream predict(multimask_output=...)).")
@@ -5745,9 +5770,12 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::BenchmarkOptions>(m, "BenchmarkOptions")
       .def(nb::init<>())
       .def_rw("num_samples", &simaai::neat::BenchmarkOptions::num_samples)
-      .def_rw("original_width", &simaai::neat::BenchmarkOptions::original_width)
-      .def_rw("original_height", &simaai::neat::BenchmarkOptions::original_height)
-      .def_rw("resize_mode", &simaai::neat::BenchmarkOptions::resize_mode)
+      .def_rw("original_width", &simaai::neat::BenchmarkOptions::original_width,
+              nb::for_setter(nb::arg("original_width").none()))
+      .def_rw("original_height", &simaai::neat::BenchmarkOptions::original_height,
+              nb::for_setter(nb::arg("original_height").none()))
+      .def_rw("resize_mode", &simaai::neat::BenchmarkOptions::resize_mode,
+              nb::for_setter(nb::arg("resize_mode").none()))
       .def_rw("include_plugin_latency", &simaai::neat::BenchmarkOptions::include_plugin_latency)
       .def_rw("min_duration_ms", &simaai::neat::BenchmarkOptions::min_duration_ms)
       .def_rw("include_mla_layer_stats", &simaai::neat::BenchmarkOptions::include_mla_layer_stats)
@@ -6328,7 +6356,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("max_input_width", &simaai::neat::ResizeOptions::max_input_width)
       .def_rw("max_input_height", &simaai::neat::ResizeOptions::max_input_height)
       .def_rw("pad_value", &simaai::neat::ResizeOptions::pad_value)
-      .def_rw("yuv_padding", &simaai::neat::ResizeOptions::yuv_padding)
+      .def_rw("yuv_padding", &simaai::neat::ResizeOptions::yuv_padding,
+              nb::for_setter(nb::arg("yuv_padding").none()))
       .def_rw("color", &simaai::neat::ResizeOptions::color)
       .def_rw("surface", &simaai::neat::ResizeOptions::surface)
       .def_rw("element_name", &simaai::neat::ResizeOptions::element_name);
@@ -6382,8 +6411,9 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("input_offset", &simaai::neat::PreprocOptions::input_offset)
       .def_rw("input_stride", &simaai::neat::PreprocOptions::input_stride)
       .def_rw("output_stride", &simaai::neat::PreprocOptions::output_stride)
-      .def_rw("q_zp", &simaai::neat::PreprocOptions::q_zp)
-      .def_rw("q_scale", &simaai::neat::PreprocOptions::q_scale)
+      .def_rw("q_zp", &simaai::neat::PreprocOptions::q_zp, nb::for_setter(nb::arg("q_zp").none()))
+      .def_rw("q_scale", &simaai::neat::PreprocOptions::q_scale,
+              nb::for_setter(nb::arg("q_scale").none()))
       .def_rw("channel_mean", &simaai::neat::PreprocOptions::channel_mean)
       .def_rw("channel_stddev", &simaai::neat::PreprocOptions::channel_stddev)
       .def_rw("input_img_type", &simaai::neat::PreprocOptions::input_img_type)

@@ -73,13 +73,20 @@ def test_ordered_chat_parts(tmp_path):
 
 def test_asr_and_tools():
   request = genai.GenerationRequest()
-  request.audio = np.zeros(160, dtype=np.float32)
+  pcm = np.zeros(160, dtype=np.float32)
+  request.audio = pcm
   request.sample_rate = 16000
   request.asr_task = genai.ASRTask.Transcribe
   request.language = "en"
   request.tools = [{"type": "function", "function": {"name": "lookup"}}]
   assert request.tools[0]["function"]["name"] == "lookup"
-  assert request.audio is not None
+  audio = request.audio
+  request.audio = None
+  assert request.audio is None
+  request.audio = audio
+  pcm[0] = 1.0  # the request still shares the caller's samples
+  assert request.audio.shape == [160]
+  np.testing.assert_array_equal(request.audio.to_numpy(), pcm)
 
 
 @pytest.mark.parametrize("model_path", ["missing-model", "/nonexistent/neat-model"])

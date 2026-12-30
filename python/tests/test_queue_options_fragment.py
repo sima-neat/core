@@ -32,9 +32,7 @@ NOT_POSITIVE = "QueueOptions.max_buffers must be positive when set"
 
 def _options(max_buffers, policy):
   options = pn.QueueOptions()
-  # The setter refuses None. An unset limit is a fresh QueueOptions.
-  if max_buffers is not None:
-    options.max_buffers = max_buffers
+  options.max_buffers = max_buffers
   options.overflow_policy = policy
   return options
 
@@ -64,6 +62,20 @@ def test_queue_options_reach_the_queue_element(max_buffers, policy):
   element = _queue_element(pn.nodes.queue(_options(max_buffers, policy)))
   # Property order is not part of the contract.
   assert sorted(element) == sorted(BARE_QUEUE + _limits(max_buffers) + LEAKY[policy])
+
+
+def test_queue_max_buffers_can_be_cleared():
+  options = _options(3, pn.OverflowPolicy.KeepLatest)
+  assert options.max_buffers == 3
+
+  options.max_buffers = None
+  assert options.max_buffers is None
+  assert options.overflow_policy == pn.OverflowPolicy.KeepLatest
+  element = _queue_element(pn.nodes.queue(options))
+  assert sorted(element) == sorted(BARE_QUEUE + LEAKY[pn.OverflowPolicy.KeepLatest])
+
+  options.max_buffers = 1
+  assert options.max_buffers == 1
 
 
 def test_queue_without_options_matches_default_options():

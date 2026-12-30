@@ -412,8 +412,9 @@ void bind_genai(nb::module_& parent) {
           [](g::ChatMessage& r, nb::object x) {
             r.images = tensor_list_from_python(x, pcie::PixelFormat::RGB, "");
           })
-      .def_rw("tool_call_id", &g::ChatMessage::tool_call_id)
-      .def_rw("name", &g::ChatMessage::name)
+      .def_rw("tool_call_id", &g::ChatMessage::tool_call_id,
+              nb::for_setter(nb::arg("tool_call_id").none()))
+      .def_rw("name", &g::ChatMessage::name, nb::for_setter(nb::arg("name").none()))
       .def_prop_rw(
           "tool_calls", [](const g::ChatMessage& r) { return genai_json(r.tool_calls); },
           [](g::ChatMessage& r, nb::handle x) { r.tool_calls = genai_json(x); });
@@ -424,8 +425,9 @@ void bind_genai(nb::module_& parent) {
       .def_rw("tokens_per_second", &g::GenerationMetrics::tokens_per_second);
   nb::class_<g::GenerationRequest>(m, "GenerationRequest")
       .def(nb::init<>())
-      .def_rw("prompt", &g::GenerationRequest::prompt)
-      .def_rw("system_prompt", &g::GenerationRequest::system_prompt)
+      .def_rw("prompt", &g::GenerationRequest::prompt, nb::for_setter(nb::arg("prompt").none()))
+      .def_rw("system_prompt", &g::GenerationRequest::system_prompt,
+              nb::for_setter(nb::arg("system_prompt").none()))
       .def_rw("messages", &g::GenerationRequest::messages)
       .def_prop_rw(
           "images", [](const g::GenerationRequest& r) { return r.images; },
@@ -441,9 +443,11 @@ void bind_genai(nb::module_& parent) {
               r.audio = nb::cast<pcie::Tensor>(x);
             else
               r.audio = tensor_from_numpy(x, false, pcie::PixelFormat::Unknown, "");
-          })
+          },
+          nb::for_setter(nb::arg("audio").none()))
       .def_rw("sample_rate", &g::GenerationRequest::sample_rate)
-      .def_rw("audio_file", &g::GenerationRequest::audio_file)
+      .def_rw("audio_file", &g::GenerationRequest::audio_file,
+              nb::for_setter(nb::arg("audio_file").none()))
       .def_rw("language", &g::GenerationRequest::language)
       .def_rw("asr_task", &g::GenerationRequest::asr_task)
       .def_rw("max_new_tokens", &g::GenerationRequest::max_new_tokens)
@@ -454,7 +458,8 @@ void bind_genai(nb::module_& parent) {
           [](g::GenerationRequest& r, nb::handle x) { r.tools = genai_json(x); })
       .def_prop_rw(
           "tool_choice", [](const g::GenerationRequest& r) { return genai_json(r.tool_choice); },
-          [](g::GenerationRequest& r, nb::handle x) { r.tool_choice = genai_json(x); });
+          [](g::GenerationRequest& r, nb::handle x) { r.tool_choice = genai_json(x); },
+          nb::for_setter(nb::arg("tool_choice").none()));
   nb::class_<g::GenerationResult>(m, "GenerationResult")
       .def(nb::init<>())
       .def_ro("text", &g::GenerationResult::text)
