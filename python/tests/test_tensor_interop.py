@@ -550,15 +550,19 @@ def _skipped_byte_nv12(writeable):
   return view
 
 
-def _import_nv12(entry, array, copy):
+def _import_stacked(entry, array, copy, image_format):
   if entry == "graph.build":
     graph = pn.Graph()
     graph.add(pn.nodes.input("in"))
     graph.add(pn.nodes.output())
-    graph.build([array], copy=copy, image_format=pn.PixelFormat.NV12).close()
+    graph.build([array], copy=copy, image_format=image_format).close()
     return None
-  return getattr(pn.Tensor, entry)(array, copy=copy, image_format=pn.PixelFormat.NV12,
+  return getattr(pn.Tensor, entry)(array, copy=copy, image_format=image_format,
                                    memory=pn.TensorMemory.CPU)
+
+
+def _import_nv12(entry, array, copy):
+  return _import_stacked(entry, array, copy, pn.PixelFormat.NV12)
 
 
 @pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
@@ -616,14 +620,12 @@ def test_read_only_padded_nv12_crop_is_copied_with_its_rows():
   np.testing.assert_array_equal(_nv12_rows(tensor), _stacked_nv12())
 
 
-def test_flat_and_i420_imports_are_unchanged():
-  stacked = _stacked_nv12()
-  flat = pn.Tensor.from_numpy(stacked.reshape(-1), image_format=pn.PixelFormat.NV12,
-                              memory=pn.TensorMemory.CPU)
-  assert list(flat.shape) == [stacked.size] and not flat.planes
-  i420 = pn.Tensor.from_numpy(stacked, image_format=pn.PixelFormat.I420,
-                              memory=pn.TensorMemory.CPU)
-  assert list(i420.shape) == list(stacked.shape) and not i420.planes
+@pytest.mark.parametrize("image_format", [pn.PixelFormat.NV12, pn.PixelFormat.I420],
+                         ids=["nv12", "i420"])
+def test_flat_nv12_and_i420_imports_remain_dense(image_format):
+  flat = _stacked_nv12().reshape(-1)
+  tensor = pn.Tensor.from_numpy(flat, image_format=image_format, memory=pn.TensorMemory.CPU)
+  assert list(tensor.shape) == [flat.size] and not tensor.planes
 
 
 @pytest.mark.parametrize("seed_kind", ["array", "tensor"])
@@ -649,3 +651,165 @@ def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors(seed_kind):
       np.testing.assert_array_equal(_nv12_rows(result), expected)
   finally:
     run.close()
+
+
+# A stacked I420 frame: H rows of Y, then the U plane, then the V plane. Each chroma plane has H/2
+# rows of W/2 bytes, so here V starts halfway through a stored array row.
+_I420_HEIGHT, _I420_WIDTH = 6, 16
+_I420_PLANES = [
+    (pn.PlaneRole.Y, [6, 16], [16, 1], 0),
+    (pn.PlaneRole.U, [3, 8], [8, 1], 96),
+    (pn.PlaneRole.V, [3, 8], [8, 1], 120),
+]
+
+
+def _stacked_i420(base=0):
+  """96 Y bytes, 24 U bytes and 24 V bytes, all different."""
+  size = _I420_HEIGHT * _I420_WIDTH * 3 // 2
+  return ((np.arange(size) + base) % 251).astype(np.uint8).reshape(-1, _I420_WIDTH)
+
+
+def _plane_records(tensor):
+  return [(p.role, list(p.shape), list(p.strides_bytes), p.byte_offset) for p in tensor.planes]
+
+
+def _i420_bytes(tensor):
+  """The visible Y, U and V bytes of an I420 tensor, read with its plane offsets and strides."""
+  data = tensor.copy_payload_bytes()
+  rows = []
+  for plane in tensor.planes:
+    height, width = plane.shape
+    for row in range(height):
+      start = plane.byte_offset + row * plane.strides_bytes[0]
+      rows.append(data[start:start + width])
+  return b"".join(rows)
+
+
+@pytest.mark.parametrize("memory,device", [
+    (pn.TensorMemory.CPU, pn.DeviceType.CPU),
+    (pn.TensorMemory.DSP, pn.DeviceType.DSP),
+    (pn.TensorMemory.MLA, pn.DeviceType.MLA),
+], ids=["cpu", "dsp", "mla"])
+@pytest.mark.parametrize("copy", [False, True], ids=["no-copy", "copy"])
+def test_stacked_i420_import_describes_y_u_and_v_planes(memory, device, copy):
+  stacked = _stacked_i420()
+  tensor = pn.Tensor.from_numpy(stacked, copy=copy, image_format=pn.PixelFormat.I420,
+                                memory=memory)
+  assert _plane_records(tensor) == _I420_PLANES
+  assert tensor.validate()[0]
+  assert tensor.is_i420() and tensor.is_composite()
+  assert tensor.layout == pn.TensorLayout.HW
+  assert list(tensor.shape) == [_I420_HEIGHT, _I420_WIDTH]
+  assert list(tensor.strides_bytes) == [_I420_WIDTH, 1]
+  assert tensor.byte_offset == 0
+  assert tensor.device.type == device
+  assert _i420_bytes(tensor) == stacked.tobytes()
+
+
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("shape,dtype,reason", [
+    ((9, 16), np.float32, "I420 needs UInt8 data"),
+    ((8, 16), np.uint8, "I420 needs H*3/2 rows"),
+    ((9, 15), np.uint8, "I420 needs H*3/2 rows"),
+    ((0, 16), np.uint8, "I420 needs H*3/2 rows"),
+    ((9, 0), np.uint8, "I420 needs H*3/2 rows"),
+], ids=["float32", "rows", "odd-width", "zero-rows", "zero-columns"])
+def test_stacked_i420_import_refuses_other_arrays(shape, dtype, reason, writeable):
+  array = np.zeros(shape, dtype)
+  array.flags.writeable = writeable
+  with pytest.raises(pn.NeatError) as error:
+    pn.Tensor.from_numpy(array, copy=True, image_format=pn.PixelFormat.I420,
+                         memory=pn.TensorMemory.CPU)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert f"image_format=I420 cannot use this array; {reason}" in str(error.value)
+  assert f"shape={list(shape)}" in str(error.value)
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["copy", "no-copy"])
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack", "graph.build"])
+@pytest.mark.parametrize("columns,strides", [
+    (np.s_[:, 8:24], [24, 1]),
+    (np.s_[:, ::2], [32, 2]),
+], ids=["padded-rows", "skipped-columns"])
+def test_stacked_i420_import_refuses_strided_views_before_copying(
+    columns, strides, entry, writeable, copy):
+  view = np.zeros((9, strides[0]), np.uint8)[columns]
+  view.flags.writeable = writeable
+  assert view.shape == (9, 16)
+  with pytest.raises(pn.NeatError) as error:
+    _import_stacked(entry, view, copy, pn.PixelFormat.I420)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "I420 needs tightly packed rows" in str(error.value)
+  assert f"strides_bytes={strides}" in str(error.value)
+
+
+@pytest.mark.parametrize("writeable", [True, False], ids=["writeable", "read-only"])
+@pytest.mark.parametrize("entry", ["from_numpy", "from_dlpack"])
+def test_reversed_rows_of_a_stacked_i420_frame_are_copied_in_order(writeable, entry):
+  view = _stacked_i420()[::-1].copy()[::-1]
+  view.flags.writeable = writeable
+  assert view.strides == (-_I420_WIDTH, 1)
+  tensor = _import_stacked(entry, view, True, pn.PixelFormat.I420)
+  assert tensor.validate()[0]
+  assert _plane_records(tensor) == _I420_PLANES
+  assert _i420_bytes(tensor) == _stacked_i420().tobytes()
+
+
+def _explicit_i420(stacked):
+  """A CPU tensor whose I420 planes the caller describes."""
+  tensor = pn.Tensor.from_numpy(stacked.reshape(-1), copy=True, image_format=pn.PixelFormat.I420,
+                                memory=pn.TensorMemory.CPU)
+  tensor.shape = [_I420_HEIGHT, _I420_WIDTH]
+  tensor.strides_bytes = []
+  tensor.layout = pn.TensorLayout.HW
+  planes = []
+  for role, shape, strides, offset in _I420_PLANES:
+    plane = pn.Plane()
+    plane.role = role
+    plane.shape = shape
+    plane.strides_bytes = strides
+    plane.byte_offset = offset
+    planes.append(plane)
+  tensor.planes = planes
+  return tensor
+
+
+@pytest.mark.parametrize("case", ["imported", "dense", "explicit", "array"])
+def test_graph_builds_and_pushes_stacked_i420_arrays_and_tensors(case):
+  def graph_input(stacked):
+    if case == "imported":
+      return pn.Tensor.from_numpy(stacked, image_format=pn.PixelFormat.I420,
+                                  memory=pn.TensorMemory.CPU)
+    if case == "dense":
+      return pn.Tensor.from_numpy(stacked, memory=pn.TensorMemory.CPU)
+    if case == "explicit":
+      return _explicit_i420(stacked)
+    return stacked
+
+  def metadata(tensor):
+    return (list(tensor.shape), list(tensor.strides_bytes), tensor.layout, tensor.byte_offset,
+            tensor.is_i420(), _plane_records(tensor))
+
+  graph = pn.Graph()
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.I420
+  graph.add(pn.nodes.input("in", options))
+  graph.add(pn.nodes.output())
+  expected = _stacked_i420(base=11)
+  seed, frame = graph_input(_stacked_i420(base=3)), graph_input(expected)
+  tensors = [] if case == "array" else [seed, frame]
+  before = [metadata(tensor) for tensor in tensors]
+  # Arrays and existing dense tensors take the I420 meaning from image_format.
+  hint = {"image_format": pn.PixelFormat.I420} if case in ("dense", "array") else {}
+  run = graph.build([seed], **hint)
+  try:
+    assert run.push([frame], **hint)
+    result, = run.pull_tensors(10000)
+    assert result.is_i420()
+    assert _plane_records(result) == _I420_PLANES
+    assert result.contiguous().copy_payload_bytes() == expected.tobytes()
+  finally:
+    run.close()
+  assert [metadata(tensor) for tensor in tensors] == before

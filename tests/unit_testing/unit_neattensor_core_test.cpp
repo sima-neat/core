@@ -12,6 +12,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -268,6 +269,49 @@ void test_constraint_shape_requires_matching_rank() {
   require(constraint.matches(tensor), "an empty constraint shape must accept any rank");
 }
 
+// A stacked I420 view that starts inside its storage: 96 Y, 24 U and 24 V bytes from offset 5.
+void test_stacked_i420_view_bounds() {
+  const auto stacked_view = [](std::size_t storage_bytes, int64_t byte_offset) {
+    Tensor view;
+    view.storage = make_cpu_owned_storage(storage_bytes);
+    view.dtype = TensorDType::UInt8;
+    view.shape = {9, 16};
+    view.byte_offset = byte_offset;
+    return view;
+  };
+
+  Tensor view = stacked_view(149, 5);
+  const auto storage = view.storage;
+  require(pi::describe_stacked_i420(view) == nullptr, "an exact-fit I420 view must be described");
+  require(view.storage == storage && view.byte_offset == 0 && view.layout == TensorLayout::HW &&
+              view.shape == std::vector<int64_t>{6, 16} &&
+              view.strides_bytes == std::vector<int64_t>{16, 1},
+          "described I420 geometry");
+  const std::vector<int64_t> chroma_shape{3, 8};
+  const std::vector<int64_t> chroma_strides{8, 1};
+  require(view.planes.size() == 3 && view.planes[0].role == PlaneRole::Y &&
+              view.planes[0].shape == view.shape &&
+              view.planes[0].strides_bytes == view.strides_bytes && view.planes[0].byte_offset == 5,
+          "described I420 Y plane");
+  require(view.planes[1].role == PlaneRole::U && view.planes[1].shape == chroma_shape &&
+              view.planes[1].strides_bytes == chroma_strides && view.planes[1].byte_offset == 101,
+          "described I420 U plane");
+  require(view.planes[2].role == PlaneRole::V && view.planes[2].shape == chroma_shape &&
+              view.planes[2].strides_bytes == chroma_strides && view.planes[2].byte_offset == 125,
+          "described I420 V plane");
+
+  for (Tensor refused :
+       {stacked_view(148, 5), stacked_view(149, std::numeric_limits<int64_t>::max())}) {
+    const int64_t byte_offset = refused.byte_offset;
+    require(pi::describe_stacked_i420(refused) != nullptr,
+            "an I420 view outside its storage must be refused");
+    require(refused.shape == std::vector<int64_t>{9, 16} && refused.strides_bytes.empty() &&
+                refused.layout == TensorLayout::Unknown && refused.byte_offset == byte_offset &&
+                refused.planes.empty(),
+            "a refused I420 view must stay unchanged");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -277,6 +321,7 @@ int main() {
     test_scalar_callback_lifetime();
     test_scalar_selected_memory();
     test_scalar_sample_packing();
+    test_stacked_i420_view_bounds();
     auto storage = simaai::neat::make_cpu_owned_storage(16);
     require(storage && storage->size_bytes == 16, "storage size mismatch");
 

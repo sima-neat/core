@@ -118,7 +118,15 @@ run = graph.build([seed])
 
 兩種呼叫預設都在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時，才傳入 `TensorMemory::CPU`（C++）或 `memory=pyneat.TensorMemory.CPU`（Python）。以 `Tensor::from_cv_mat_view` 建立，或在 Python 中以 `copy=False` 和 CPU 記憶體建立的檢視會保留來源的列步幅，因此也可以使用較寬影像中的一個區域：建置和推送只會複製可見的位元組。NV12 區域必須保留所有已儲存的列，且寬度為偶數並從偶數欄開始。其他 NV12 區域可能遭拒絕，或在沒有錯誤的情況下產生不正確的顏色。若需要其他裁切方式，只有在裁切從偶數列與偶數欄開始、且寬度與高度皆為偶數時，才把裁切後的 Y 與 UV 列複製到新的堆疊影像中；否則請在轉換為 NV12 之前裁切影像。在 Python 中，`Tensor.from_dlpack`、`Tensor.from_torch`，以及搭配 `image_format=pyneat.PixelFormat.NV12` 傳給 `build`、`run` 或 `push` 的陣列都遵循相同規則。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。在 C++ 中，不要把堆疊的矩陣傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
 
-NV12 張量具有平面，因此沒有 `to_numpy()` 或 DLPack 匯出。若要讀取像素，請呼叫 `copy_payload_bytes()`，並使用 `planes` 中每個項目的 `byte_offset` 和 `strides_bytes`。
+若要在 Python 中以 I420 作為圖的輸入，請先存放 Y 列，接著存放 U 平面，再存放 V 平面。各列必須連續存放，不得有填補。在 C++ 中，`Tensor::from_cv_mat` 不接受 I420。
+
+```python
+i420 = np.zeros((480 * 3 // 2, 640), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(i420, image_format=pyneat.PixelFormat.I420)
+run = graph.build([seed])
+```
+
+NV12 或 I420 張量具有平面，因此沒有 `to_numpy()` 或 DLPack 匯出。若要讀取像素，請呼叫 `copy_payload_bytes()`，並使用 `planes` 中每個項目的 `byte_offset` 和 `strides_bytes`。
 
 啟用 `startup_preflight` 時，建置過程可能會提交種子並捨棄它的輸出。請在建置後推送實際影格。種子不會改變 `preprocess.input_max_width` 或 `preprocess.input_max_height`，也不會改變模型的目標尺寸。由來源提供輸入的圖通常直接呼叫 `graph.build()`，不需應用程式提供輸入。
 

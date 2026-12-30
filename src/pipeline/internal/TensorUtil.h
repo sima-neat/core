@@ -110,6 +110,13 @@ const char* describe_stacked_nv12(simaai::neat::Tensor& tensor);
 // The metadata part of describe_stacked_nv12 (dtype, layout, shape, strides), without storage.
 const char* stacked_nv12_layout_error(const simaai::neat::Tensor& tensor);
 
+// The I420 counterpart of describe_stacked_nv12: H rows of Y, then the U and V planes with H/2
+// rows of W/2 bytes each, without row padding. Gives the tensor Y, U and V planes.
+const char* describe_stacked_i420(simaai::neat::Tensor& tensor);
+
+// The metadata part of describe_stacked_i420 (dtype, layout, shape, strides), without storage.
+const char* stacked_i420_layout_error(const simaai::neat::Tensor& tensor);
+
 // Materialize public output storage once per carrier, retaining tensor views and
 // metadata but no producer buffer/pool loan. Auto may preserve actual DMA-BUFs
 // and certified framework terminal host carriers, selected per tensor span.
