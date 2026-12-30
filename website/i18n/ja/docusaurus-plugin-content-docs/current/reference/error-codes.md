@@ -20,6 +20,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | 各`gst_parse_launch`の失敗に対して、`build.parse_launch`を処理します。| プラグインが見つからない、プロパティが無効、またはパイプラインの構文エラーなど、`build.plugin_missing`、`build.property_invalid`、または`build.pipeline_syntax`などの具体的なエラーコードを処理します。| 分類されていないパーサーの失敗の場合は、`build.parse_launch`をフォールバックとして使用します。|
 | 伝播されたバス障害に対する`runtime.pull` | 根本原因コード（例：`misconfig.media_caps`、`io.rtsp_connection_failed`、または`resource.output_pool_exhausted`）| 根本原因コードを処理し、デフォルトのブランチを維持します。`runtime.pull`は、特定の原因がないローカルのプル障害に対するフォールバックとして残ります。|
 | デコーダーが書き出せない `out_format` を指定した `RtspDecodedInput` または `HttpMjpegDecodedInput` を含むグラフのビルド時の `misconfig.pipeline_shape` | グループの作成時または出力仕様の取得時の `misconfig.option_out_of_range` | グループを作成する箇所で新しいコードを処理してください。CPU で変換するには `decoder_raw_output=false` を設定します。 |
+| 読み取り可能な MP4 または MOV ではない、または選択したトラックが次のノードに適合しないビデオファイルに対する `runtime.element_failed` | `misconfig.media_format` | サポートされていないファイルについてはメディアコードを処理してください。より具体的な原因がない障害のフォールバックとして `runtime.element_failed` を残してください。 |
 
 `Run::push` と `Run::try_push` は、入力の送信を明示的に拒否するときに `NeatError` を
 送出するようになりました。入力がない場合や個数が違う場合は `misconfig.input_shape`、
@@ -114,7 +115,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.runtime_abi_mismatch` | Neatとインストールされたランタイムプラグインが互換性のないABIを使用しています。| 互換性のあるNeat Libraryとランタイムプラグインのビルドをインストールしてください。|
 | `misconfig.graph_element_name` | カスタムフラグメントに、安定したノード名を割り当てることができない要素が含まれています。| カスタム要素には、安定した一意の名前を付けてください。|
 | `misconfig.media_caps` | 接続されている GStreamer ステージは、互換性のないメディア機能を持っています。| ステージを調整するか、必要な変換、スケーリング、またはレート変換ノードを挿入してください。|
-| `misconfig.media_format` | 接続されているステージで互換性のないメディア形式が使用されています。| 共通の形式を設定するか、明示的な形式変換を追加してください。|
+| `misconfig.media_format` | 接続されているステージで互換性のないメディア形式が使用されているか、ビデオファイルのコンテナーまたはトラックがサポートされていません。| 共通の形式を設定するか、明示的な形式変換を追加するか、サポートされているファイルを使用してください。|
 | `misconfig.input_capacity` | 入力された画像が、設定された前処理の入力容量を超えています。| `input_max_width`と`input_max_height`の値を大きくするか、モデル処理の前に画像のサイズを調整してください。|
 | `misconfig.tensor_dtype_missing` | テンソルのデータ型または形式が指定されていません。| 上流のテンソルコントラクトで、サポートされているデータ型を宣言してください。|
 | `misconfig.option_out_of_range` | モデル、前処理、またはノードの設定値がサポートされていません。 | 診断に示された対応値または範囲を使用してください。 |

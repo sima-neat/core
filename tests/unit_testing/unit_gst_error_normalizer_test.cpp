@@ -5,10 +5,16 @@
 #include "gst/GstBusWatch.h"
 #include "gst/GstInit.h"
 #include "nodes/common/EncodedCapsFixup.h"
+#include "nodes/common/FileInput.h"
+#include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
+#include "nodes/common/VideoTrackSelect.h"
 #include "nodes/rtp/H264CapsFixup.h"
+#include "nodes/sima/H264Parse.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/graph/GraphDetail.h"
 #include "pipeline/gst/InputStreamInternal.h"
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/ErrorUtil.h"
@@ -16,6 +22,7 @@
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunCore.h"
+#include "gst_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -24,10 +31,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -466,6 +476,213 @@ void attach_h264_fixup(GstElement* pipeline) {
                                         {nodes::Queue(), nodes::H264CapsFixup(30, 64, 64)}, {});
 }
 
+// VideoInputGroup's source chain, up to the decoder, on a Motion JPEG file written by `muxer`.
+void require_motion_jpeg_file_refused(const std::string& muxer, const std::string& diagnostic_id,
+                                      const std::string& note) {
+  using namespace simaai::neat;
+  namespace fs = std::filesystem;
+  const fs::path file = fs::temp_directory_path() /
+                        ("unit_gst_error_normalizer_" + std::to_string(g_get_monotonic_time()));
+  struct Cleanup {
+    const fs::path& file;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove(file, ec);
+    }
+  } cleanup{file};
+
+  {
+    GError* error = nullptr;
+    const std::string launch =
+        "videotestsrc num-buffers=30 ! video/x-raw,format=I420,width=160,height=120,"
+        "framerate=30/1 ! jpegenc ! " +
+        muxer + " ! filesink location=\"" + file.string() + "\"";
+    PipelinePtr writer(gst_parse_launch(launch.c_str(), &error));
+    std::string reason = error ? error->message : "";
+    g_clear_error(&error);
+    require(writer && reason.empty(), muxer + " fixture failed to parse: " + reason);
+    gst_element_set_state(writer.get(), GST_STATE_PLAYING);
+    require(sima_test::wait_for_bus_eos_or_error(writer.get(), 10000, reason),
+            muxer + " did not write the fixture: " + reason);
+  }
+
+  Graph graph;
+  graph.add(nodes::FileInput(file.string()));
+  graph.add(nodes::VideoTrackSelect(0));
+  graph.add(nodes::Queue());
+  graph.add(nodes::H264ParseAu());
+  graph.add(nodes::Output());
+  require_neat_error(
+      [&] {
+        Run run = graph.build(RunOptions{});
+        (void)run.pull(3000);
+      },
+      error_codes::kMediaFormat, "Diagnostic ID: " + diagnostic_id, note);
+}
+
+void require_unsupported_video_files_are_named() {
+  require_motion_jpeg_file_refused("avimux", "qtdemux.container_unreadable",
+                                   "Use an intact MP4 or MOV file.");
+  require_motion_jpeg_file_refused(
+      "qtmux", "videotrackselect.track_format",
+      "Selected pad: video_0\nTrack format: image/jpeg\nNext node: H264Parse\n\nHow to fix:\n"
+      "- Select a track in a format the next node accepts or convert the file.\n"
+      "- VideoInputGroup requires H.264. Set demux_video_pad_index to an H.264 track.");
+}
+
+// What the demuxer of a VideoTrackSelect(1) and the bus show when its track fails to link.
+struct TrackFailure {
+  const char* pad = "video_1";
+  const char* caps = "video/x-h265,stream-format=(string)hvc1,alignment=(string)au";
+  bool linked = false;
+  std::optional<GstFlowReturn> flow = GST_FLOW_NOT_LINKED;
+  GstState target = GST_STATE_PAUSED;
+  const char* diagnostic_id = nullptr;
+  bool observer = false;
+};
+
+std::string track_failure_text(const TrackFailure& failure) {
+  using namespace simaai::neat;
+  auto diag = std::make_shared<DiagCtx>();
+  // A second selector, already gone from the pipeline, comes first and must be passed over.
+  for (const int index : {9, 2}) {
+    const auto select = nodes::VideoTrackSelect(1);
+    const NodeFragment fragment = make_node_fragment(select, index, {"cam_", "_seg"});
+    NodeReport report;
+    report.kind = select->kind();
+    report.backend_fragment = fragment.fragment;
+    report.elements = fragment.element_names;
+    diag->node_reports.push_back(report);
+  }
+  for (const char* kind : {"Queue", "JpegParse", "SimaDecode"}) {
+    NodeReport report;
+    report.kind = kind;
+    diag->node_reports.push_back(report);
+  }
+
+  PipelinePtr pipeline(gst_pipeline_new("track_failure"));
+  GstElement* demux = gst_bin_new(diag->node_reports[1].elements.front().c_str());
+  gst_bin_add(GST_BIN(pipeline.get()), demux);
+  gst_element_set_state(pipeline.get(), failure.target);
+  GstPad* pad = gst_pad_new(failure.pad, GST_PAD_SRC);
+  gst_pad_set_active(pad, TRUE);
+  if (failure.caps) {
+    GstCaps* caps = gst_caps_from_string(failure.caps);
+    gst_pad_push_event(pad, gst_event_new_stream_start("track"));
+    gst_pad_push_event(pad, gst_event_new_caps(caps));
+    gst_caps_unref(caps);
+  }
+  gst_element_add_pad(demux, pad);
+  g_autoptr(GstPad) peer = GST_PAD(gst_object_ref_sink(gst_pad_new("sink", GST_PAD_SINK)));
+  if (failure.linked)
+    require(gst_pad_link(pad, peer) == GST_PAD_LINK_OK, "could not link the selected pad");
+
+  const auto observer =
+      failure.observer ? pipeline_internal::BusErrorObserver::attach(pipeline.get()) : nullptr;
+  GstStructure* details = gst_structure_new_empty("details");
+  if (failure.flow)
+    gst_structure_set(details, "flow-return", G_TYPE_INT, static_cast<gint>(*failure.flow),
+                      nullptr);
+  if (failure.diagnostic_id)
+    gst_structure_set(details, "neat-diagnostic-id", G_TYPE_STRING, failure.diagnostic_id, nullptr);
+  GError* error =
+      g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "Internal data stream error.");
+  require(gst_element_post_message(pipeline.get(),
+                                   gst_message_new_error_with_details(GST_OBJECT(pipeline.get()),
+                                                                      error, "test", details)),
+          "posting the not-linked failure failed");
+  g_error_free(error);
+
+  std::string text;
+  try {
+    if (observer)
+      observer->throw_if_error(diag, "track_failure");
+    else
+      pipeline_internal::throw_if_bus_error(pipeline.get(), diag, "track_failure");
+  } catch (const NeatError& e) {
+    text = e.what();
+  }
+  if (failure.linked)
+    gst_pad_unlink(pad, peer);
+  return text;
+}
+
+// A source that fails posts before the demuxer; a rejected file fails the demuxer first.
+void require_first_failure_names_the_cause() {
+  using namespace simaai::neat;
+  for (const char* factory : {"filesrc", "souphttpsrc"}) {
+    for (const bool source_first : {true, false}) {
+      for (const bool drained : {false, true}) {
+        PipelinePtr pipeline(gst_pipeline_new("failure_order"));
+        GstElement* source = gst_element_factory_make(factory, "source");
+        GstElement* demux = gst_element_factory_make("qtdemux", nullptr);
+        require(source && demux, "filesrc, souphttpsrc and qtdemux are required");
+        gst_bin_add_many(GST_BIN(pipeline.get()), source, demux, nullptr);
+        const auto post = [&](GstElement* element, gint code, const char* debug) {
+          GError* error = g_error_new_literal(GST_STREAM_ERROR, code, "Internal data error.");
+          require(gst_element_post_message(
+                      element, gst_message_new_error(GST_OBJECT(element), error, debug)),
+                  "posting the failure failed");
+          g_error_free(error);
+        };
+        const auto post_source = [&] {
+          post(source, GST_STREAM_ERROR_FAILED, "streaming stopped, reason error (-5)");
+        };
+        if (source_first)
+          post_source();
+        post(demux, GST_STREAM_ERROR_DEMUX, "no known streams found");
+        if (!source_first)
+          post_source();
+        if (drained)
+          pipeline_internal::drain_bus(pipeline.get(), std::make_shared<DiagCtx>());
+
+        std::string text;
+        try {
+          pipeline_internal::throw_if_bus_error(pipeline.get(), std::make_shared<DiagCtx>(),
+                                                "order");
+        } catch (const NeatError& e) {
+          text = e.what();
+        }
+        require_contains(text, source_first ? "Stage: source" : "qtdemux.container_unreadable",
+                         "the element that failed first must be reported");
+      }
+    }
+  }
+}
+
+// Only an unlinked selected pad that carries a format proves that the next node refused it.
+void require_track_format_needs_evidence() {
+  using namespace simaai::neat;
+  const std::string refused = track_failure_text({});
+  require_contains(refused, error_codes::kMediaFormat, "a refused track is a media format error");
+  require_contains(refused, "Stage: track_failure", "the reporting stage must be kept");
+  require_contains(refused,
+                   "Selected pad: video_1\nTrack format: video/x-h265\nNext node: JpegParse",
+                   "the selected track and its consumer must be named");
+  require(refused.find("Correct the configuration of the reported stage") == std::string::npos,
+          "the generic advice must be replaced:\n" + refused);
+
+  for (const auto& [failure, why] : {
+           std::pair{TrackFailure{.pad = "video_0"}, "another track's pad"},
+           std::pair{TrackFailure{.caps = nullptr}, "a pad without caps"},
+           std::pair{TrackFailure{.linked = true}, "a linked pad"},
+           std::pair{TrackFailure{.flow = std::nullopt}, "an error without a flow"},
+           std::pair{TrackFailure{.flow = GST_FLOW_ERROR}, "another flow"},
+           std::pair{TrackFailure{.target = GST_STATE_READY}, "a pipeline being torn down"},
+           std::pair{TrackFailure{.observer = true}, "an error seen without its pipeline"},
+           std::pair{TrackFailure{.diagnostic_id = "plugin.specific"}, "a specific diagnosis"},
+       }) {
+    const std::string text = track_failure_text(failure);
+    require_contains(text, error_codes::kRuntimeElementFailed,
+                     std::string(why) + " must keep its error code");
+    require_contains(text,
+                     std::string("Diagnostic ID: ") +
+                         (failure.diagnostic_id ? failure.diagnostic_id
+                                                : "gstreamer.unclassified_element_failure"),
+                     std::string(why) + " must keep its diagnosis");
+  }
+}
+
 } // namespace
 
 RUN_TEST(
@@ -477,9 +694,12 @@ RUN_TEST(
       gst_init_once();
 
       require_drain_keeps_bus_error();
+      require_first_failure_names_the_cause();
       require_upstream_caps_diagnostics();
       require_repaired_rate_gets_no_advice("n1_encoded_capsfix", attach_encoded_fixup);
       require_repaired_rate_gets_no_advice("n1_h264_capsfix", attach_h264_fixup);
+      require_unsupported_video_files_are_named();
+      require_track_format_needs_evidence();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.
@@ -840,6 +1060,21 @@ RUN_TEST(
                          "boundary setting");
         require(diagnostic_priority(boundary) > diagnostic_priority(fallback),
                 "demux failures must outrank propagated source failures");
+      }
+
+      {
+        const auto unreadable = classify_gst_error(raw_error(
+            "qtdemux", "gst-stream-error-quark", GST_STREAM_ERROR_DEMUX, "This file is invalid"));
+        require_code(unreadable, error_codes::kMediaFormat);
+        require(unreadable.diagnostic_id == "qtdemux.container_unreadable",
+                "an MP4/MOV demuxer that cannot read the file must say so");
+        const auto propagated = classify_gst_error(raw_error(
+            "filesrc", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED, "Internal data error"));
+        require(diagnostic_priority(unreadable) > diagnostic_priority(propagated),
+                "an unreadable container must outrank the flow errors that follow it");
+        require_code(classify_gst_error(raw_error("qtdemux", "gst-stream-error-quark",
+                                                  GST_STREAM_ERROR_FAILED, "Internal data error")),
+                     error_codes::kRuntimeElementFailed);
       }
 
       {

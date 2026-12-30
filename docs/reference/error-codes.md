@@ -24,6 +24,7 @@ unchanged, but code that compares exact error strings may need to migrate:
 | `build.parse_launch` for every `gst_parse_launch` failure | `build.plugin_missing`, `build.property_invalid`, or `build.pipeline_syntax` | Handle the specific build codes. Keep `build.parse_launch` as the fallback for an unclassified parser failure. |
 | `runtime.pull` for a propagated bus failure | The root-cause code, such as `misconfig.media_caps`, `io.rtsp_connection_failed`, or `resource.output_pool_exhausted` | Handle the root-cause codes and keep a default branch. `runtime.pull` remains the fallback for a local pull failure with no specific cause. |
 | `misconfig.pipeline_shape` when building a graph with `RtspDecodedInput` or `HttpMjpegDecodedInput` whose `out_format` the decoder cannot write | `misconfig.option_out_of_range` when the group is created or its output spec is requested | Handle the new code where you create the group. Set `decoder_raw_output=false` to convert on the CPU. |
+| `runtime.element_failed` for a video file that is not a readable MP4 or MOV, or whose selected track does not fit the next Node | `misconfig.media_format` | Handle the media code for unsupported files. Keep `runtime.element_failed` as the fallback for failures without a more specific cause. |
 
 `Run::push` and `Run::try_push` now report explicit submission errors as `NeatError`. Use
 `misconfig.input_shape` for missing inputs or the wrong input count, `misconfig.pipeline_shape`
@@ -118,7 +119,7 @@ The same values are available in both language APIs:
 | `misconfig.runtime_abi_mismatch` | Neat and an installed runtime plugin use incompatible ABIs. | Install matching Neat Library and runtime-plugin builds. |
 | `misconfig.graph_element_name` | A custom fragment contains an element that cannot be assigned a stable Node name. | Give custom elements stable, unique names. |
 | `misconfig.media_caps` | Connected GStreamer stages require incompatible media caps. | Align the stages or insert the required conversion, scaling, or rate-conversion Node. |
-| `misconfig.media_format` | Connected stages require incompatible media formats. | Configure a common format or add an explicit format conversion. |
+| `misconfig.media_format` | Connected stages require incompatible media formats, or a video file has an unsupported container or track. | Configure a common format, add an explicit format conversion, or use a supported file. |
 | `misconfig.input_capacity` | A source image exceeds the configured preprocessing input capacity. | Increase `input_max_width` and `input_max_height`, or scale the source before the model stage. |
 | `misconfig.tensor_dtype_missing` | A tensor contract omits its data type or format. | Declare a supported data type in the upstream tensor contract. |
 | `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value. | Use a supported value or range shown by the diagnostic. |

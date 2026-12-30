@@ -1,6 +1,9 @@
 // VideoInputGroup on an MP4 that declares no frame rate (issue #1744): without source_fps the
 // build fails with a caps error that names the missing rate; with it, every frame arrives with
 // the file's own timestamps. A file that declares a rate keeps it.
+// The group reads H.264 from MP4 and MOV; another container or codec is refused by name
+// (issue #1609).
+#include "asset_utils.h"
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
@@ -92,15 +95,51 @@ void write_variable_rate_file(const fs::path& path) {
   wait_eos(pipeline.get(), "the variable-rate file writer");
 }
 
-void write_fixed_rate_file(const fs::path& path) {
-  PipelinePtr pipeline = launch(
-      "videotestsrc pattern=ball num-buffers=" + std::to_string(kFrames) +
-      " ! video/x-raw,width=" + std::to_string(kWidth) + ",height=" + std::to_string(kHeight) +
-      ",framerate=30/1 ! videoconvert ! openh264enc ! h264parse ! mp4mux ! filesink location=" +
-      path.string());
+void write_fixed_rate_file(const fs::path& path, const std::string& muxer) {
+  PipelinePtr pipeline = launch("videotestsrc pattern=ball num-buffers=" + std::to_string(kFrames) +
+                                " ! video/x-raw,width=" + std::to_string(kWidth) +
+                                ",height=" + std::to_string(kHeight) +
+                                ",framerate=30/1 ! videoconvert ! openh264enc ! h264parse ! " +
+                                muxer + " ! filesink location=" + path.string());
   require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
           "could not start the fixed-rate file writer");
   wait_eos(pipeline.get(), "the fixed-rate file writer");
+}
+
+void write_motion_jpeg_avi(const fs::path& path) {
+  PipelinePtr pipeline = launch("videotestsrc num-buffers=" + std::to_string(kFrames) +
+                                " ! video/x-raw,format=I420,framerate=30/1 ! jpegenc ! avimux ! "
+                                "filesink location=" +
+                                path.string());
+  require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the AVI writer");
+  wait_eos(pipeline.get(), "the AVI writer");
+}
+
+void write_h265_mp4(const fs::path& path) {
+  PipelinePtr pipeline =
+      launch("filesrc location=\"" + sima_test::test_codec_perf_h265_fixture_path().string() +
+             "\" ! h265parse name=parse ! mp4mux ! filesink location=" + path.string());
+  GstElement* parse = gst_bin_get_by_name(GST_BIN(pipeline.get()), "parse");
+  GstPad* pad = gst_element_get_static_pad(parse, "src");
+  // The elementary stream has no timestamps, and mp4mux needs them.
+  GstClockTime next_pts = 0;
+  gst_pad_add_probe(
+      pad, GST_PAD_PROBE_TYPE_BUFFER,
+      [](GstPad*, GstPadProbeInfo* info, gpointer data) {
+        auto* pts = static_cast<GstClockTime*>(data);
+        GstBuffer* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
+        GST_BUFFER_PTS(buffer) = GST_BUFFER_DTS(buffer) = *pts;
+        GST_PAD_PROBE_INFO_DATA(info) = buffer;
+        *pts += gst_util_uint64_scale_int(GST_SECOND, 1, 30);
+        return GST_PAD_PROBE_OK;
+      },
+      &next_pts, nullptr);
+  gst_object_unref(pad);
+  gst_object_unref(parse);
+  require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+          "could not start the H.265 file writer");
+  wait_eos(pipeline.get(), "the H.265 file writer");
 }
 
 struct Baseline {
@@ -174,13 +213,29 @@ Decoded decode(const VideoInputGroupOptions& opt) {
   return out;
 }
 
+void require_file_refused(const fs::path& path, const std::string& diagnostic_id,
+                          const std::string& note) {
+  VideoInputGroupOptions opt;
+  opt.path = path.string();
+  require_neat_error(
+      [&] {
+        simaai::neat::Graph graph;
+        graph.add(simaai::neat::nodes::groups::VideoInputGroup(opt));
+        graph.add(simaai::neat::nodes::Output());
+        simaai::neat::Run run = graph.build(simaai::neat::RunOptions{});
+        (void)run.pull(5000);
+      },
+      simaai::neat::error_codes::kMediaFormat, "Diagnostic ID: " + diagnostic_id, note);
+}
+
 } // namespace
 
 int main() {
   try {
     simaai::neat::gst_init_once();
-    for (const char* element : {"appsrc", "openh264enc", "h264parse", "mp4mux", "qtdemux",
-                                "videotestsrc", "appsink", "neatdecoder"}) {
+    for (const char* element :
+         {"appsrc", "openh264enc", "h264parse", "mp4mux", "qtdemux", "videotestsrc", "appsink",
+          "neatdecoder", "avimux", "h265parse", "jpegenc", "matroskamux", "qtmux"}) {
       require(simaai::neat::element_exists(element),
               std::string("missing GStreamer element ") + element);
     }
@@ -228,7 +283,7 @@ int main() {
 
     // A rate in the file wins over source_fps.
     const fs::path fixed = dir / "fixed_rate.mp4";
-    write_fixed_rate_file(fixed);
+    write_fixed_rate_file(fixed, "mp4mux");
     const Baseline fixed_base = demux_baseline(fixed);
     require(fixed_base.framerate == "30/1",
             "the fixed-rate file should demux as 30/1, got " + fixed_base.framerate);
@@ -239,6 +294,23 @@ int main() {
     require(fixed_decoded.pts == fixed_base.pts, "the fixed-rate file lost frames or PTS");
     require_contains(fixed_decoded.caps, "framerate=(fraction)30/1",
                      "a declared rate must reach the decoder unchanged");
+
+    const fs::path mov = dir / "h264.mov";
+    write_fixed_rate_file(mov, "qtmux");
+    VideoInputGroupOptions mov_opt;
+    mov_opt.path = mov.string();
+    require(decode(mov_opt).pts.size() == kFrames, "the H.264 MOV file lost frames");
+
+    const fs::path mkv = dir / "h264.mkv";
+    write_fixed_rate_file(mkv, "matroskamux");
+    require_file_refused(mkv, "qtdemux.container_unreadable", "Use an intact MP4 or MOV file.");
+    const fs::path avi = dir / "motion_jpeg.avi";
+    write_motion_jpeg_avi(avi);
+    require_file_refused(avi, "qtdemux.container_unreadable", "Use an intact MP4 or MOV file.");
+    const fs::path h265 = dir / "h265.mp4";
+    write_h265_mp4(h265);
+    require_file_refused(h265, "videotrackselect.track_format",
+                         "Selected pad: video_0\nTrack format: video/x-h265\nNext node: H264Parse");
 
     std::cout << "[OK] video_input_source_fps_test: " << variable_base.pts.size()
               << " variable-rate frames, " << fixed_base.pts.size() << " fixed-rate frames\n";
