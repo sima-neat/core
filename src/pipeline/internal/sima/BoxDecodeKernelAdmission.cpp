@@ -624,11 +624,15 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
                                   "axis-aligned and have positive scales");
     if (!unpublished) {
       if (geometry.uniform_transform_required) {
-        const auto uniform = si::boxdecode_uniform_affine(
+        auto uniform = si::boxdecode_uniform_affine(
             values, observed->original_width, observed->original_height,
             {observed->pad_left, observed->pad_top,
              observed->scaled_width > 0 ? observed->scaled_width : observed->resized_width,
              observed->scaled_height > 0 ? observed->scaled_height : observed->resized_height});
+        // A fixed stretch scales the input capacity unevenly even when every frame is uniform. The
+        // seed only prepares the kernel; the resolver checks each frame's own scales.
+        if (!uniform && upstream_crop && input.upstream_preprocess->payload.stretch_width != 0)
+          uniform = {values[0], 0., values[2], 0., values[0], values[5]};
         if (!uniform)
           throw std::invalid_argument(
               "SimaBoxDecode: oriented boxes require equal authoritative affine scales");

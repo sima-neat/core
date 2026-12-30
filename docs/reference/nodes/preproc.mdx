@@ -152,9 +152,11 @@ p.normalize.has_explicit_stats = True
 model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 ```
 
+For a BF16 model input, Core normalizes the resize result without first converting it to 8 bits, so pixel values can differ by up to about one 8-bit step from a reference that converts first.
+
 Set both fields, each from 1 to 4096 and at least the model input on its axis, or leave both at `0` to go back to cover or shorter-side crop. They require Crop and cannot be combined with `shorter_side`. A stretch smaller than the model input fails at preparation. Standalone `PreprocOptions` with `ResizeMode.Crop` and `ResizeOptions` with `ResizeFit.Cover` accept the same two fields.
 
-Crop samples a window of the full resize, retaining filter support outside the visible crop. It does not approximate the operation by rounding a source ROI. Existing interpolation and source-arithmetic rules still apply; antialiased bilinear does not promise bit-exact Pillow output. The window route initially accepts RGB/BGR/Gray, not YUV or explicit ROI selections. Supported detection profiles use the actual inverse transform to map boxes to the original image. Oriented-box decoders need equal scales on both axes, so a stretch that changes the aspect ratio is rejected.
+Crop samples a window of the full resize, retaining filter support outside the visible crop. It does not approximate the operation by rounding a source ROI. Existing interpolation and source-arithmetic rules still apply; antialiased bilinear does not promise bit-exact Pillow output. The window route initially accepts RGB/BGR/Gray, not YUV or explicit ROI selections. Supported detection profiles use the actual inverse transform to map boxes to the original image. Oriented-box decoders need equal scales on both axes: a frame is rejected if the stretch makes the scales differ by one model pixel or more across the crop.
 
 
 Crop windows support Nearest, Bilinear and BilinearAntialiased. Raw NO_SCALING is valid only when source and virtual resize dimensions match. Bicubic and BoxAverage window requests are rejected.
