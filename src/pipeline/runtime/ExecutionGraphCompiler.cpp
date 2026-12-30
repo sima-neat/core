@@ -29,6 +29,7 @@
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/sima/BevPoolPlanFormat.h"
 
 #include <algorithm>
 #include <ranges>
@@ -3399,7 +3400,8 @@ ExecutionGraphPlan build_execution_plan_from_compiled(const graph::Graph& graph,
 }
 
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
-                                        const RunOptions& opt, std::optional<Sample> seed) {
+                                        const RunOptions& opt, std::optional<Sample> seed,
+                                        bool seedless_build, const Sample* build_input) {
   const auto total_start = pipeline_internal::build_timing_now();
   auto view = public_graph.composition_view_for_internal_compile();
   InputAllocations input_allocations;
@@ -3422,6 +3424,16 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   }
   (void)view.groups;
   validate_unique_source_buffer_names(view.vertices, view.edges);
+  // Only a graph with BEVPool Nodes pays for the plan checks and their edge list.
+  if (pipeline_internal::sima::has_bev_pool_nodes(view.vertices)) {
+    std::vector<std::pair<std::size_t, std::size_t>> edges;
+    edges.reserve(view.edges.size());
+    for (const auto& edge : view.edges)
+      edges.emplace_back(edge.from, edge.to);
+    pipeline_internal::sima::require_bev_pool_plan_request_options(view.vertices);
+    pipeline_internal::sima::resolve_connected_bev_pool_plan_formats(
+        view.vertices, view.linear_nodes, edges, seedless_build, build_input);
+  }
 
   ExecutionGraphPlan empty_plan;
   empty_plan.linear_compat = true;
