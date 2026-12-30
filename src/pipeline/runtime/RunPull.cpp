@@ -177,15 +177,15 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       auto queued = core.graph_pull_msg(endpoint->node, 0, &stamp);
       if (!queued)
         break;
-      // Unless the output is put back, the guard releases the slot: a discarded output was not
-      // delivered.
       runtime::ReservedSinkFrame reserved(core, endpoint->node, stamp);
       const auto seq = run_sequence(core, queued->sample);
-      if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
-        if (!reserved.restore(std::move(*queued)))
+      if (seq < 0 || core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
+        if (!reserved.restore(std::move(*queued))) {
           drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+        }
         throw_uncorrelated_run_recovery();
       }
+      reserved.commit(*queued);
       drop_run_output(core, queued->sample, queued->release_credits_on_pull);
     }
     return;
@@ -198,7 +198,7 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
         break;
       auto& sample = core.pipeline.out_queue.front();
       if (run_sequence(core, sample) < 0 ||
-          core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+          core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
         throw_uncorrelated_run_recovery();
       }
       discarded = std::move(sample);
@@ -215,7 +215,7 @@ bool is_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t 
 
   // A filter or KeepLatest queue may have dropped every earlier submission.
   const auto seq = run_sequence(core, sample);
-  if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+  if (seq < 0 || core.caller_sequenced_inputs.load(std::memory_order_relaxed)) {
     throw_uncorrelated_run_recovery();
   }
   const std::uint64_t next = next_input_number(core);
@@ -304,12 +304,13 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     try {
       late_output = is_late_output(core, queued->sample, run_sequence_count);
     } catch (...) {
-      if (!reserved.restore(std::move(*queued)))
+      if (!reserved.restore(std::move(*queued))) {
         drop_run_output(core, queued->sample, queued->release_credits_on_pull);
+      }
       throw;
     }
     if (late_output) {
-      // The guard releases the slot: a discarded output was not delivered.
+      reserved.commit(*queued);
       drop_run_output(core, queued->sample, queued->release_credits_on_pull);
       continue;
     }
@@ -474,7 +475,7 @@ void mark_run_submissions(runtime::RunCore& core) {
 enum class Settlement { HighestNumber, CountByNumber, CountByPosition };
 
 Settlement settlement(const runtime::RunCore& core) {
-  if (core.caller_supplied_sequence.load(std::memory_order_relaxed) ||
+  if (core.caller_sequenced_inputs.load(std::memory_order_relaxed) != 0 ||
       core.unnumbered_output_pulled.load(std::memory_order_relaxed)) {
     return Settlement::CountByPosition;
   }
@@ -564,7 +565,7 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   }
   if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
     const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
-    if (core->caller_supplied_sequence.load(std::memory_order_relaxed)) {
+    if (core->caller_sequenced_inputs.load(std::memory_order_relaxed)) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::run: timeout with caller-supplied input sequences (status=Timeout). A later output "
@@ -599,7 +600,7 @@ std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue,
   if (core)
     throw_if_push_outputs_unpulled(*core);
   if (core && core->run_outputs_owed.load(std::memory_order_relaxed)) {
-    if (core->caller_supplied_sequence.load(std::memory_order_relaxed))
+    if (core->caller_sequenced_inputs.load(std::memory_order_relaxed))
       throw_uncorrelated_run_recovery();
     discard_ready_run_outputs(*core);
     if (inputs && core->run_outputs_owed.load(std::memory_order_relaxed) &&

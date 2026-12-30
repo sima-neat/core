@@ -341,7 +341,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
-  std::atomic<bool> caller_supplied_sequence{false};
+  std::atomic<std::uint64_t> caller_sequenced_inputs{0};
   // run() refuses while outputs of push() calls are unpulled (RunPull.cpp). Every default-route
   // item that leaves without run() returning it goes through settle_departed_item().
   std::atomic<std::int64_t> newest_push_seq{-1}; // graph Runs; single-pipeline Runs derive it

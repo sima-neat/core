@@ -14,6 +14,7 @@
 
 #include <gst/gst.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -124,6 +125,18 @@ Run build_parallel_graph(int instances, graph::nodes::SampleMapFn worker,
   return build_stage_graph(
       graph::nodes::Map(std::move(worker), "workers", {.instances = instances}),
       std::move(observe));
+}
+
+int fill_input_queue(Run& run) {
+  for (int accepted = 0; accepted < 1000; ++accepted) {
+    if (run.try_push(TensorList{input(0x10)}))
+      continue;
+    // The graph can still be moving accepted inputs to its stage.
+    std::this_thread::sleep_for(100ms);
+    if (!run.try_push(TensorList{input(0x10)}))
+      return accepted;
+  }
+  throw std::runtime_error("the input queue never filled");
 }
 
 template <typename Runner, typename Inputs>
@@ -499,6 +512,27 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     retry.orig_input_seq = 7;
     Run origin = build_named_graph("identity sleep-time=500000");
     expect_caller_sequence_refused_before_submit(origin, retry);
+  }
+  {
+    std::cerr << "case: a rejected caller-sequence push does not block recovery\n";
+    std::promise<void> release;
+    std::atomic<bool> delay_next{false};
+    Run run = build_parallel_graph(1, [&, gate = release.get_future().share()](Sample&) {
+      gate.wait_for(10s);
+      if (delay_next.exchange(false))
+        std::this_thread::sleep_for(500ms);
+    });
+    const int accepted = fill_input_queue(run);
+    auto numbered = sample_from_tensors(TensorList{input(0x20)});
+    numbered.input_seq = 7;
+    require(!run.try_push(numbered), "the full queue must reject the caller-numbered input");
+    release.set_value();
+    for (int i = 0; i < accepted; ++i)
+      require(run.pull(kLongTimeoutMs).has_value(), "an accepted input produced no output");
+    delay_next = true;
+    expect_run_timeout(run, 0x40);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
   }
   {
     std::cerr << "case: consecutive timeouts\n";
