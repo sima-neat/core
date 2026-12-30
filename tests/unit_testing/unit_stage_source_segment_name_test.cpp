@@ -101,6 +101,18 @@ RUN_TEST("unit_stage_source_segment_name_test", ([] {
            sample_named.segment_name.clear();
            require(sample_source_segment_name(sample_named).empty(),
                    "a completely unnamed multi-output sample must stay unnamed");
+           sample_named.tensors.pop_back();
+           require(!sample_is_multi_output(sample_named) && sample_has_tensor_list(sample_named),
+                   "a TensorSet with one tensor is a tensor list but not multi-output");
+           sample_named.tensors.clear();
+           require(!sample_is_multi_output(sample_named) && !sample_has_tensor_list(sample_named),
+                   "an empty TensorSet is neither multi-output nor a tensor list");
+
+           Sample single;
+           single.kind = SampleKind::Tensor;
+           single.tensor = unnamed;
+           require(!sample_is_multi_output(single) && !sample_has_tensor_list(single),
+                   "a Tensor Sample is neither multi-output nor a tensor list");
 
            Sample bundle;
            bundle.kind = SampleKind::Bundle;
@@ -110,5 +122,6 @@ RUN_TEST("unit_stage_source_segment_name_test", ([] {
            bundle.segment_name = "bundle_carrier";
            require(sample_source_segment_name(bundle) == "bundle_carrier",
                    "an explicit Bundle source label must precede first-field fallback");
+           require(!sample_has_tensor_list(bundle), "a Bundle is not a tensor list");
            require(maps == 0, "all optional naming paths must inspect metadata only");
          }));
