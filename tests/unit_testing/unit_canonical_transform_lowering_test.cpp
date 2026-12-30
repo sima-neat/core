@@ -415,6 +415,33 @@ void contract() {
   check(group.kernels.size() == 2 && group.members.size() == 6 &&
             group.members[3].executable == group.kernels.operation(1)->executable(),
         "multi-member transform grouping changed");
+
+  // #1339: one egress stage lowers a BF16 cast member and an INT8 dequant member.
+  auto mixed = config(recipes[2]);
+  mixed.processcvu.num_in_tensor = 2;
+  mixed.processcvu.input_tensors = {{descriptor(SIMA_EV_DTYPE_BF16, false), "BF16"},
+                                    {descriptor(SIMA_EV_DTYPE_INT8, false), "INT8"}};
+  mixed.processcvu.output_tensors = {{descriptor(SIMA_EV_DTYPE_FP32, false), "FP32"},
+                                     {descriptor(SIMA_EV_DTYPE_FP32, false), "FP32"}};
+  mixed.processcvu.member_operations = {"cast", "dequant"};
+  mixed.processcvu.q_scale_list = {1.F, .25F};
+  mixed.processcvu.q_zp_list = {0, -3};
+  const auto lowered = take(prepare(mixed, options));
+  const std::array bf16{spec(SIMA_EV_DTYPE_BF16, false)}, int8{spec(SIMA_EV_DTYPE_INT8, false)},
+      fp32{spec(SIMA_EV_DTYPE_FP32, false)};
+  const auto cast_reference = test::packet_snapshot(
+      take(test::reference_transform("cast", bf16, fp32, test::Rounding::TowardNegative)));
+  const auto dequant_reference = test::packet_snapshot(take(::reference(recipes[2], int8, fp32)));
+  const auto cast_member = test::packet_snapshot(lowered.members[0].executable);
+  const auto dequant_member = test::packet_snapshot(lowered.members[1].executable);
+  check(lowered.kernels.size() == 2 && lowered.members.size() == 2 &&
+            cast_member.entry == cast_reference.entry &&
+            cast_member.payload == cast_reference.payload &&
+            dequant_member.entry == dequant_reference.entry &&
+            dequant_member.payload == dequant_reference.payload,
+        "mixed cast/dequant stage must lower each member with its own kernel");
+  mixed.processcvu.member_operations = {"cast", "quant"};
+  reject(mixed);
 }
 } // namespace
 int main() {

@@ -1,4 +1,5 @@
 #include "asset_utils.h"
+#include "model_archive_fixture_utils.h"
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/RoutePlanner.h"
@@ -38,6 +39,87 @@ std::filesystem::path bf16_mlatess_model_path() {
 
 std::filesystem::path int8_mlatess_model_path() {
   return core_root() / "tmp" / "yolov8n_drive" / "yolov8n_A_W_INT8_MLATess.tar.gz";
+}
+
+// Mixed-precision exit (#1339): out_a leaves the MLA as BF16 through cast_3,
+// out_b leaves as INT8 through a slice and dequantize_4. Both join at PassThrough.
+constexpr const char* kMixedExitMpk = R"json({
+ "name": "mixed_outputs", "sequence": 1, "model_sdk_version": "3.0.0",
+ "input_nodes": [{"name": "input", "type": "buffer", "size": 49152}],
+ "plugins": [
+  {"name": "quantize_0", "sequence": 1, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "quantization_transform", "params": {"channel_params": [[64.0, 0]], "num_bits": 8, "rounding": "TONEAREST", "output_data_type": "int8", "input_shapes": [[1, 64, 64, 3]], "output_shapes": [[1, 64, 64, 3]]}},
+   "input_nodes": [{"name": "input", "size": 49152}],
+   "output_nodes": [{"name": "quantize_0", "type": "buffer", "size": 12288}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "MLA_0", "sequence": 2, "processor": "MLA", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "number_of_quads_to_user": 4},
+   "input_nodes": [{"name": "quantize_0", "size": 12288}],
+   "output_nodes": [{"name": "MLA_0_0", "type": "buffer", "size": 65536}, {"name": "MLA_0_1", "type": "buffer", "size": 65536}],
+   "resources": {"executable": "mixed_outputs_stage1_mla.elf"}},
+  {"name": "cast_3", "sequence": 3, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "cast_transform", "params": {"in_dtype": "bfloat16", "out_dtype": "float32", "input_shapes": [[1, 64, 64, 8]], "output_shapes": [[1, 64, 64, 8]]}},
+   "input_nodes": [{"name": "MLA_0_0", "size": 65536}],
+   "output_nodes": [{"name": "cast_3/out_a", "type": "buffer", "size": 131072}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "slice_MLA_0/tuple_get_item_1_slice_transform", "sequence": 4, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "slice_transform", "params": {"begin": [0, 0, 0, 0], "end": [1, 64, 64, 8], "input_shape": [1, 64, 64, 16], "output_shape": [1, 64, 64, 8], "input_shapes": [[1, 64, 64, 16]], "output_shapes": [[1, 64, 64, 8]]}},
+   "input_nodes": [{"name": "MLA_0_1", "size": 65536}],
+   "output_nodes": [{"name": "slice_MLA_0/tuple_get_item_1_slice_transform", "type": "buffer", "size": 32768}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "dequantize_4", "sequence": 5, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "dequantization_transform", "params": {"channel_params": [[32.0, 3]], "input_data_type": "int8", "input_shapes": [[1, 64, 64, 8]], "output_shapes": [[1, 64, 64, 8]]}},
+   "input_nodes": [{"name": "slice_MLA_0/tuple_get_item_1_slice_transform", "size": 32768}],
+   "output_nodes": [{"name": "dequantize_4/out_b", "type": "buffer", "size": 131072}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "PassThrough", "sequence": 6, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "pass_through", "params": {}},
+   "input_nodes": [{"name": "cast_3/out_a", "size": 131072}, {"name": "dequantize_4/out_b", "size": 131072}],
+   "output_nodes": [{"name": "pass_through_out_0", "type": "buffer", "size": 131072}, {"name": "pass_through_out_1", "type": "buffer", "size": 131072}],
+   "resources": null}
+ ]
+})json";
+
+// The mixed exit plus a third MLA output that leaves through a plain Detess.
+std::string mixed_exit_with_detess_mpk() {
+  std::string mpk = kMixedExitMpk;
+  const auto replace = [&](const std::string& from, const std::string& to) {
+    const auto at = mpk.find(from);
+    if (at == std::string::npos) {
+      throw std::runtime_error("mixed exit fixture text changed: " + from);
+    }
+    mpk.replace(at, from.size(), to);
+  };
+  replace(R"({"name": "MLA_0_1", "type": "buffer", "size": 65536}])",
+          R"({"name": "MLA_0_1", "type": "buffer", "size": 65536}, )"
+          R"({"name": "MLA_0_2", "type": "buffer", "size": 65536}])");
+  replace(R"(  {"name": "PassThrough", "sequence": 6)",
+          R"(  {"name": "detess_5", "sequence": 6, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "detessellation_transform", "params": {"slice_shape": [16, 16, 8], "align_c16": false, "cblock": false, "frame_type": "bfloat16", "frame_shape": [1, 64, 64, 8], "input_shapes": [[1, 65536]], "output_shapes": [[1, 64, 64, 8]]}},
+   "input_nodes": [{"name": "MLA_0_2", "size": 65536}],
+   "output_nodes": [{"name": "detess_5/out_c", "type": "buffer", "size": 65536}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "PassThrough", "sequence": 7)");
+  replace(
+      R"({"name": "dequantize_4/out_b", "size": 131072}])",
+      R"({"name": "dequantize_4/out_b", "size": 131072}, {"name": "detess_5/out_c", "size": 65536}])");
+  replace(R"({"name": "pass_through_out_1", "type": "buffer", "size": 131072}])",
+          R"({"name": "pass_through_out_1", "type": "buffer", "size": 131072}, )"
+          R"({"name": "pass_through_out_2", "type": "buffer", "size": 65536}])");
+  return mpk;
+}
+
+sima_test::ModelArchiveFixture make_mixed_exit_fixture(const std::string& name,
+                                                       const std::string& mpk) {
+  auto fixture =
+      sima_test::make_model_archive_fixture(name, {{"etc/mixed_outputs_mpk.json", mpk}}, false);
+  sima_test::write_mpk_topology_elfs(fixture.root_dir, mpk);
+  const std::string cmd = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
+                          " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) + " .";
+  if (std::system(cmd.c_str()) != 0) {
+    throw std::runtime_error("failed to archive the mixed exit fixture");
+  }
+  return fixture;
 }
 
 } // namespace
@@ -495,4 +577,51 @@ RUN_TEST(
 
       check_preadapter_transport_vs_published_names(int8_mlatess_model_path(), "quantize",
                                                     "output_tensor");
+
+      {
+        // #1339: outputs leaving the MLA through cast (BF16) and dequantize (INT8)
+        // must stay parallel. One post stage owns both, so neither output is lost.
+        const auto fixture = make_mixed_exit_fixture("unit_post_region_mixed_exit", kMixedExitMpk);
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Tensor;
+        Model model(fixture.tar_path, opt);
+
+        const auto specs = model.output_specs();
+        require(specs.size() == 2U,
+                "mixed exit model must publish both outputs, got " + std::to_string(specs.size()));
+        for (const auto& spec : specs) {
+          require(spec.dtypes == std::vector<TensorDType>{TensorDType::Float32} &&
+                      spec.shape == std::vector<int64_t>{1, 64, 64, 8},
+                  "mixed exit outputs must be FP32 [1,64,64,8]");
+        }
+
+        const auto post = ModelAccess::build_postprocess_nodes(model, false);
+        require(post.size() == 1U, "mixed exit must materialize one post stage, not a serial "
+                                   "chain; got " +
+                                       std::to_string(post.size()));
+        pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+        const auto compiled = compile_node_contracts(post, ContractCompileInput{}, &diagnostics);
+        require(diagnostics.errors.empty() && compiled.stages.size() == 1U &&
+                    compiled.stages.front().processcvu.has_value(),
+                "mixed exit post stage must compile to one processcvu stage");
+        const auto& runtime = compiled.stages.front().processcvu->runtime_contract;
+        require(runtime.logical_inputs.size() == 2U && runtime.logical_outputs.size() == 2U,
+                "mixed exit post stage must consume and publish both MLA outputs");
+        const auto& payload = compiled.stages.front().processcvu->payload;
+        require(payload.member_operations == std::vector<std::string>{"cast", "dequant"} &&
+                    payload.q_scale_list == std::vector<double>{1.0, 32.0} &&
+                    payload.q_zp_list == std::vector<int>{0, 3},
+                "mixed exit stage must name each member's operation with aligned qparams");
+      }
+      {
+        // A Detess exit beside them keeps the per-kind stages that develop builds.
+        const auto fixture = make_mixed_exit_fixture("unit_post_region_mixed_detess_exit",
+                                                     mixed_exit_with_detess_mpk());
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Tensor;
+        Model model(fixture.tar_path, opt);
+        const auto post = ModelAccess::build_postprocess_nodes(model, false);
+        require(post.size() == 3U, "a detess exit must keep the per-kind post stages; got " +
+                                       std::to_string(post.size()));
+      }
     }));

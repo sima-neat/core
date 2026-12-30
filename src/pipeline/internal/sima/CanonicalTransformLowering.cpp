@@ -181,8 +181,17 @@ Result<std::shared_ptr<KernelStageRecipe>> check_transform_stage(const StageStat
     return invalid("target", "Core must resolve the backend before preparation");
   const auto exact = [count](const auto& array) { return array.empty() || array.size() == count; };
   if (!exact(cfg.q_scale_list) || !exact(cfg.dq_scale_list) || !exact(cfg.q_zp_list) ||
-      !exact(cfg.dq_zp_list))
+      !exact(cfg.dq_zp_list) || !exact(cfg.member_operations))
     return invalid("parameters", "per-member arrays must be empty or match tensor count");
+  // A mixed egress stage names each member's operation; only cast and dequant mix.
+  std::vector<const Family*> member_families(count, &*family);
+  for (std::size_t i = 0; i < cfg.member_operations.size(); ++i) {
+    const auto& operation = cfg.member_operations[i];
+    if (operation != "cast" && operation != "dequant")
+      return invalid("member_operations", "only cast and dequant members can share a stage");
+    member_families[i] = &*std::find_if(families.begin(), families.end(),
+                                        [&](const Family& f) { return f.canonical == operation; });
+  }
   const auto same_float_values = [](const auto& left, const auto& right) {
     return left.size() == right.size() &&
            std::equal(left.begin(), left.end(), right.begin(), [](double a, double b) {
@@ -238,8 +247,9 @@ Result<std::shared_ptr<KernelStageRecipe>> check_transform_stage(const StageStat
                                                TensorMaterializationKind::Bf16LaneSplitRepack)
       return invalid("materialization", "lane-split repack must be explicitly "
                                         "materialized before native execution");
-    if (family->scalar == Family::Quant || family->scalar == Family::Dequant) {
-      const bool dequant = family->scalar == Family::Dequant;
+    if (member_families[i]->scalar == Family::Quant ||
+        member_families[i]->scalar == Family::Dequant) {
+      const bool dequant = member_families[i]->scalar == Family::Dequant;
       const auto& scales =
           dequant && !cfg.dq_scale_list.empty() ? cfg.dq_scale_list : cfg.q_scale_list;
       const auto& zeros = dequant && !cfg.dq_zp_list.empty() ? cfg.dq_zp_list : cfg.q_zp_list;
@@ -285,7 +295,8 @@ Result<std::shared_ptr<KernelStageRecipe>> check_transform_stage(const StageStat
       }
     }
     if (const auto* tile = std::get_if<kernels::MlaTiled>(&transform.output.layout);
-        tile && family->scalar == Family::Tess && transform.output.dtype == DType::Int8 &&
+        tile && member_families[i]->scalar == Family::Tess &&
+        transform.output.dtype == DType::Int8 &&
         tile->channels == kernels::MlaTiled::Channels::PadTo16)
       return invalid("channel_padding", "legacy Tess has no explicit native INT8 padding value");
     transforms.push_back(std::move(transform));
@@ -299,7 +310,8 @@ Result<std::shared_ptr<KernelStageRecipe>> check_transform_stage(const StageStat
     // operation resolution remain in the operation-owned Kernels provider.
     const auto& transform = transforms[i];
     const std::span<const TensorSpec> in{&transform.input, 1}, out{&transform.output, 1};
-    auto compiled = check_kernel({family->canonical, target, in, out, transform.parameters});
+    auto compiled =
+        check_kernel({member_families[i]->canonical, target, in, out, transform.parameters});
     if (const auto* error = std::get_if<Error>(&compiled))
       return *error;
     auto executable = std::get<KernelExecutable>(std::move(compiled));

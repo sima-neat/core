@@ -77,6 +77,9 @@ struct CompiledProcessCvuRuntimeConfig {
   std::vector<std::int64_t> q_zp_list;
   std::vector<double> dq_scale_list;
   std::vector<std::int64_t> dq_zp_list;
+  // Per-member canonical transform operation when one stage mixes operations
+  // (egress cast + dequant). Empty: every member uses graph_name.
+  std::vector<std::string> member_operations;
 
   std::vector<std::vector<int>> input_shapes;
   std::vector<std::vector<int>> slice_shapes;
