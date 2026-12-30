@@ -105,12 +105,20 @@ RUN_TEST("unit_genai_image_types_test", ([] {
 #if defined(SIMA_WITH_OPENCV)
            cv::Mat bgr(2, 2, CV_8UC3, cv::Scalar(10, 20, 30));
            ImageList cv_images = {bgr};
-           require(cv_images.size() == 1U, "cv ImageList size mismatch");
-           require_rgb_image_tensor(cv_images.tensors().front());
-           const cv::Mat roundtrip = cv_images.tensors().front().to_cv_mat_copy(
-               simaai::neat::ImageSpec::PixelFormat::RGB);
-           const cv::Vec3b pixel = roundtrip.at<cv::Vec3b>(0, 0);
-           require(pixel[0] == 30 && pixel[1] == 20 && pixel[2] == 10,
-                   "cv::Mat BGR to RGB conversion mismatch");
+           ImageList from_vector(std::vector<cv::Mat>{bgr});
+           ImageList assigned_list;
+           assigned_list = {bgr};
+           ImageList assigned_vector;
+           assigned_vector = std::vector<cv::Mat>{bgr};
+           for (const ImageList* images :
+                {&cv_images, &from_vector, &assigned_list, &assigned_vector}) {
+             require(images->size() == 1U, "cv ImageList size mismatch");
+             require_rgb_image_tensor(images->tensors().front());
+             const cv::Mat stored = images->tensors().front().to_cv_mat_copy(
+                 simaai::neat::ImageSpec::PixelFormat::RGB);
+             const cv::Vec3b converted = stored.at<cv::Vec3b>(0, 0);
+             require(converted[0] == 30 && converted[1] == 20 && converted[2] == 10,
+                     "cv::Mat BGR to RGB conversion mismatch");
+           }
 #endif
          }));

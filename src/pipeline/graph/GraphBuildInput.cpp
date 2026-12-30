@@ -8,6 +8,7 @@
 #include "pipeline/internal/sima/SchedulerStageIntegration.h"
 #include "internal/GraphBuildInternal.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
+#include "pipeline/internal/RtpPayloaderTimeline.h"
 #include "pipeline/internal/UxLogging.h"
 
 #include "gst/GstHelpers.h"
@@ -21,6 +22,7 @@
 #include "nodes/io/RTSPInput.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/sima/Preproc.h"
+#include "nodes/sima/SimaBEVPool.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/NeatError.h"
@@ -72,6 +74,15 @@ InputOptions input_opts_from_spec(const OutputSpec& spec, bool complete);
 namespace simaai::neat {
 
 namespace {
+
+// A reserved Bundle is not empty() but holds no payload, and front() would read past its fields:
+// check the logical size before reading the first payload.
+void require_sample_payload(const Sample& inputs, const char* where) {
+  if (inputs.size() == 0U)
+    session_build_throw_session_error_simple(
+        error_codes::kInputShape, std::string(where) + ": empty sample list",
+        "Pass a Sample with at least one payload; a Bundle needs at least one field.");
+}
 
 bool run_options_equal_for_cache_local(const RunOptions& a, const RunOptions& b);
 std::string dtype_token_from_tensor(const Tensor& tensor);
@@ -298,10 +309,7 @@ Sample connected_seed_from_images(const runtime::ExecutionGraphPlan& plan,
 Sample connected_seed_from_samples(const runtime::ExecutionGraphPlan& plan, const Sample& inputs,
                                    pipeline_internal::InputRouteProcessorPtr fallback_route,
                                    const char* where) {
-  if (inputs.empty()) {
-    throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
-                             ": empty sample list");
-  }
+  require_sample_payload(inputs, where ? where : "Graph::build(inputs)");
   const auto& segment = connected_default_input_segment_or_throw(plan, where);
   if (auto route = connected_default_route_processor(segment, std::move(fallback_route))) {
     return route->seed_samples(inputs, where);
@@ -1955,6 +1963,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   }
 
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline);
+  pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline);
   attach_boundary_probes(pipeline, br.diag);
   attach_stage_timing_probes(pipeline, br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline, br.diag, stream_opt.enable_timings);
@@ -2813,7 +2822,18 @@ Run Graph::build_seeded_internal(const TensorList& inputs, RunMode mode, const R
   }
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
-    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+    // The seed needs the compiled default input; a pool behind a fan-out of that Input checks
+    // its plan format against these inputs at compile time (core#1528). Group routing reorders,
+    // and a graph without a pool has no use for them.
+    std::optional<Sample> build_input;
+    if (!input_route_processor_ &&
+        std::any_of(
+            composition_->vertices.begin(), composition_->vertices.end(), [](const auto& vertex) {
+              return dynamic_cast<const SimaBEVPool*>(vertex.pipeline_node.get()) != nullptr;
+            }))
+      build_input.emplace(sample_from_tensors(inputs));
+    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(
+        *this, opt, std::nullopt, false, build_input ? &*build_input : nullptr);
     progress.step("Preparing input stream...");
     Sample seed =
         connected_seed_from_tensors(plan, inputs, input_route_processor_, "Graph::build(inputs)");
@@ -2868,12 +2888,12 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
   pipeline_internal::ux::ProgressReporter progress(opt_.verbose, 4);
   progress.step("Initializing runtime...");
   gst_init_once();
-  if (inputs.empty()) {
-    throw std::runtime_error("Graph::build(inputs): empty sample list");
-  }
+  require_sample_payload(inputs, "Graph::build(inputs)");
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
-    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+    // As for a TensorList: the plan format of a pool behind a fan-out is checked against these.
+    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(
+        *this, opt, std::nullopt, false, input_route_processor_ ? nullptr : &inputs.front());
     progress.step("Preparing input stream...");
     Sample seed =
         connected_seed_from_samples(plan, inputs, input_route_processor_, "Graph::build(inputs)");
@@ -2920,7 +2940,8 @@ TensorList Graph::run(const std::vector<cv::Mat>& inputs, const RunOptions& opt)
   for (const auto& input : inputs)
     validate_public_input(input, InputOptions{}, InputStreamOptions{}, "Graph::run(inputs)");
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
@@ -2945,7 +2966,8 @@ TensorList Graph::run(const TensorList& inputs, const RunOptions& opt) {
     throw std::runtime_error("Graph::run(inputs): empty tensor list");
   }
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
@@ -2962,11 +2984,10 @@ TensorList Graph::run(const TensorList& inputs, const RunOptions& opt) {
 }
 
 Sample Graph::run(const Sample& inputs, const RunOptions& opt) {
-  if (inputs.empty()) {
-    throw std::runtime_error("Graph::run(inputs): empty sample list");
-  }
+  require_sample_payload(inputs, "Graph::run(inputs)");
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
