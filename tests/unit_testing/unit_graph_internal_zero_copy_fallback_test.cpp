@@ -19,6 +19,7 @@
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/Graph.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "pipeline/runtime/EdgeRouter.h"
@@ -1527,6 +1528,14 @@ one_loan_linear_core(std::initializer_list<int> frame_ids) {
   return core;
 }
 
+void require_loan_timeout_cause(const simaai::neat::PullError& error, const std::string& label) {
+  const std::string cause =
+      "[resource.output_pool_exhausted] " + label + ": zero-copy output loan credits exhausted";
+  require(error.code == simaai::neat::error_codes::kOutputPoolExhausted && !error.report &&
+              error.message.starts_with(cause),
+          "a loan timeout must report its cause, got: " + error.message);
+}
+
 void require_loan_stall_warns_once_per_stall() {
   using namespace simaai::neat;
   const std::string warning =
@@ -1550,17 +1559,74 @@ void require_loan_stall_warns_once_per_stall() {
   require(core->pull(300, blocked, &error) == PullStatus::Timeout &&
               core->pipeline.out_queue.size() == 2U,
           "a loan stall must keep timing out without consuming the queued output");
+  require_loan_timeout_cause(error, "Run::pull (graph segment 3)");
   require(captured.count(warning) == 1, "a loan stall past the threshold must warn once");
   require(captured.count(limits) == 1 && captured.count(remedy) == 1,
           "the loan-stall warning must report the gate's limits and how to raise them");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 1,
           "a continuing loan stall must not warn again");
+  error = {};
+  require(core->pull(0, blocked, &error) == PullStatus::Timeout,
+          "a non-blocking pull must time out while the loan is held");
+  require_loan_timeout_cause(error, "Run::pull (graph segment 3)");
 
   held = Sample{};
   require(core->pull(1000, held, &error) == PullStatus::Ok,
           "releasing the held output must let the stalled pull recover");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new loan stall after recovery must warn again");
+}
+
+// run() has no status to return, so its exception must name the kept outputs and a way out.
+void require_run_loan_timeout_names_cause() {
+  using namespace simaai::neat;
+  const TensorList input{
+      Tensor::from_vector(std::vector<float>{1, 2, 3, 4}, {4}, TensorMemory::CPU)};
+  InputOptions input_options;
+  input_options.payload_type = PayloadType::Tensor;
+  input_options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(input_options));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
+  auto run = graph.build(input);
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  {
+    std::lock_guard lock(core->pipeline.out_mu);
+    core->pipeline.stream_opt.holder_loan_sample_window = 1;
+    core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+    core->pipeline.out_queue.push_front(make_legacy_device_gst_sample(2));
+    core->pipeline.out_queue.push_front(make_legacy_device_gst_sample(1));
+  }
+  PullError error;
+  Sample held;
+  require(run.pull(0, held, &error) == PullStatus::Ok && held.frame_id == 1,
+          "first output must take the only loan");
+
+  std::string failure = "run() returned";
+  try {
+    (void)run.run(input, 200);
+  } catch (const NeatError& e) {
+    failure = std::string("NeatError: ") + e.what();
+  } catch (const std::runtime_error& e) {
+    failure = e.what();
+  }
+  require(failure.starts_with("[resource.output_pool_exhausted] Run::run: timeout waiting for "
+                              "output (status=Timeout): Run::pull"),
+          "run() must keep the cause of a loan timeout, got: " + failure);
+  for (const char* expected : {"credit_limit=1, in_flight=1", "Tensor::clone()",
+                               "drain outstanding outputs with pull()"}) {
+    require_contains(failure, expected, "run() loan timeout");
+  }
+  for (const char* misleading : {"and retry", "GraphReport"}) {
+    require(failure.find(misleading) == std::string::npos,
+            std::string("run() loan timeout must not say '") + misleading + "': " + failure);
+  }
+
+  held = Sample{};
+  Sample next;
+  require(run.pull(1000, next, &error) == PullStatus::Ok && next.frame_id == 2,
+          "releasing the held output must return the output the timed-out run() left queued");
+  run.close();
 }
 
 void require_graph_output_loan_stall_warns_once_per_stall() {
@@ -1596,6 +1662,7 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
   Sample blocked;
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && sink->size() == 2U,
           "a graph output loan stall must keep timing out without consuming the queued output");
+  require_loan_timeout_cause(error, "Run::pull");
   require(captured.count(warning) == 1, "a graph output loan stall must warn once");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 1,
           "a continuing graph output loan stall must not warn again");
@@ -1693,6 +1760,7 @@ void require_owned_sibling_bypasses_dsp_loan_gate(int depth, int expected) {
   Sample next;
   require(core->pull_named_output("dsp", 0, next, &error) == PullStatus::Timeout,
           "another DSP output must still wait for a loan");
+  require_loan_timeout_cause(error, "Run::pull(\"dsp\")");
   held.front() = {};
   require(core->pull_named_output("dsp", 0, next, &error) == PullStatus::Ok && next.frame_id == 2,
           "releasing a DSP loan must recover the queued output");
@@ -2486,6 +2554,7 @@ RUN_TEST(
       require_simultaneous_branch_exports_take_one_credit();
       require_failed_admission_keeps_shared_credit();
       require_loan_stall_warns_once_per_stall();
+      require_run_loan_timeout_names_cause();
       require_internal_loan_retry_counts_once();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_concurrent_loans_grow_limit_to_largest_arity();

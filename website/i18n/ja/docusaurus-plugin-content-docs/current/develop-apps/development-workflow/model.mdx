@@ -291,6 +291,71 @@ Pythonでは、入力のリストまたはタプルを渡します。`model.run(
 
 OpenCVサポートを使用してC++でビルドする場合、`model.run(std::vector<cv::Mat>{frame}, timeout_ms)`も公開されます。例でピクセル形式またはメモリの所有権を明示する必要がある場合は、明示的な`Tensor::from_cv_mat(...)`パスを使用してください。
 
+### 結果を保持する {#keep-results}
+
+`model.run(...)` が返すテンソルは、ランナーの出力バッファーを共有することがあります。DMA-BUF 出力と、Neat 自身の CPU 出力プールからの出力が該当します。ランナーが一度に貸し出す結果の数には上限があり、`queue_depth` + 2 件です。YOLOv8s などのモデルでは、既定のオプションで 6 件になります。出力がもともと独立したコピーであるモデルには、この上限はありません。
+
+結果のすべてのテンソルとそのマッピングを解放すると、その結果の貸し出しが返却されます。次の結果にはすべてのテンソル分の空きが必要なため、保持している結果のテンソルを 1 つ解放するだけでは足りない場合があります。空きが足りない間、次の呼び出しは待機します。タイムアウトすると `RuntimeError`（C++ では `std::runtime_error`）が発生し、そのテキストは `[resource.output_pool_exhausted]` で始まります。`timeout_ms=-1` の場合は、十分な空きができるまで待機します。
+
+次の呼び出しの前に各結果を解放するか、コピーを保持してください。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+std::vector<simaai::neat::TensorList> kept;
+for (const auto& tensor : tensors) {
+  simaai::neat::TensorList copies;
+  for (const auto& output : model.run(simaai::neat::TensorList{tensor}, /*timeout_ms=*/2000))
+    copies.push_back(output.clone());
+  kept.push_back(std::move(copies));
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+kept = []
+for tensor in tensors:
+    kept.append([t.clone() for t in model.run([tensor], timeout_ms=2000)])
+```
+
+</CodeTab>
+</CodeTabs>
+
+`clone()` は常に独立したコピーを作成します。`cpu()` は、CPU からすでに読み取れるテンソルをコピーせずに返すため、そのテンソルは借用を保持し続けます。Python の `Model.run` の `copy` 引数は入力に適用されます。
+
+すべての呼び出しでコピーを受け取る場合や、一度に貸し出す結果を増やす場合は、ランナーを構築します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.output_memory = simaai::neat::OutputMemory::Owned;  // or: options.queue_depth = 10;
+auto runner = model.build(simaai::neat::TensorList{tensor}, {}, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.output_memory = pyneat.OutputMemory.Owned  # or: options.queue_depth = 10
+runner = model.build([tensor], run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Owned` は CPU 上のコピーを返すため、DSP 配置が必要な出力には使用しないでください。`queue_depth` を大きくすると、入力キューとエッジキューも深くなります。`model.run(...)` を使い続けるプログラムでは、環境変数 `SIMA_OUTPUT_MEMORY_DEFAULT=owned` を設定します。[グラフを実行する](/develop-apps/development-workflow/pipeline)の「DMA-BUF 出力の保持と解放」を参照してください。
+
+このタイムアウトの後は、まず保持している結果を解放します。
+
+- `model.run(...)` の場合は、もう一度呼び出します。次の呼び出しで新しいランナーが構築されます。
+- 自分で構築したランナーの場合、入力はすでに受け付けられており、もう一度 `run()` を呼び出すと別の入力が送信されます。次の `run()` の前に、残っている出力を `pull()` で取り出してください。どの出力が残っているか分からない場合は、ランナーを再構築してください。処理待ちの入力がちょうど 1 つなら、`pull()` は 1 回で十分です。
+
 ## 複数の入力とバッチを組み合わせて作業する
 
 モデルは、複数の入力ポート、コンパイルされたバッチサイズ、またはその両方を持ち得ます。これらの概念を混同しないでください。

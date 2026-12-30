@@ -291,6 +291,71 @@ result = model.run([tensor], timeout_ms=2000)
 
 使用 OpenCV 支援建構的 C++ 程式碼也會公開 `model.run(std::vector<cv::Mat>{frame}, timeout_ms)`。當範例必須指定像素格式或記憶體所有權時，請使用明確的 `Tensor::from_cv_mat(...)` 路徑。
 
+### 保留結果 {#keep-results}
+
+`model.run(...)` 傳回的張量可能會共用執行器的輸出緩衝區。DMA-BUF 輸出以及來自 Neat 自有 CPU 輸出集區的輸出都屬於這種情況。執行器一次可借出的結果數量有限：`queue_depth` + 2 個；以 YOLOv8s 這類模型使用預設選項時為六個。如果模型的輸出本來就是獨立副本，則沒有此限制。
+
+釋放結果的所有張量及其對映後，該結果的借用才會歸還。下一個結果需要足夠所有張量使用的可用借用額度，因此只釋放所保留結果的其中一個張量可能不夠。可用借用額度不足時，下一次呼叫會等待。逾時後會擲出 `RuntimeError`（C++ 中為 `std::runtime_error`），其文字以 `[resource.output_pool_exhausted]` 開頭。使用 `timeout_ms=-1` 時，會一直等到可用借用額度足夠為止。
+
+請在下一次呼叫前釋放每個結果，或保留副本：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+std::vector<simaai::neat::TensorList> kept;
+for (const auto& tensor : tensors) {
+  simaai::neat::TensorList copies;
+  for (const auto& output : model.run(simaai::neat::TensorList{tensor}, /*timeout_ms=*/2000))
+    copies.push_back(output.clone());
+  kept.push_back(std::move(copies));
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+kept = []
+for tensor in tensors:
+    kept.append([t.clone() for t in model.run([tensor], timeout_ms=2000)])
+```
+
+</CodeTab>
+</CodeTabs>
+
+`clone()` 一律會建立獨立副本。`cpu()` 會直接傳回 CPU 已可讀取的張量而不複製，因此該張量仍會持有借用。Python 中 `Model.run` 的 `copy` 引數適用於輸入。
+
+若要讓每次呼叫都傳回副本，或一次借出更多結果，請建構執行器：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.output_memory = simaai::neat::OutputMemory::Owned;  // or: options.queue_depth = 10;
+auto runner = model.build(simaai::neat::TensorList{tensor}, {}, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.output_memory = pyneat.OutputMemory.Owned  # or: options.queue_depth = 10
+runner = model.build([tensor], run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Owned` 會傳回 CPU 副本，因此請勿用於需要 DSP 配置的輸出。較大的 `queue_depth` 也會加深輸入佇列和邊佇列。若程式要繼續使用 `model.run(...)`，請設定環境變數 `SIMA_OUTPUT_MEMORY_DEFAULT=owned`。請參閱[執行圖形](/develop-apps/development-workflow/pipeline)中的「保留與釋放 DMA-BUF 輸出」。
+
+發生此逾時後，請先釋放保留的結果：
+
+- 使用 `model.run(...)` 時，請再次呼叫。下一次呼叫會建構新的執行器。
+- 使用您自行建構的執行器時，輸入已被接受，再次呼叫 `run()` 會提交另一個輸入。請在下一次 `run()` 之前，以 `pull()` 取出所有未取回的輸出；如果無法判斷還有哪些輸出，請重新建構執行器。若只有一個輸入尚未取回輸出，呼叫一次 `pull()` 即可。
+
 ## 與多個輸入和批次一起使用
 
 一個模型可以有多個輸入端口、已編譯的批次大小，或兩者兼具。請勿混淆這些概念：

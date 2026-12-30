@@ -18,7 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `dtype`을 명시하지 않으면 이제 `Tensor.from_list`에서 정수를 `Int32`로 변환하는 동안 오버플로가 발생할 때 `ValueError`가 발생합니다. 표시된 인덱스를 확인하여 값을 수정하거나 값을 정확히 유지할 수 있는 지원 데이터 유형을 선택하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - `Run::push`와 `Run::try_push`는 명시적인 입력, 입력 경계 및 실행 수명 주기 오류에 대해 이제 `NeatError`를 발생시킵니다. 이전 `[runtime.pull]` 접두사와 비교하는 대신 `misconfig.input_shape`, `misconfig.pipeline_shape` 또는 새 코드 `runtime.push`를 사용하십시오. 백프레셔, 입력 종료 시 false를 반환하는 동작 및 풀 동작은 바뀌지 않습니다.
-- `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 `NeatError` 코드를 사용합니다. 예를 들어 `close_input()` 이후 제출이 거부되고 더 구체적인 원인이 없으면 `runtime.push`를 사용합니다. Python에서 이 오류는 `RuntimeError`만 잡는 대신 `pyneat.NeatError`를 잡고 `error_code`에 따라 분기하십시오. 출력 대기와 시간 초과는 바뀌지 않습니다.
+- `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 `NeatError` 코드를 사용합니다. 예를 들어 `close_input()` 이후 제출이 거부되고 더 구체적인 원인이 없으면 `runtime.push`를 사용합니다. Python에서 이 오류는 `RuntimeError`만 잡는 대신 `pyneat.NeatError`를 잡고 `error_code`에 따라 분기하십시오. 출력 대기와 시간 초과는 바뀌지 않습니다. 단, 보관 중인 제로 복사 출력으로 인한 시간 초과에는 이제 `resource.output_pool_exhausted`가 표시됩니다.
 - `Graph::build`와 `Graph::run`은 이제 페이로드가 없는 `Sample`(예약만 한 Bundle 포함)에 대해 `misconfig.input_shape` 코드의 `NeatError`를 발생시킵니다. 이러한 Bundle은 이전에는 필드 범위를 넘어 읽혔습니다. 이전에는 빈 `Sample`이 일반 `std::runtime_error`를 발생시켰고, PyNeat에서는 `RuntimeError`로 보고되었습니다. 대신 `NeatError`를 잡아 오류 코드를 확인하십시오.
 - 잘못된 추론 종료 단계 선택, 전처리 설정(모델 관리형 `Preproc`의 출력 데이터 유형 포함), 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와 팩터리 `SimaEncode`, `RTSPInput`, `HttpSource`, `MultipartJpegDemux`의 옵션은 이제 기존 검증 시점에 `NeatError`를 발생시킵니다. `normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. `Graph::load`는 크기가 홀수인 저장된 `VideoSender`를 `io.parse`로 거부합니다. Python에서 `RuntimeError` 또는 `ValueError`만 잡는 코드를 `pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오. C++에서는 이러한 오류를 `std::invalid_argument` 대신 `NeatError`로 잡고 `report().error_code`를 읽으십시오. [오류 코드 카탈로그](/reference/error-codes)를 참조하십시오.
 - C++ 및 Python의 `queue_depth` 기본값이 `-1`로 바뀌었습니다. 프리셋을 따르려면 설정하지 마세요. 4를 명시하면 `Realtime`의 2, `Reliable`의 8, 동기 실행의 1 대신 모두 4를 사용합니다. 깊이를 설정하지 않은 경우 분기 또는 이름이 지정된 입력이나 출력이 있는 비동기 그래프는 모든 출력이 공유하는 장치 기반 샘플 한도로 `Realtime` 4개(이전 6개), `Balanced` 6개, `Reliable` 10개(이전 6개)를 사용합니다. 이름 없는 단순 선형 그래프는 세그먼트별 한도를 유지합니다.
@@ -45,6 +45,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
+
+### 보관 중인 출력 {#v070-kept-outputs}
+
+- 보관 중인 출력이 다음 출력에 필요한 제로 복사 대여를 모두 차지하고 있으면, 이제 `Model::run`, `Model::Runner::run`, `Run::run`의 시간 초과가 이 원인과 해결 방법을 알려 줍니다. 텍스트는 `[runtime.pull]` 대신 `[resource.output_pool_exhausted]`로 시작하며, `PullError.code`도 같은 값입니다. 예외 유형은 바뀌지 않습니다. [결과 보관](/develop-apps/development-workflow/model#keep-results)을 참조하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

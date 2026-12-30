@@ -94,6 +94,9 @@ enum class RunPreset {
  * placement. Explicit CPU conversion remains available through `Tensor::cpu()`.
  * An explicit owned environment override also applies
  * to `Auto`, but never overrides an explicit per-run choice.
+ * If a queued output cannot be lent before the timeout, the `Run::pull()` overloads that
+ * take a `PullError` (Python `Run.pull_status()`) report `resource.output_pool_exhausted`,
+ * and `run()` carries that code in its timeout text. The other pulls return empty.
  * @ingroup pipeline
  */
 enum class OutputMemory {
@@ -140,7 +143,7 @@ struct RunAutoExportOptions {
 using GraphRunAutoExportOptions = RunAutoExportOptions;
 
 /**
- * @brief Per-Run runtime options. Passed to `Graph::build()` and `Model::run()`.
+ * @brief Per-Run runtime options. Passed to `Graph::build()`, `Graph::run()` and `Model::build()`.
  *
  * Most fields default to sensible values. The most commonly customized are `queue_depth`
  * (deeper for jittery sources, shallower for low latency) and `overflow_policy` (driven by
@@ -728,7 +731,10 @@ public:
    * @brief Pull the next output sample with a structured status return.
    * @param timeout_ms Wait up to this many ms; `-1` waits forever; `0` is non-blocking.
    * @param out  Filled with the next sample on `Ok`.
-   * @param err  Optional out-parameter populated on `Error` with a structured `PullError`.
+   * @param err  Optional out-parameter populated on `Error` with a structured `PullError`. On
+   *             `Timeout`, `code` and `message` name the cause when it is known:
+   *             `resource.output_pool_exhausted` means that kept zero-copy outputs hold the
+   *             loans the queued output needs. That output stays queued for a later pull.
    * @return `Ok`, `Timeout`, `Closed`, or `Error`.
    */
   PullStatus pull(int timeout_ms, Sample& out, PullError* err = nullptr);

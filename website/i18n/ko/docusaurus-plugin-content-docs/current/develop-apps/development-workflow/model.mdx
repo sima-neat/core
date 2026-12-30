@@ -291,6 +291,71 @@ Python에서는 입력 목록 또는 튜플을 전달합니다. `model.run([tens
 
 OpenCV 지원으로 빌드된 C++는 `model.run(std::vector<cv::Mat>{frame}, timeout_ms)`를 노출합니다. 예제에서 픽셀 형식 또는 메모리 소유권을 명시해야 하는 경우 명시적인 `Tensor::from_cv_mat(...)` 경로를 사용하십시오.
 
+### 결과 보관 {#keep-results}
+
+`model.run(...)`이 반환하는 텐서는 실행기의 출력 버퍼를 공유할 수 있습니다. DMA-BUF 출력과 Neat 자체 CPU 출력 풀에서 나온 출력이 여기에 해당합니다. 실행기가 한 번에 대여하는 결과 수는 제한되어 있으며, `queue_depth` + 2개입니다. YOLOv8s 같은 모델에서는 기본 옵션으로 6개입니다. 출력이 이미 독립적인 복사본인 모델에는 이 제한이 없습니다.
+
+결과의 모든 텐서와 그 매핑을 해제하면 해당 결과의 대여가 반환됩니다. 다음 결과에는 모든 텐서에 대한 여유 대여가 필요하므로, 보관 중인 결과의 텐서 하나만 해제하는 것으로는 부족할 수 있습니다. 여유 대여가 부족한 동안 다음 호출은 대기합니다. 시간 초과가 되면 `RuntimeError`(C++에서는 `std::runtime_error`)가 발생하며, 텍스트는 `[resource.output_pool_exhausted]`로 시작합니다. `timeout_ms=-1`이면 여유 대여가 충분해질 때까지 대기합니다.
+
+다음 호출 전에 각 결과를 해제하거나 복사본을 보관하십시오.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+std::vector<simaai::neat::TensorList> kept;
+for (const auto& tensor : tensors) {
+  simaai::neat::TensorList copies;
+  for (const auto& output : model.run(simaai::neat::TensorList{tensor}, /*timeout_ms=*/2000))
+    copies.push_back(output.clone());
+  kept.push_back(std::move(copies));
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+kept = []
+for tensor in tensors:
+    kept.append([t.clone() for t in model.run([tensor], timeout_ms=2000)])
+```
+
+</CodeTab>
+</CodeTabs>
+
+`clone()`은 항상 독립적인 복사본을 만듭니다. `cpu()`는 CPU가 이미 읽을 수 있는 텐서를 복사하지 않고 반환하므로, 그 텐서는 대여를 계속 보유합니다. Python에서 `Model.run`의 `copy` 인수는 입력에 적용됩니다.
+
+모든 호출에서 복사본을 받거나 한 번에 더 많은 결과를 대여하려면 실행기를 빌드하십시오.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.output_memory = simaai::neat::OutputMemory::Owned;  // or: options.queue_depth = 10;
+auto runner = model.build(simaai::neat::TensorList{tensor}, {}, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.output_memory = pyneat.OutputMemory.Owned  # or: options.queue_depth = 10
+runner = model.build([tensor], run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Owned`는 CPU 복사본을 반환하므로 DSP 배치가 필요한 출력에는 사용하지 마십시오. `queue_depth`를 늘리면 입력 큐와 엣지 큐도 깊어집니다. `model.run(...)`을 계속 사용하는 프로그램에서는 환경 변수 `SIMA_OUTPUT_MEMORY_DEFAULT=owned`를 설정하십시오. [그래프 실행](/develop-apps/development-workflow/pipeline)의 "DMA-BUF 출력 유지와 해제"를 참조하십시오.
+
+이 시간 초과가 발생하면 먼저 보관 중인 결과를 해제하십시오.
+
+- `model.run(...)`을 사용하는 경우 다시 호출하십시오. 다음 호출에서 새 실행기를 빌드합니다.
+- 직접 빌드한 실행기에서는 입력이 이미 접수되었으며, `run()`을 다시 호출하면 다른 입력이 제출됩니다. 다음 `run()` 전에 남아 있는 출력을 `pull()`로 모두 가져오십시오. 어떤 출력이 남아 있는지 알 수 없으면 실행기를 다시 빌드하십시오. 처리 대기 중인 입력이 정확히 하나이면 `pull()` 한 번으로 충분합니다.
+
 ## 여러 입력 및 배치와 함께 작업
 
 모델은 여러 입력 포트, 컴파일된 배치 크기 또는 둘 다를 가질 수 있습니다. 이러한 개념을 혼합하지 마십시오.

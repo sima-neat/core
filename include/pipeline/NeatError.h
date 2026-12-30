@@ -1,13 +1,13 @@
 /**
  * @file
  * @ingroup diagnostics
- * @brief NeatError — the framework's only exception type, carrying a structured GraphReport.
+ * @brief NeatError — the exception that carries structured framework diagnostics (a GraphReport).
  *
- * Every `Graph::build()`, `Model::run()`, `Run::push()`, etc. that fails throws `NeatError`.
- * The exception's `what()` string is human-readable; `.report()` returns the structured
+ * `Graph::build()`, `Model::run()`, `Run::push()`, etc. throw it for failures with a report. A
+ * timeout or a closed stream while waiting for output, and a pull error without a report, throw
+ * `std::runtime_error`. The `what()` string is human-readable; `.report()` returns the structured
  * `GraphReport` with `error_code`, `repro_note`, GStreamer bus messages, a diagnostic
- * `gst-launch-1.0` command when available (can be redacted), and DOT graph paths. Catch this
- * exception type to handle all framework failures uniformly.
+ * `gst-launch-1.0` command when available (can be redacted), and DOT graph paths.
  */
 #pragma once
 

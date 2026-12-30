@@ -291,6 +291,71 @@ result = model.run([tensor], timeout_ms=2000)
 
 У C++, з підтримкою OpenCV, також доступна функція `model.run(std::vector<cv::Mat>{frame}, timeout_ms)`. Використовуйте явну функцію `Tensor::from_cv_mat(...)`, коли в прикладі необхідно вказати формат пікселів або власність пам’яті.
 
+### Збереження результатів {#keep-results}
+
+Тензори, які повертає `model.run(...)`, можуть використовувати спільні вихідні буфери runner. Це стосується виходів DMA-BUF і виходів із власних пулів Neat у пам’яті CPU. Runner одночасно позичає обмежену кількість результатів: `queue_depth` + 2, тобто шість із типовими параметрами для такої моделі, як YOLOv8s. Для моделі, виходи якої вже є незалежними копіями, такого обмеження немає.
+
+Результат повертає свої позики, коли ви звільните всі його тензори та їхні відображення. Наступному результату потрібні вільні позики для всіх його тензорів, тому звільнити один тензор збереженого результату може бути недостатньо. Поки вільних позик бракує, наступний виклик чекає. Коли час очікування спливає, виникає `RuntimeError` (`std::runtime_error` у C++), текст якого починається з `[resource.output_pool_exhausted]`. Із `timeout_ms=-1` виклик чекає, доки вільних позик стане достатньо.
+
+Звільняйте кожен результат перед наступним викликом або зберігайте копії:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+std::vector<simaai::neat::TensorList> kept;
+for (const auto& tensor : tensors) {
+  simaai::neat::TensorList copies;
+  for (const auto& output : model.run(simaai::neat::TensorList{tensor}, /*timeout_ms=*/2000))
+    copies.push_back(output.clone());
+  kept.push_back(std::move(copies));
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+kept = []
+for tensor in tensors:
+    kept.append([t.clone() for t in model.run([tensor], timeout_ms=2000)])
+```
+
+</CodeTab>
+</CodeTabs>
+
+`clone()` завжди створює незалежну копію. `cpu()` повертає тензор, який CPU вже може прочитати, без копіювання, тому такий тензор зберігає свою позику. Аргумент `copy` методу `Model.run` у Python стосується входу.
+
+Щоб отримувати копії з кожного виклику або позичати більше результатів одночасно, зберіть runner:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.output_memory = simaai::neat::OutputMemory::Owned;  // or: options.queue_depth = 10;
+auto runner = model.build(simaai::neat::TensorList{tensor}, {}, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.output_memory = pyneat.OutputMemory.Owned  # or: options.queue_depth = 10
+runner = model.build([tensor], run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+`Owned` повертає копії в пам’яті CPU, тому не використовуйте його для виходів, які потрібно розмістити в пам’яті DSP. Більше значення `queue_depth` також поглиблює вхідні черги та черги ребер. Для програми, яка й далі використовує `model.run(...)`, задайте змінну середовища `SIMA_OUTPUT_MEMORY_DEFAULT=owned`. Див. «Утримання та звільнення виходів DMA-BUF» на сторінці [Запуск графа](/develop-apps/development-workflow/pipeline).
+
+Після такого спливу часу очікування спочатку звільніть збережені результати:
+
+- Якщо ви використовуєте `model.run(...)`, викличте його ще раз. Наступний виклик збере новий runner.
+- Якщо runner зібрали ви, вхід уже прийнято, а ще один `run()` подасть інший вхід. Перед наступним `run()` заберіть решту виходів за допомогою `pull()` або зберіть runner заново, якщо не можете визначити, які виходи залишилися. Якщо в обробці рівно один вхід, достатньо одного `pull()`.
+
 ## Робота з кількома входами та пакетами
 
 Модель може мати кілька вхідних портів, скомпільований розмір пакета або обидва ці параметри. Не слід змішувати ці поняття:

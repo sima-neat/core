@@ -824,6 +824,66 @@ def test_tensor_input_model_uses_quantize_frontend_contract():
     assert "neatkernelrunner" in model.backend_fragment(pyneat.ModelStage.Preprocess).lower()
 
 
+def test_kept_outputs_timeout_names_cause_and_copies_avoid_it(monkeypatch):
+  monkeypatch.delenv("SIMA_OUTPUT_MEMORY_DEFAULT", raising=False)
+  model = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
+  x = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), np.float32), copy=True)
+
+  kept = [model.run([x], timeout_ms=1000) for _ in range(6)]
+  with pytest.raises(RuntimeError) as error:
+    model.run([x], timeout_ms=1000)
+  assert not isinstance(error.value, pyneat.NeatError)
+  message = str(error.value)
+  assert message.startswith(f"[{pyneat.ERROR_OUTPUT_POOL_EXHAUSTED}] Run::run: "
+                            "timeout waiting for output (status=Timeout)")
+  for expected in ("output_window=6", "Tensor::clone()", "drain outstanding outputs"):
+    assert expected in message
+  kept.clear()
+
+  copies = [[t.clone() for t in model.run([x], timeout_ms=1000)] for _ in range(12)]
+  assert all(copies)
+
+  owned = pyneat.RunOptions()
+  owned.output_memory = pyneat.OutputMemory.Owned
+  runner = model.build([x], run_options=owned)
+  try:
+    kept = [runner.run([x], timeout_ms=1000) for _ in range(12)]
+    assert all(kept)
+  finally:
+    runner.close()
+
+
+def test_pull_status_names_kept_outputs_as_timeout_cause(monkeypatch):
+  monkeypatch.delenv("SIMA_OUTPUT_MEMORY_DEFAULT", raising=False)
+  model = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
+  x = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), np.float32), copy=True)
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input(model.input_appsrc_options(True)))
+  graph.add_graph(model.preprocess())
+  graph.add_graph(model.inference())
+  graph.add_graph(model.postprocess())
+  graph.add(pyneat.nodes.output())
+  run = graph.build([x])
+  kept = []
+  try:
+    for _ in range(6):
+      assert run.push([x])
+      status, sample, _ = run.pull_status(1000)
+      assert status == pyneat.PullStatus.Ok
+      kept.append(sample)
+    assert run.push([x])
+    status, sample, error = run.pull_status(1000)
+    assert status == pyneat.PullStatus.Timeout
+    assert error.code == pyneat.ERROR_OUTPUT_POOL_EXHAUSTED
+
+    sample = None
+    kept.clear()
+    status, sample, _ = run.pull_status(1000)
+    assert status == pyneat.PullStatus.Ok
+  finally:
+    run.close()
+
+
 @pytest.mark.parametrize("as_sample", [False, True])
 def test_tensor_input_model_unseeded_build_accepts_hwc(monkeypatch, as_sample):
   monkeypatch.setenv("SIMA_INPUTSTREAM_PREFLIGHT_RUN", "1")

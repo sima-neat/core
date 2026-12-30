@@ -19,6 +19,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.caps` ランタイム向けに GStreamer 交渉エラー | `misconfig.media_caps`または `misconfig.media_format` 形式が互換性がない場合に限る | メディアコードを処理します。保持します。 `misconfig.caps` これは、キャップのオーバーライドと隣接するノードのコントラクトに関するフレームワークの検証にのみ使用されます。 |
 | 各`gst_parse_launch`の失敗に対して、`build.parse_launch`を処理します。| プラグインが見つからない、プロパティが無効、またはパイプラインの構文エラーなど、`build.plugin_missing`、`build.property_invalid`、または`build.pipeline_syntax`などの具体的なエラーコードを処理します。| 分類されていないパーサーの失敗の場合は、`build.parse_launch`をフォールバックとして使用します。|
 | 伝播されたバス障害に対する`runtime.pull` | 根本原因コード（例：`misconfig.media_caps`、`io.rtsp_connection_failed`、または`resource.output_pool_exhausted`）| 根本原因コードを処理し、デフォルトのブランチを維持します。`runtime.pull`は、特定の原因がないローカルのプル障害に対するフォールバックとして残ります。|
+| 保持しているゼロコピー出力が原因で発生した、プルまたは `run()` のタイムアウトに対する `runtime.pull` | `PullError.code` とメッセージのプレフィックスの `resource.output_pool_exhausted` | 保持している出力を解放するか、コピーを保持します。ステータスは引き続き `PullStatus::Timeout` で、`run()` も引き続き `std::runtime_error`（Python では `RuntimeError`）を送出します。[結果を保持する](/develop-apps/development-workflow/model#keep-results)を参照してください。 |
 
 `Run::push` と `Run::try_push` は、入力の送信を明示的に拒否するときに `NeatError` を
 送出するようになりました。入力がない場合や個数が違う場合は `misconfig.input_shape`、
@@ -32,6 +33,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 `Run::run` と `Model::Runner::run` は、入力の検証と送信に同じコードを使います。
 たとえば `close_input()` の後に送信すると、より具体的な原因がなければ `runtime.push` の
 `NeatError` が発生します。タイムアウトを含め、出力を待っている間のエラーは変わりません。
+ただし、保持しているゼロコピー出力が原因のタイムアウトは `resource.output_pool_exhausted` になります。
 
 無効な推論終了ステージと前処理の設定では、従来と同じ検証時点で `NeatError` が発生します。
 ビデオグループ `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`、
@@ -177,7 +179,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | --- | --- | --- |
 | `resource.memory_allocation_failed` | デバイス固有の理由がないにもかかわらず、必要なメモリの割り当てに失敗しました。| ストリーム数、解像度、またはバッファリングを減らし、他のワークロードで使用されているメモリを解放してください。|
 | `resource.device_memory_exhausted` | デバイスの連続したDMA/CMAメモリが不足しています。| 同時ストリーム数、入力解像度、またはバッファの深さを減らしてください。|
-| `resource.output_pool_exhausted` | すべての出力バッファが使用中です。| ゼロコピー出力は速やかに解放するか、所有権のあるコピーを使用してください。|
+| `resource.output_pool_exhausted` | 出力バッファが使用中であるか、キュー内の出力を返すためのゼロコピー出力の貸し出し枠が不足しています。| ゼロコピー出力とそのマッピングを解放するか、所有権のあるコピーを使用してください。|
 | `resource.buffer_too_small` | バッファーのサイズが、宣言されたフレームまたはテンソルのペイロードよりも小さい。| 上流の次元とストライドを修正するか、必要なバイト数を割り当てる。|
 | `resource.disk_full` | 書き込みに失敗しました。これは、宛先に十分な空き容量がないために発生しました。| 空き容量を増やすか、別の宛先を選択してください。|
 

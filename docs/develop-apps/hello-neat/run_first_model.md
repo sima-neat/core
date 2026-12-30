@@ -141,6 +141,10 @@ outputs = model.run([tensor], timeout_ms=2000)
 </CodeTab>
 </CodeTabs>
 
+:::note Keep more than one result
+Output tensors can share the model's buffers. If your program keeps results from several `run(...)` calls, see [Keep results](/develop-apps/development-workflow/model#keep-results).
+:::
+
 ### 4. Read the detection count {#step-read}
 
 Because `decode_type` was set, the first output tensor contains decoded boxes. The BBOX tensor begins with a `uint32` detection count, so we read its first four bytes. The full wire format — per-box coordinates, scores, and classes — is covered in [Read Detection Boxes from Model Output](/tutorials/read-detection-boxes).

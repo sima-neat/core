@@ -19,6 +19,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 런타임 GStreamer 협상 오류, 또는 `misconfig.caps` 또는 `misconfig.media_format` (형식만 호환되지 않는 경우)에 대한 미디어 코드 처리 | `misconfig.media_caps` | 캡 오버라이드 및 인접 노드 계약의 프레임워크 검증에 대해서만 `misconfig.caps`를 유지합니다. |
 | 모든 `gst_parse_launch` 실패, 즉 `build.plugin_missing`, `build.property_invalid` 또는 `build.pipeline_syntax` 오류에 대해 `build.parse_launch`를 사용합니다. | 특정 빌드 코드를 처리합니다. 분류되지 않은 파서 오류의 경우 `build.parse_launch`를 기본값으로 사용합니다. | |
 | 전파된 버스 오류에 대한 `runtime.pull` | 근본 원인 코드(예: `misconfig.media_caps`, `io.rtsp_connection_failed` 또는 `resource.output_pool_exhausted`) | 근본 원인 코드를 처리하고 기본 분기를 유지합니다. `runtime.pull`은 특정 원인이 없는 로컬 풀 오류에 대한 대체 방법으로 유지됩니다. |
+| 보관 중인 제로 복사 출력으로 인한 풀 또는 `run()` 시간 초과에 대한 `runtime.pull` | `PullError.code`와 메시지 접두사의 `resource.output_pool_exhausted` | 보관 중인 출력을 해제하거나 복사본을 보관합니다. 상태는 여전히 `PullStatus::Timeout`이고, `run()`은 여전히 `std::runtime_error`(Python에서는 `RuntimeError`)를 발생시킵니다. [결과 보관](/develop-apps/development-workflow/model#keep-results)을 참조하십시오. |
 
 `Run::push`와 `Run::try_push`에서 입력 제출을 명시적으로 거부하면 이제 `NeatError`가 발생합니다.
 입력이 없거나 개수가 잘못된 경우 `misconfig.input_shape`를, 입력 경계가 없거나 모호한 경우
@@ -31,6 +32,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 `Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 코드를 사용합니다.
 예를 들어 `close_input()` 이후에 제출하면, 더 구체적인 원인이 없을 때 `runtime.push` 코드의
 `NeatError`가 발생합니다. 시간 초과를 포함하여 출력을 기다리는 동안의 오류는 바뀌지 않습니다.
+단, 보관 중인 제로 복사 출력으로 인한 시간 초과에는 이제 `resource.output_pool_exhausted`가 표시됩니다.
 
 잘못된 추론 종료 단계 및 전처리 설정은 이전과 같은 검증 시점에 `NeatError`를 발생시킵니다.
 비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와
@@ -176,7 +178,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 | --- | --- | --- |
 | `resource.memory_allocation_failed` | 특정 장치와 관련된 원인 없이 필요한 메모리 할당에 실패했습니다. | 스트림 수, 해상도 또는 버퍼링을 줄이고 다른 작업에서 사용하는 메모리를 확보하십시오. |
 | `resource.device_memory_exhausted` | 장치 DMA/CMA 메모리가 부족합니다. | 동시에 실행되는 스트림 수, 입력 해상도 또는 버퍼 깊이를 줄이십시오. |
-| `resource.output_pool_exhausted` | 모든 출력 버퍼가 사용 중입니다. | 제로 복사 출력 버퍼를 즉시 해제하거나 소유된 복사본을 사용하십시오. |
+| `resource.output_pool_exhausted` | 출력 버퍼가 사용 중이거나, 큐에 있는 출력을 반환하기 위한 제로 복사 출력 대여가 부족합니다. | 제로 복사 출력과 그 매핑을 해제하거나 소유된 복사본을 사용하십시오. |
 | `resource.buffer_too_small` | 버퍼의 크기가 선언된 프레임 또는 텐서 페이로드보다 작습니다. | 상위 수준의 차원과 스트라이드를 수정하거나, 필요한 바이트 수를 할당하십시오. |
 | `resource.disk_full` | 대상 위치에 사용 가능한 여유 공간이 부족하여 쓰기 작업이 실패했습니다. | 여유 공간을 확보하거나 다른 대상 위치를 선택하십시오. |
 

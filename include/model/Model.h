@@ -824,10 +824,16 @@ public:
    * and only push/pull. Use this for unit tests, single-image inference, batch processing, or
    * Python frame loops where rebuilding every frame would be expensive.
    *
+   * Results can share the Runner's output buffers, so kept results can stop a later call. To keep
+   * them, store `Tensor::clone()` copies, or use `build(run_opt)` with `OutputMemory::Owned` or a
+   * larger `queue_depth`.
+   *
    * @param inputs     Input tensors (one per ingress port).
    * @param timeout_ms Maximum wait for the result, in milliseconds; `-1` waits forever.
    * @return The output tensor list.
-   * @throws NeatError on build failure or pull timeout/error.
+   * @throws NeatError on build failure and on a terminal pipeline error.
+   * @throws std::runtime_error when the wait for the output times out; the text starts with
+   *         `[resource.output_pool_exhausted]` when kept results hold the output back.
    */
   simaai::neat::TensorList run(const simaai::neat::TensorList& inputs, int timeout_ms = -1);
   /// One-shot inference with full `Sample` inputs.
