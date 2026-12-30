@@ -958,8 +958,13 @@ struct GenAIServer::Impl {
   }
 
   bool remove_model(const std::string& served_name) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    return registry.erase(served_name) > 0U;
+    // Unload the model after unlocking, as release_models does, so other calls are not held up.
+    decltype(registry)::node_type removed;
+    {
+      std::lock_guard<std::mutex> lock(registry_mutex);
+      removed = registry.extract(served_name);
+    }
+    return !removed.empty();
   }
 
   std::vector<std::string> model_names() const {

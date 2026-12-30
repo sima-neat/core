@@ -3,6 +3,7 @@ import errno
 import json
 import os
 import socket
+import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,8 @@ from pathlib import Path
 import numpy as np
 import pyneat
 import pytest
+
+from test_genai_graph_release_gil import _ticks_during
 
 
 _MODEL_ENV = "SIMA_TEST_LLIMA_TEXT_MODEL"
@@ -687,6 +690,39 @@ def test_genai_server_constructor_is_llima_backed():
     with pytest.raises(ValueError, match="non-empty served name"):
       server.add_model(Path("/unused-model-path"), "", model_options)
     server.stop()
+
+
+def test_genai_server_add_and_remove_model_release_gil():
+  model_dir = _text_model_dir()
+  server = pyneat.GenAIServer()
+  assert _ticks_during(lambda: server.add_model(model_dir, "llm")) > 0
+  assert _ticks_during(lambda: server.remove_model("llm")) > 0
+
+
+def test_genai_server_lists_models_while_one_unloads():
+  server = pyneat.GenAIServer()
+  server.add_model(_text_model_dir(), "llm")
+  answered = []
+  done = threading.Event()
+
+  def list_models():
+    while not done.is_set():
+      server.model_names()
+      answered.append(time.monotonic())
+
+  lister = threading.Thread(target=list_models)
+  lister.start()
+  try:
+    start = time.monotonic()
+    assert server.remove_model("llm")
+    end = time.monotonic()
+  finally:
+    done.set()
+    lister.join()
+  # model_names() keeps answering while the model unloads, without waiting for it.
+  times = [start, *(t for t in answered if start < t < end), end]
+  longest_wait = max(later - earlier for earlier, later in zip(times, times[1:]))
+  assert longest_wait < (end - start) / 2, (longest_wait, end - start)
 
 
 def test_genai_server_start_reports_port_in_use():

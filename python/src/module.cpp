@@ -2967,9 +2967,10 @@ NB_MODULE(_pyneat_core, m) {
       });
 
   nb::class_<simaai::neat::genai::VisionLanguageModel>(m, "VisionLanguageModel")
-      .def(nb::init<std::filesystem::path>(), "model_dir"_a)
+      .def(nb::init<std::filesystem::path>(), "model_dir"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("accepts_audio", &simaai::neat::genai::VisionLanguageModel::accepts_audio)
       .def("accepts_image", &simaai::neat::genai::VisionLanguageModel::accepts_image)
       .def("model_id", &simaai::neat::genai::VisionLanguageModel::model_id)
@@ -3015,9 +3016,10 @@ NB_MODULE(_pyneat_core, m) {
            "request"_a);
 
   nb::class_<simaai::neat::genai::GenAIModel>(m, "GenAIModel")
-      .def(nb::init<std::filesystem::path>(), "model_dir"_a)
+      .def(nb::init<std::filesystem::path>(), "model_dir"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("task", &simaai::neat::genai::GenAIModel::task)
       .def("accepts_text", &simaai::neat::genai::GenAIModel::accepts_text)
       .def("accepts_image", &simaai::neat::genai::GenAIModel::accepts_image)
@@ -3057,20 +3059,22 @@ NB_MODULE(_pyneat_core, m) {
           [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir) {
             return server.add_model(model_dir);
           },
-          "model_dir"_a)
+          "model_dir"_a, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "add_model",
           [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
              const std::string& served_name) { return server.add_model(model_dir, served_name); },
-          "model_dir"_a, "served_name"_a)
+          "model_dir"_a, "served_name"_a, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "add_model",
           [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
              const std::string& served_name, simaai::neat::genai::GenAIModelOptions model_options) {
             return server.add_model(model_dir, served_name, model_options);
           },
-          "model_dir"_a, "served_name"_a, "model_options"_a)
-      .def("remove_model", &simaai::neat::genai::GenAIServer::remove_model, "served_name"_a)
+          "model_dir"_a, "served_name"_a, "model_options"_a,
+          nb::call_guard<nb::gil_scoped_release>())
+      .def("remove_model", &simaai::neat::genai::GenAIServer::remove_model, "served_name"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("model_names", &simaai::neat::genai::GenAIServer::model_names)
       .def("cache_count", &simaai::neat::genai::GenAIServer::cache_count, "served_name"_a)
       .def("remove_cache", &simaai::neat::genai::GenAIServer::remove_cache, "served_name"_a,
@@ -4018,19 +4022,23 @@ NB_MODULE(_pyneat_core, m) {
           "input"_a, "options"_a = RunOptions{}, "copy"_a = false, "layout"_a = nb::none(),
           "image_format"_a = nb::none())
       .def("run_rtsp", &Graph::run_rtsp, "options"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("validate",
-           static_cast<GraphReport (Graph::*)(const ValidateOptions&) const>(&Graph::validate),
-           "options"_a = ValidateOptions{})
+      .def(
+          "validate",
+          [](const Graph& self, ValidateOptions options) { return self.validate(options); },
+          "options"_a = ValidateOptions{}, nb::call_guard<nb::gil_scoped_release>())
 #if defined(SIMA_WITH_OPENCV)
       .def("validate", &validate_python_input, "options"_a, "input"_a.none(),
            "Validate a push graph with one packed HW/HWC tensor in a list or tuple.")
 #endif
       .def("add_output_tensor", &Graph::add_output_tensor,
            "options"_a = simaai::neat::OutputTensorOptions{}, nb::rv_policy::reference_internal)
-      .def("describe", [](const Graph& self) { return self.describe(); })
-      .def("describe_backend", &Graph::describe_backend, "insert_boundaries"_a = false)
+      .def(
+          "describe", [](const Graph& self) { return self.describe(); },
+          nb::call_guard<nb::gil_scoped_release>())
+      .def("describe_backend", &Graph::describe_backend, "insert_boundaries"_a = false,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("save", &Graph::save, "path"_a)
-      .def_static("load", &Graph::load, "path"_a)
+      .def_static("load", &Graph::load, "path"_a, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("last_pipeline", &Graph::last_pipeline);
 
   nb::class_<simaai::neat::OutputSpec>(m, "OutputSpec")
