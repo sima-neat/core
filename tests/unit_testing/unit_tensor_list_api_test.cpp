@@ -61,4 +61,23 @@ RUN_TEST("unit_tensor_list_api_test", ([] {
            require(single_roundtrip.size() == 1, "single tensor roundtrip should have size 1");
            require(single_roundtrip[0].route.memory_index == a.route.memory_index,
                    "single tensor memory index should roundtrip");
+           require(&require_single_tensor(single_sample) == &single_sample.tensors.front(),
+                   "require_single_tensor should return the one tensor of a TensorSet");
+           std::string refusal;
+           try {
+             (void)require_single_tensor(sample);
+           } catch (const std::exception& e) {
+             refusal = e.what();
+           }
+           require_contains(refusal, "expected exactly one tensor, got 2",
+                            "require_single_tensor(const Sample&) should refuse two tensors");
+           Sample copy = sample;
+           refusal.clear();
+           try {
+             (void)require_single_tensor(copy);
+           } catch (const std::exception& e) {
+             refusal = e.what();
+           }
+           require_contains(refusal, "expected exactly one tensor, got 2",
+                            "require_single_tensor(Sample&) should refuse two tensors");
          }));
