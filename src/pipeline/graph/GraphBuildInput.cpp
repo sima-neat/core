@@ -832,7 +832,7 @@ void maybe_compile_build_result_contracts(BuildResult* build_result,
                                           const InputContract& ingress_contract,
                                           const SampleSpec& ingress_spec,
                                           const std::optional<Sample>& ingress_sample,
-                                          const char* where) {
+                                          bool copy_input, const char* where) {
   if (!build_result || !nodes) {
     return;
   }
@@ -854,6 +854,7 @@ void maybe_compile_build_result_contracts(BuildResult* build_result,
   spec.fps_den = ingress_spec.fps_d;
   compile_input.ingress.ingress_spec = spec;
   compile_input.ingress.ingress_sample = ingress_sample;
+  compile_input.ingress.copy_input = copy_input;
   session_build_compile_contracts(build_result, *nodes, compile_input, where, nodes);
 }
 
@@ -1903,7 +1904,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   session_build_configure_output_storage(br, build_nodes, opt, opt.compatible_output_names);
   maybe_compile_build_result_contracts(
       &br, &build_nodes, sess_opt, input_contract_from_input(sample), seed_spec,
-      contract_compile_sample_from_input(sample), "Graph::build(input)");
+      contract_compile_sample_from_input(sample), opt.copy_input, "Graph::build(input)");
   InputStreamOptions stream_opt = opt;
   stream_opt.class_map_window = br.class_map_window;
   // Execution and output ownership are independent: a completed frame may

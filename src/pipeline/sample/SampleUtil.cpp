@@ -1794,7 +1794,27 @@ bool attach_tensor_set_meta_from_packed_tensors(GstBuffer* buffer, const TensorL
     }
     return false;
   }
-  return attach_tensor_set_meta_from_descriptor_view_impl(buffer, descriptor, err);
+  if (!attach_tensor_set_meta_from_descriptor_view_impl(buffer, descriptor, err)) {
+    return false;
+  }
+  // Public inputs are bound by tensor position. An entry covers the tensor's whole share of the
+  // parent, which is larger than the descriptor for a tessellated tensor.
+  std::vector<simaai::gst::TensorBufferPhysicalBinding> bindings;
+  bindings.reserve(descriptor.tensors.size());
+  for (std::size_t i = 0; i < descriptor.tensors.size(); ++i) {
+    const auto begin = static_cast<std::uint64_t>(descriptor.tensors[i].byte_offset);
+    const auto end = i + 1U < descriptor.tensors.size()
+                         ? static_cast<std::uint64_t>(descriptor.tensors[i + 1U].byte_offset)
+                         : static_cast<std::uint64_t>(gst_buffer_get_size(buffer));
+    if (end <= begin) {
+      if (err) {
+        *err = "tensor-set packed parent is smaller than its descriptors";
+      }
+      return false;
+    }
+    bindings.push_back({descriptor.tensors[i].memory_index, begin, end - begin});
+  }
+  return simaai::gst::tensor_buffer_attach_physical_bindings(buffer, bindings, err);
 }
 
 bool build_packed_tensor_set_backing(const Sample& bundle, const std::string& parent_segment_name,
@@ -3248,10 +3268,11 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
                                       tensor.storage &&
                                       (tensor.storage->kind == StorageKind::CpuOwned ||
                                        tensor.storage->kind == StorageKind::CpuExternal);
-        if (dense_cpu_tensor && !tensor.is_contiguous()) {
-          // The generic tensor adapter copies a flat byte span. Use the existing
-          // logical materializer for strided CPU views, exactly as for a tensor list.
-          // This replaces that copy; it does not add a second payload allocation.
+        const bool copied_view = !allow_zero_copy && direct_spec.kind == SampleMediaKind::Tensor &&
+                                 tensor.is_dense() && !tensor.semantic.tess;
+        if ((dense_cpu_tensor || copied_view) && !tensor.is_contiguous()) {
+          // The generic tensor adapter copies a flat byte span. Materialize a strided view
+          // instead, exactly as for a tensor list; this replaces that copy.
           if (!build_materialized_tensor_set_backing(bundle, &sample_buf, &sample_caps,
                                                      &direct_err)) {
             if (err)

@@ -26,6 +26,9 @@ struct InputContractFacts {
   std::optional<OutputSpec> ingress_spec;
   std::optional<Sample> ingress_sample;
   std::vector<std::string> preprocess_meta_fields;
+  /// The Run copies pushed input (`RunOptions.advanced.copy_input`); a copied tensor arrives
+  /// tightly packed.
+  bool copy_input = false;
 };
 
 struct PreprocessMetaFacts {

@@ -580,6 +580,7 @@ set(UNIT_TESTS
   unit_model_preproc_normalize_off_quantize_regression_test
   unit_resnet50_mla_handoff_segment_test
   unit_cast_fanout_contract_test
+  unit_cast_public_input_binding_test
   unit_mla_boundary_output_contract_test
   unit_detess_rank2_contract_test
   unit_processcvu_v2_mpk_encoding_test

@@ -791,7 +791,7 @@ replaces a model's dequantize or cast postprocess with that node, which reads th
 MLA scores through the producer's strided view; the `Model` constructor rejects any
 other postprocess.
 
-Standalone `Cast` compiles typed views into a canonical `cast` request checked by Kernels. Logical identities, strides and tensor-relative offsets remain explicit. Semantic compilation reconciles ordered MLA input ports before packing; rendering preserves the checked contracts. Execution capacity defaults to four asynchronously and one synchronously, with separate output carriers for retention. Subset or reordered TensorSets use parent-retaining metadata envelopes without changing the held publication or payload.
+Standalone `Cast` compiles typed views into a canonical `cast` request checked by Kernels. Logical identities, strides and tensor-relative offsets remain explicit. At graph ingress, each tensor is bound by its pushed position through the frame's physical binding table, and each output tensor has its own carrier. Semantic compilation reconciles ordered MLA input ports before packing; rendering preserves the checked contracts. Execution capacity defaults to four asynchronously and one synchronously, with separate output carriers for retention. Subset or reordered TensorSets use parent-retaining metadata envelopes without changing the held publication or payload.
 
 #### Typed image frontends and multi-plane publication
 

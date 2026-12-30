@@ -1,3 +1,4 @@
+#include "gst/GstInit.h"
 #include "nodes/sima/Cast.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -6,6 +7,7 @@
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "pipeline/internal/TerminalOutputContractQuery.h"
 #include "pipeline/internal/TensorMath.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -43,6 +45,9 @@ simaai::neat::Tensor make_bf16_head(int logical_index, const std::vector<int64_t
 RUN_TEST(
     "unit_cast_fanout_contract_test", ([] {
       using namespace simaai::neat;
+      gst_init_once();
+      require(simaai::gst::tensor_buffer_register_meta(),
+              "TensorBuffer metadata registration failed");
 
       {
         auto strided = make_bf16_head(0, {1, 2, 2}, 4, "strided");
@@ -59,14 +64,14 @@ RUN_TEST(
                 "strided Cast compile");
         const auto& cvu = *contracts.stages.front().transport->processcvu_payload;
         require(cvu.input_tensors.front().descriptor().layout_kind == SIMA_EV_LAYOUT_STRIDED &&
-                    cvu.input_tensors.front().descriptor().storage.addr == 4 &&
-                    cvu.input_tensors.front().descriptor().layout.strided.strides_bytes[1] == 8 &&
-                    cvu.output_tensors.front().descriptor().storage.addr == 8 &&
-                    cvu.output_tensors.front().descriptor().layout.strided.strides_bytes[1] == 16,
-                "Cast descriptor lost strided offsets");
+                    cvu.input_tensors.front().descriptor().storage.addr == 0 &&
+                    cvu.input_tensors.front().descriptor().layout.strided.strides_bytes[1] == 4 &&
+                    cvu.output_tensors.front().descriptor().storage.addr == 0 &&
+                    cvu.output_tensors.front().descriptor().layout.strided.strides_bytes[1] == 8,
+                "Cast descriptor must describe the compacted pushed view");
         const auto& runtime = contracts.stages.front().transport->runtime_contract;
-        require(runtime.physical_inputs.front().size_bytes >= 16 &&
-                    runtime.physical_outputs.front().size_bytes >= 32 &&
+        require(runtime.physical_inputs.front().size_bytes == 8 &&
+                    runtime.physical_outputs.front().size_bytes == 16 &&
                     runtime.input_bindings.size() == 1,
                 "Cast allocation ignores addressed strided extent");
         const auto manifest = render_manifest_from_compiled_contracts(contracts, seed, &diag);
@@ -142,25 +147,29 @@ RUN_TEST(
                   runtime.logical_outputs[0].dtype == "FP32",
               "Cast should convert the first BF16 head to FP32 bytes and dtype");
       require(runtime.logical_outputs[1].logical_index == 1 &&
-                  runtime.logical_outputs[1].byte_offset == 64 &&
+                  runtime.logical_outputs[1].byte_offset == 0 &&
                   runtime.logical_outputs[1].size_bytes == 32U,
               "Cast should preserve logical ordering and double the second head byte facts");
       require(runtime.logical_outputs[2].logical_index == 2 &&
-                  runtime.logical_outputs[2].byte_offset == 96 &&
+                  runtime.logical_outputs[2].byte_offset == 0 &&
                   runtime.logical_outputs[2].size_bytes == 16U,
               "Cast should preserve the third logical head");
       require(runtime.logical_outputs[3].logical_index == 3 &&
-                  runtime.logical_outputs[3].byte_offset == 112 &&
+                  runtime.logical_outputs[3].byte_offset == 0 &&
                   runtime.logical_outputs[3].size_bytes == 80U,
               "Cast should preserve the fourth logical head");
       require(runtime.logical_outputs[4].logical_index == 4 &&
-                  runtime.logical_outputs[4].byte_offset == 192 &&
+                  runtime.logical_outputs[4].byte_offset == 0 &&
                   runtime.logical_outputs[4].size_bytes == 40U,
               "Cast should preserve the fifth logical head");
       require(runtime.logical_outputs[5].logical_index == 5 &&
-                  runtime.logical_outputs[5].byte_offset == 232 &&
+                  runtime.logical_outputs[5].byte_offset == 0 &&
                   runtime.logical_outputs[5].size_bytes == 24U,
               "Cast should preserve the sixth logical head");
+      require(runtime.physical_outputs.size() == 6U, "Cast should publish one carrier per head");
+      for (std::size_t i = 0; i < 6U; ++i)
+        require(runtime.logical_outputs[i].physical_index == static_cast<int>(i),
+                "Cast should place each head in its own carrier");
       require(runtime.output_order.size() == 6U,
               "Cast should publish output ordering for every logical output");
     }));

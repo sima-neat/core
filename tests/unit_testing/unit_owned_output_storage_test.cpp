@@ -793,6 +793,13 @@ void exercise_packed_sibling_reentry() {
                 descriptor.tensors[1].stride_bytes == second.strides_bytes &&
                 descriptor.tensors[1].shape == second.shape,
             "packed sibling descriptor lost identity, shared parent, offset or size");
+    TensorBufferPhysicalBinding head{}, tail{};
+    require(tensor_buffer_physical_binding_at(buffer, 0, &head, &error) &&
+                tensor_buffer_physical_binding_at(buffer, 1, &tail, &error) &&
+                head.memory_index == 0 && head.byte_offset == 0 &&
+                head.size_bytes == second_offset && tail.memory_index == 0 &&
+                tail.byte_offset == second_offset && tail.size_bytes == 4,
+            "packed sibling re-entry has no binding per pushed position: " + error);
     const auto decoded =
         sample_from_gst_envelope(sample, "packed sibling re-entry", false, nullptr);
     require(decoded.tensors.size() == 2 && decoded.tensors[0].dtype == first.dtype &&

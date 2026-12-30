@@ -1,8 +1,10 @@
 #include <simaai/scheduler/client/stage.h>
 #include "builder/NodeContractProvider.h"
 #include "nodes/sima/Preproc.h"
+#include "gst/GstInit.h"
 #include "nodes/sima/Cast.h"
 #include "pipeline/Tensor.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
@@ -455,6 +457,8 @@ void verify_cast_mla_boundary_preserves_carrier_requirements() {
     physical.source_byte_offset = 0;
     physical.address_source = PhysicalAddressSource::DirectCarrierSpan;
   }
+  gst_init_once();
+  require(simaai::gst::tensor_buffer_register_meta(), "TensorBuffer metadata registration failed");
   TensorList tensors;
   const auto backing = make_cpu_owned_storage(360);
   for (int index = 0; index < 2; ++index) {
@@ -465,9 +469,10 @@ void verify_cast_mla_boundary_preserves_carrier_requirements() {
     tensor.storage = backing;
     tensor.route.logical_index = tensor.route.route_slot = index;
     tensor.route.physical_index = tensor.route.memory_index = 0;
+    tensor.byte_offset = index ? 120 : 0;
     tensor.route.physical_byte_offset = index ? 120 : 0;
-    tensor.route.name = tensor.route.backend_name = tensor.route.segment_name =
-        "cast_" + std::to_string(index);
+    tensor.route.name = tensor.route.backend_name = "head_" + std::to_string(index);
+    tensor.route.segment_name = "cast_" + std::to_string(index);
     tensors.push_back(std::move(tensor));
   }
   ContractCompileInput input;
@@ -476,12 +481,19 @@ void verify_cast_mla_boundary_preserves_carrier_requirements() {
   const auto public_cast = nodes::Cast(CastOptions{.direction = CastDirection::Fp32ToBf16});
   const auto standalone = compile_node_contracts({public_cast}, input, &diagnostics);
   require(diagnostics.errors.empty() && standalone.stages.front().transport &&
-              standalone.stages.front().transport->runtime_contract.physical_outputs.size() == 1,
-          "public Cast fixture must begin with its supported packed carrier");
+              standalone.stages.front().transport->runtime_contract.physical_outputs.size() == 2,
+          "public Cast publishes one carrier per ingress tensor");
   const auto routed = compile_node_contracts({public_cast, consumer_node}, input, &diagnostics);
   require(diagnostics.errors.empty() && routed.stages.front().transport &&
               routed.stages.front().transport->runtime_contract.physical_outputs.size() == 2,
           "semantic compilation must reconcile distinct MLA ports before rendering");
+  for (std::size_t port = 0; port < 2; ++port) {
+    const auto& reconciled = routed.stages.front().transport->runtime_contract;
+    require(reconciled.physical_outputs[port].segment_name == "cast_" + std::to_string(port) &&
+                reconciled.physical_outputs[port].required_alignment_bytes == (128U << port) &&
+                reconciled.logical_outputs[port].logical_name == "head_" + std::to_string(port),
+            "semantic compilation must give each Cast output its MLA port name and alignment");
+  }
   auto routed_manifest = render_manifest_from_compiled_contracts(routed, input, &diagnostics);
   require(routed_manifest && diagnostics.errors.empty(),
           "public Cast/MLA contract must render without layout repair: " +
