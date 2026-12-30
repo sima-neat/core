@@ -89,6 +89,37 @@ void contracts() {
     o.shorter_side = 10;
     nodes::Resize(o);
   });
+  {
+    ResizeOptions o;
+    o.width = o.height = 8;
+    o.fit = ResizeFit::Cover;
+    o.stretch_width = 10;
+    o.stretch_height = 12;
+    auto node = nodes::Resize(o);
+    auto& p = preproc(node);
+    const auto output = p.output_spec(input());
+    CompiledNodeContract compiled;
+    std::string error;
+    require(p.compile_node_contract({}, &compiled, &error), "stretch Cover compilation: " + error);
+    const auto& payload = compiled.processcvu->payload;
+    require(payload.resize_mode == ResizeMode::Crop && payload.stretch_width == 10 &&
+                payload.stretch_height == 12 && !payload.shorter_side && output.width == 8 &&
+                output.height == 8,
+            "Cover lost its stretch size or final output contract");
+    require(!std::holds_alternative<rt::Error>(lower::PreprocFrameAdapter::check_policy(payload)),
+            "stretch Cover failed canonical adapter admission");
+  }
+  for (int fault = 0; fault < 4; ++fault)
+    rejects([fault] {
+      ResizeOptions o;
+      o.width = o.height = 8;
+      o.fit = fault == 0 ? ResizeFit::Stretch : fault == 1 ? ResizeFit::Contain : ResizeFit::Cover;
+      o.stretch_width = 10;
+      o.stretch_height = fault == 3 ? 0 : 12;
+      if (fault == 2)
+        o.shorter_side = 10;
+      nodes::Resize(o);
+    });
 
   {
     ColorConvertOptions options;

@@ -2383,14 +2383,18 @@ auto detr_geometry_heads(BoxDecodeType type) {
   return heads;
 }
 
-void crop_source_geometry() {
+// A stretch crop maps through unequal axis scales: 640x480 -> 256x256, crop at (16, 16).
+void crop_source_geometry(bool stretch) {
   PreprocOptions options;
   options.set_input_shape({480, 640, 3});
   options.input_img_type = options.output_img_type = "RGB";
   options.set_output_shape({224, 224, 3});
   options.scaled_width = options.scaled_height = 224;
   options.resize_mode = ResizeMode::Crop;
-  options.shorter_side = 256;
+  if (stretch)
+    options.stretch_width = options.stretch_height = 256;
+  else
+    options.shorter_side = 256;
   options.output_dtype = "BF16";
   options.tessellate = false;
   options.single_output_handoff = true;
@@ -2409,9 +2413,10 @@ void crop_source_geometry() {
       const double upstream_scale = prior ? 2. : 1.;
       const double upstream_x = prior_crop ? 160. : 0.;
       const double upstream_y = prior_crop ? 120. : prior_letterbox ? -120. : 0.;
-      const double scale_x = upstream_scale * (640. / 341);
+      const double virtual_width = stretch ? 256 : 341, crop_x = stretch ? 16 : 58;
+      const double scale_x = upstream_scale * (640. / virtual_width);
       const double scale_y = upstream_scale * (480. / 256);
-      const double offset_x = upstream_scale * (58 * (640. / 341)) + upstream_x;
+      const double offset_x = upstream_scale * (crop_x * (640. / virtual_width)) + upstream_x;
       const double offset_y = upstream_scale * 30. + upstream_y;
       context.ingress.ingress_sample.reset();
       if (prior) {
@@ -3409,6 +3414,57 @@ void oriented_letterbox_rounding(BoxDecodeType type) {
             "a stretch decoded as oriented boxes");
   }
 }
+// The declared 192x108 capacity gives a square stretch unequal scales; a square frame does not.
+void oriented_stretch_crop_capacity(BoxDecodeType type) {
+  auto heads = source(type, 2);
+  heads.payload.decode_type_option = BoxDecodeTypeOption::GroupedByRoleLogit;
+  heads.payload.nms_iou_threshold = 0;
+  for (int channels : {type == BoxDecodeType::YoloV8Obb ? 64 : 4, 2, 1})
+    for (int side : {8, 4, 2})
+      input(heads, side, side, channels, "FP32");
+  heads = roi_heads(std::move(heads));
+  PreprocOptions options;
+  options.set_input_shape({108, 192, 3});
+  options.input_img_type = options.output_img_type = "RGB";
+  options.set_output_shape({64, 64, 3});
+  options.scaled_width = options.scaled_height = 64;
+  options.resize_mode = ResizeMode::Crop;
+  options.stretch_width = options.stretch_height = 80;
+  options.output_dtype = "BF16";
+  options.tessellate = false;
+  options.single_output_handoff = true;
+  CompiledNodeContract preproc;
+  std::string error;
+  require(Preproc(options).compile_node_contract({}, &preproc, &error), error.c_str());
+  ContractCompileInput context;
+  context.upstream_preprocess = &preproc.processcvu.value();
+  const auto admitted = compile_boxdecode_kernel(heads, context, {64, 64, 0, 0, ResizeMode::Crop});
+  test::OperationProbe executor;
+  require(!executor.prepare(admitted.recipe->members[0].executable),
+          "stretch crop OBB preparation");
+  auto resolve = admitted.recipe->resolver_factories.front().instantiate();
+  const auto select = [&](int width, int height) {
+    const double x = width / 80., y = height / 80.;
+    RoiFrame published;
+    published.original_width = width;
+    published.original_height = height;
+    published.canvas = 64;
+    published.mode = "crop";
+    published.primary = {0, 0, width, height};
+    published.placed = {0, 0, 64, 64};
+    published.affine = {x, 0., 8. * x, 0., y, 8. * y};
+    const auto carrier = roi_carrier(published);
+    const std::array<GstBuffer*, 1> carriers{carrier.get()};
+    return resolve(executor.preparer(), carriers);
+  };
+  require(std::holds_alternative<c::PreparedSelection>(select(96, 96)),
+          "a square frame was refused because of the input capacity");
+  require(is_error(select(192, 108), "equal authoritative affine scales"),
+          "a stretch crop with unequal scales decoded as oriented boxes");
+  // 96x97 differs by less than one model pixel across the crop.
+  require(std::holds_alternative<c::PreparedSelection>(select(96, 97)),
+          "scales within one model pixel were refused");
+}
 void linear_metadata_contracts() {
   require(boxdecode_linear_storage({1, 4, 8, 6}, {}, "NCHW", 4)->stride_bytes ==
               std::vector<std::int64_t>{24, 4, 192},
@@ -3538,6 +3594,8 @@ int main(int argc, char** argv) {
     oriented_source_geometry();
     oriented_letterbox_rounding(BoxDecodeType::YoloV8Obb);
     oriented_letterbox_rounding(BoxDecodeType::YoloV26Obb);
+    oriented_stretch_crop_capacity(BoxDecodeType::YoloV8Obb);
+    oriented_stretch_crop_capacity(BoxDecodeType::YoloV26Obb);
     oriented_publication_sample_bridge();
     linear_metadata_contracts();
     focal_query_contract();
@@ -3552,7 +3610,8 @@ int main(int argc, char** argv) {
     detr_padded_numerical_publication();
     focal_numerical_publication();
     focal_numerical_publication(true);
-    crop_source_geometry();
+    crop_source_geometry(false);
+    crop_source_geometry(true);
     composed_frontend_detection_geometry();
     families();
     oriented_contract_and_execution();

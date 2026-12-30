@@ -6158,6 +6158,8 @@ initialize_preproc_payload_from_options_local(const ::simaai::neat::PreprocOptio
   payload.channel_stddev.assign(opt.channel_stddev.begin(), opt.channel_stddev.end());
   payload.resize_mode = opt.resize_mode;
   payload.shorter_side = opt.shorter_side;
+  payload.stretch_width = opt.stretch_width;
+  payload.stretch_height = opt.stretch_height;
   payload.rescale_factor = opt.rescale_factor;
   payload.quantization_step = opt.quantization_step;
   payload.color_conversion_placement = opt.color_conversion_placement;

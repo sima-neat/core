@@ -1032,6 +1032,9 @@ void write_resize_json(std::ostream& oss, const ResizeSpec& spec) {
     oss << ",\"interpolation\":" << enum_int(*spec.interpolation);
   if (spec.shorter_side)
     oss << ",\"shorter_side\":" << *spec.shorter_side;
+  if (spec.stretch_width != 0 || spec.stretch_height != 0)
+    oss << ",\"stretch_width\":" << spec.stretch_width
+        << ",\"stretch_height\":" << spec.stretch_height;
   oss << "}";
 }
 
@@ -1056,6 +1059,8 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
     }
   }
   spec.shorter_side = optional_field<int>(obj, "shorter_side", true);
+  spec.stretch_width = size_field(obj, "stretch_width", spec.stretch_width);
+  spec.stretch_height = size_field(obj, "stretch_height", spec.stretch_height);
   return spec;
 }
 

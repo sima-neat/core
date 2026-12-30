@@ -1082,6 +1082,47 @@ RUN_TEST(
         }
         require(rejected, "invalid shorter_side changed meaning during graph load");
       }
+      for (const bool stretch : {false, true}) {
+        auto crop = typed_options;
+        auto& resize = crop["model_fragments"][0]["model_options"]["preprocess"]["resize"];
+        resize["mode"] = 2;
+        if (stretch) {
+          resize["stretch_width"] = 256;
+          resize["stretch_height"] = 257;
+        }
+        const auto path = tmp_json_path("graph_io_stretch_crop.json");
+        write_text(path, crop.dump());
+        const auto roundtrip = tmp_json_path("graph_io_stretch_crop_roundtrip.json");
+        Graph::load(path).save(roundtrip);
+        const auto restored = nlohmann::json::parse(read_text(roundtrip));
+        const auto& actual =
+            restored["model_fragments"][0]["model_options"]["preprocess"]["resize"];
+        require(stretch ? actual["stretch_width"] == 256 && actual["stretch_height"] == 257
+                        : !actual.contains("stretch_width") && !actual.contains("stretch_height"),
+                "stretch crop graph round trip changed its size or default");
+      }
+      for (const auto& [field, invalid] :
+           std::vector<std::pair<const char*, nlohmann::json>>{{"stretch_width", -1},
+                                                               {"stretch_width", 1.5},
+                                                               {"stretch_height", "256"},
+                                                               {"stretch_height", true},
+                                                               {"stretch_height", 0}}) {
+        auto malformed = typed_options;
+        auto& resize = malformed["model_fragments"][0]["model_options"]["preprocess"]["resize"];
+        resize["mode"] = 2;
+        resize["stretch_width"] = 256;
+        resize["stretch_height"] = 256;
+        resize[field] = invalid;
+        const auto path = tmp_json_path("graph_io_bad_stretch_crop.json");
+        write_text(path, malformed.dump());
+        bool rejected = false;
+        try {
+          (void)Graph::load(path);
+        } catch (const std::exception& error) {
+          rejected = std::string(error.what()).find(field) != std::string::npos;
+        }
+        require(rejected, "invalid stretch size changed meaning during graph load");
+      }
       // A SAM decoder's multimask_output survives save/load; true stays implicit.
       const auto decoder = sima_test::make_model_archive_fixture(
           "graph_io_edgetam_options",

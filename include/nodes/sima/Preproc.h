@@ -124,6 +124,9 @@ struct PreprocOptions {
   /// Camera matrix and range of YUYV input, for example `usb_camera_info(...).color`.
   /// Required for YUYV input and rejected for any other input format.
   std::optional<ImageColorOptions> input_color;
+  /// Crop only: stretch both axes to this size before center cropping. Excludes shorter_side.
+  int stretch_width = 0;
+  int stretch_height = 0;
 
   /// Replace the input image shape (H, W, C).
   void set_input_shape(std::vector<int> shape) {

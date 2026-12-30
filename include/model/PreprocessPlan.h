@@ -112,9 +112,12 @@ struct ResizeSpec {
   std::optional<ResizeInterpolation> interpolation;
   /// Resize the shorter source axis before center cropping. Crop only; absent means cover.
   std::optional<int> shorter_side;
-  /// Image placement on the canvas. Valid only with `mode == Letterbox`. Last, so existing
-  /// positional initializers keep their meaning.
+  /// Image placement on the canvas. Valid only with `mode == Letterbox`.
   LetterboxPlacement placement = LetterboxPlacement::Center;
+  /// Stretch both axes to this size before center cropping; the crop is the model input.
+  /// Crop only; set both or leave both 0. Excludes shorter_side.
+  int stretch_width = 0;
+  int stretch_height = 0;
 };
 
 /// Color-format conversion parameters.

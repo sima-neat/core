@@ -633,6 +633,14 @@ RUN_TEST(
       require(cover_key != short_key &&
                   short_key != internal::model_stage_options_cache_identity(crop),
               "shorter-side geometry reused an incompatible cached Model stage");
+      crop.preprocess.resize.shorter_side.reset();
+      crop.preprocess.resize.stretch_width = crop.preprocess.resize.stretch_height = 256;
+      const auto stretch_key = internal::model_stage_options_cache_identity(crop);
+      crop.preprocess.resize.stretch_height = 257;
+      require(stretch_key != internal::model_stage_options_cache_identity(defaults) &&
+                  stretch_key != cover_key && stretch_key != short_key &&
+                  stretch_key != internal::model_stage_options_cache_identity(crop),
+              "stretch crop geometry reused an incompatible cached Model stage");
       Model::Options typed_nearest = defaults, legacy_nearest = defaults;
       typed_nearest.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
       legacy_nearest.preprocess.resize.scaling_type = "NEAREST";

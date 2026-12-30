@@ -190,3 +190,32 @@ def test_center_crop_typed_options_and_optional_reset():
         for invalid in ("256", 256.5):
             with pytest.raises(TypeError):
                 options.shorter_side = invalid
+
+
+def test_stretch_crop_typed_options():
+    model = pyneat.ModelOptions()
+    raw = pyneat.PreprocOptions()
+    standalone = pyneat.ResizeOptions()
+    for options in (model.preprocess.resize, raw, standalone):
+        assert options.stretch_width == 0 and options.stretch_height == 0
+        options.stretch_width = 256
+        options.stretch_height = 257
+        assert (options.stretch_width, options.stretch_height) == (256, 257)
+        options.stretch_width = options.stretch_height = 0
+        assert options.stretch_width == 0 and options.stretch_height == 0
+        for invalid in ("256", 256.5):
+            with pytest.raises(TypeError):
+                options.stretch_width = invalid
+            with pytest.raises(TypeError):
+                options.stretch_height = invalid
+    standalone.width = standalone.height = 224
+    standalone.fit = pyneat.ResizeFit.Cover
+    standalone.stretch_width = standalone.stretch_height = 256
+    assert pyneat.nodes.resize(standalone) is not None
+    standalone.fit = pyneat.ResizeFit.Contain
+    with pytest.raises(Exception, match="stretch_width"):
+        pyneat.nodes.resize(standalone)
+    standalone.fit = pyneat.ResizeFit.Cover
+    standalone.shorter_side = 256
+    with pytest.raises(Exception, match="stretch_width"):
+        pyneat.nodes.resize(standalone)

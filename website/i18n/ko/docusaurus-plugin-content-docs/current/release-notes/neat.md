@@ -12,7 +12,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 호환성에 영향을 주는 변경 {#v070-breaking}
 
 - 이제 모델 또는 그래프 옵션이나 `SIMA_PROCESSCVU_RUN_TARGET`에 인식할 수 없는 ProcessCVU 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. 잘못된 값을 `AUTO`, `CPU` 또는 `DSP`로 바꾸십시오.
-- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
+- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ResizeSpec`, `ResizeOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - `SimaBEVPoolPlanOptions::format`의 기본값은 `V2`로, `SimaBEVPoolOptions::plan_format`의 기본값은 새 `SimaBEVPoolPlanFormat::Auto`로 바뀌었습니다(C++와 PyNeat 모두). 기본 `SimaBEVPoolPlan`에는 풀의 컨텍스트 채널 수인 `context_channels`가 필요합니다. 0.6.2의 계획을 유지하려면 `format = V1`을 설정하세요. `Auto` 풀은 연결된 `SimaBEVPoolPlan` 또는 `Graph::build`에 전달한 계획의 형식을 쓰고, 둘 다 없으면 `V2`를 씁니다. 계획과 다른 `plan_format`을 가진 풀은 이제 `Graph::build`가 두 형식을 모두 밝히며 `misconfig.kernel_request`로 실패합니다(이전에는 첫 프레임에서 `infra.accelerator_execution_failed`로 실패했습니다). `plan_format = V1`로 설정한 풀에서 계획의 `format`을 기본값으로 둔 경우에도 이렇게 실패합니다. 풀을 `Auto`로 두거나 계획에도 `format = V1`을 설정하세요. 0.6.2 기본값을 그대로 두고 입력 없이 `Graph::build`를 호출한 뒤 저장된 V1 계획을 push하는 앱은 이제 그 push에서 실패합니다. 풀에 `plan_format = V1`을 설정하세요. BF16 입력이면 계획에 `input_dtype = TensorDType::BFloat16`도 설정하세요. `V2` 계획은 EV74 캐시를 바이트 단위로 산정하지만 `V1` 계획은 그렇지 않으며, 각 합은 계획의 점 순서를 따르므로 BF16 `bev`의 바이트가 `V1`과 다를 수 있습니다.
 - `dtype`을 명시하지 않으면 이제 `Tensor.from_list`에서 정수를 `Int32`로 변환하는 동안 오버플로가 발생할 때 `ValueError`가 발생합니다. 표시된 인덱스를 확인하여 값을 수정하거나 값을 정확히 유지할 수 있는 지원 데이터 유형을 선택하세요.
@@ -45,6 +45,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
+
+### 전처리 {#v070-preproc}
+
+- 중앙 자르기에서 `preprocess.resize.stretch_width`와 `stretch_height`를 사용할 수 있습니다. torchvision의 `Resize((height, width), antialias=False)` 다음에 `CenterCrop`을 적용하는 것처럼, MPK 크기로 자르기 전에 프레임을 고정 크기로 늘입니다. 프레임은 중간 이미지 없이 한 번만 샘플링됩니다. `PreprocOptions`와 `ResizeFit::Cover`를 사용하는 `ResizeOptions`도 같은 필드를 받습니다. [중앙 자르기](/reference/nodes/preproc#center-crop)를 참조하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

@@ -45,6 +45,9 @@ struct ResizeOptions {
   std::string element_name;
   /// Cover only: resize shorter axis to this size before center cropping.
   std::optional<int> shorter_side;
+  /// Cover only: stretch both axes to this size before center cropping. Excludes shorter_side.
+  int stretch_width = 0;
+  int stretch_height = 0;
 };
 
 /// Color conversion preserves the fixed geometry negotiated for this run.

@@ -6,7 +6,7 @@ namespace simaai::neat {
 enum class ResizeMode {
   Stretch = 0,   ///< Anisotropic scale to fit; aspect ratio not preserved.
   Letterbox = 1, ///< Scale to fit while preserving aspect; pad the rest with `pad_value`.
-  Crop = 2,      ///< Center-crop to the target shape after isotropic scale.
+  Crop = 2,      ///< Center-crop to the target shape after a cover, shorter-side or stretch scale.
 };
 
 /// Sampling algorithm shared by Model preprocessing and standalone Resize.
