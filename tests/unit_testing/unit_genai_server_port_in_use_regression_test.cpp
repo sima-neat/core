@@ -91,8 +91,8 @@ void stop_right_after_start_returns() {
   }
 }
 
-// Once start() returns the server must already accept connections, and serve() must refuse to
-// run a second listener on the same object.
+// Once start() returns the server must already accept connections, and serve() and a second
+// start() must refuse to run a second listener on the same object.
 void started_server_accepts_connections_and_rejects_serve() {
   GenAIServerOptions options;
   options.host = "127.0.0.1";
@@ -110,6 +110,15 @@ void started_server_accepts_connections_and_rejects_serve() {
     require_contains(e.what(), "already running", "unexpected serve() error");
   }
   require(threw, "serve() on a started server must throw std::runtime_error");
+
+  threw = false;
+  try {
+    server.start();
+  } catch (const std::runtime_error& e) {
+    threw = true;
+    require_contains(e.what(), "already started", "unexpected start() error");
+  }
+  require(threw, "start() on a started server must throw std::runtime_error");
   server.stop();
 }
 

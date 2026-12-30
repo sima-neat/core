@@ -67,6 +67,16 @@ def test_video_rate_drops_only():
   assert "drop-only=true" in graph.describe_backend()
 
 
+def test_video_track_select_defaults_to_video_pad_0():
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.video_track_select())
+  assert graph.describe_backend().endswith(".video_0")
+
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.video_track_select(video_pad_index=1))
+  assert graph.describe_backend().endswith(".video_1")
+
+
 def test_camera_input_options_roundtrip():
   opt = pyneat.CameraInputOptions()
   assert opt.width == 1920
