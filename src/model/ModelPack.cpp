@@ -3549,9 +3549,32 @@ void ModelPack::ensure_dmabuf_execution_plan() const {
                              ": " + compiled.report.detail);
   }
 
+  if (!isolated_ingress_inputs_.empty()) {
+    std::vector<pipeline_internal::sima::static_contract::ValueId> isolated;
+    for (const auto& name : isolated_ingress_inputs_) {
+      const auto found = compiled.plan->model_input(name);
+      if (!found)
+        throw std::runtime_error("ModelPack: no public input '" + name + "' to isolate");
+      isolated.push_back(*found);
+    }
+    std::string error;
+    auto physical = pipeline_internal::sima::static_contract::PhysicalExecutionLowerer::lower(
+        *compiled.plan, &error, isolated);
+    if (!physical)
+      throw std::runtime_error("ModelPack: per-input ingress lowering failed: " + error);
+    compiled.physical_plan = std::move(physical);
+    compiled.source_digest =
+        pipeline_internal::dmabuf_source_digest(*compiled.plan, *compiled.physical_plan);
+  }
   dmabuf_fragment_source_ = std::make_shared<const ModelFragmentPlanSource>(
       ModelFragmentPlanSource{std::move(*compiled.plan), std::move(*compiled.physical_plan),
                               mpk_contract_, std::move(compiled.source_digest)});
+}
+
+void ModelPack::set_isolated_ingress_inputs(std::vector<std::string> input_names) {
+  if (dmabuf_fragment_source_ && input_names != isolated_ingress_inputs_)
+    throw std::logic_error("ModelPack: isolate inputs before preparing the execution plan");
+  isolated_ingress_inputs_ = std::move(input_names);
 }
 
 void ModelPack::prepare_for_execution() const {
@@ -3737,7 +3760,8 @@ std::vector<std::shared_ptr<Node>> ModelPack::to_nodes(ModelStage stage) const {
 }
 
 CompiledProcessCvuContract
-ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options) const {
+ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options,
+                                                  const std::string& input_name) const {
   prepare_for_execution();
   if (!options.model_managed_contract || !dmabuf_fragment_source_) {
     throw std::runtime_error(
@@ -3750,9 +3774,17 @@ ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options)
           envelope);
   std::vector<pipeline_internal::sima::static_contract::PhysicalCommandId> absorbed;
   std::string projection_error;
+  std::optional<pipeline_internal::sima::static_contract::ValueId> selected;
+  if (!input_name.empty()) {
+    selected = dmabuf_fragment_source_->execution.model_input(input_name);
+    if (!selected || std::find(isolated_ingress_inputs_.begin(), isolated_ingress_inputs_.end(),
+                               input_name) == isolated_ingress_inputs_.end())
+      throw std::runtime_error("ModelPack: input '" + input_name +
+                               "' is not lowered for its own preprocessing");
+  }
   if (!pipeline_internal::sima::static_contract::project_model_managed_preproc_contract(
           dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical, &compiled,
-          &absorbed, &projection_error)) {
+          &absorbed, &projection_error, selected)) {
     throw std::runtime_error("ModelPack: model-managed graph-200 ingress projection failed: " +
                              projection_error);
   }

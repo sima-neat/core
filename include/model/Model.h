@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 
 #include <optional>
@@ -482,6 +483,23 @@ public:
      * `false`.
      */
     bool multimask_output = true;
+
+    /**
+     * @brief Image preprocessing for individual inputs of a multi-input model, keyed by input
+     * name (the names `graph().inputs()` returns).
+     *
+     * A listed input takes an image and is resized, color-converted and normalized as its entry
+     * says, to that input's size. Every other input takes a tensor matching `input_specs()`.
+     * Inputs are still passed as one `TensorList` in `input_specs()` order; `push()`, `try_push()`
+     * and `run()` prepare them before they return, also when `overflow_policy` then drops the
+     * frame. They throw if one input, or the group of tensor inputs, takes longer than 10 seconds;
+     * `timeout_ms` does not change that limit. Empty (default): `preprocess` applies to the whole
+     * model. The constructor throws `NeatError` for an unknown name, an input that cannot take an
+     * image, image settings in `preprocess` as well, BoxDecode with more than one image input, or a
+     * letterboxed class map of the frame size with more than one.
+     */
+    using PreprocessByInput = std::map<std::string, PreprocessOptions>;
+    PreprocessByInput preprocess_by_input;
   };
 
   /**

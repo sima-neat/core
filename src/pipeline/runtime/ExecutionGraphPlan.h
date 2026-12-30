@@ -90,6 +90,8 @@ struct FragmentBoundaryHints {
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
   bool tensor_mode = false;
   bool bundled_fan_in = false;
+  // Model::Options::preprocess_by_input lists inputs; the route takes its inputs directly.
+  bool image_ingress = false;
 };
 
 struct FragmentPlan {

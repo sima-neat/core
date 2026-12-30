@@ -148,6 +148,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 | 전체 모델 경로 | `Model model(path, opt); graph.add(model);` | 프로덕션 파이프라인에 권장됩니다. 모델 아카이브와 경로 플래너는 정확한 전처리 그래프 계열과 텐서 전달 방식을 결정합니다. |
 | 독립 실행형 단계 | `stages::Preproc(images, model)` | 이는 간단한 테스트, 전처리 디버깅 또는 MLA를 수동으로 입력하는 데 유용합니다. |
 | ROI 목록 단계 | `stages::Preproc(images, model, rois)` | 각 출력이 하나 이상의 소스 이미지에 대한 런타임 창에서 생성되어야 할 때 사용합니다. |
+| 다중 입력 모델의 한 입력 | `opt.preprocess_by_input["image"] = image_opts; Model model(path, opt);` | 지정한 각 입력은 자체 Preproc를 사용하고, 나머지 입력은 텐서를 받습니다. [다중 입력 모델의 한 입력 전처리](/develop-apps/development-workflow/model#preprocess-one-input-of-a-multi-input-model)를 참조하십시오. |
 | 수동 노드 | `nodes::Preproc(PreprocOptions{...})` | 고급 그래프 작성 기능만 제공합니다. 모델 아카이브가 있는 경우 모델에서 관리하는 방식으로 구성하는 것이 좋습니다. |
 
 ## API 인터페이스
@@ -196,7 +197,7 @@ pyneat.stages.preproc(
 
 ## 모델 전처리 옵션
 
-이러한 옵션들은 애플리케이션 코드에서 사용자에게 보여줄 때 우선적으로 사용해야 하는 설정입니다.
+이러한 옵션들은 애플리케이션 코드에서 사용자에게 보여줄 때 우선적으로 사용해야 하는 설정입니다. 다중 입력 모델에서는 `opt.preprocess_by_input[name]` 항목에 설정한 같은 필드가 해당 입력에만 적용됩니다.
 
 ### 크기 조정 및 화면 비율 {#resize-and-aspect-ratio}
 

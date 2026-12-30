@@ -31,6 +31,7 @@
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/internal/PreprocTensor.h"
 #include "pipeline/internal/RenderedMlaContractQuery.h"
 #include "pipeline/internal/SelectedStageBoundary.h"
 #include "pipeline/internal/InputRouteProcessor.h"
@@ -49,6 +50,7 @@
 #include "pipeline/internal/sima/BoxDecodeStaticContractExtractor.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
+#include "pipeline/internal/sima/static_contract/DmabufPlanContractProjection.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
@@ -76,6 +78,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -340,6 +343,13 @@ find_pre_mla_processcvu_stage(const internal::ModelPack& pack,
 PreprocOptions make_preproc_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
     const std::string& element_name, const std::string& upstream_name, bool sync);
+const std::string& image_ingress_name(const internal::PreprocessPlannerResult& plan);
+InputOptions image_ingress_input_options(const internal::PreprocessPlannerResult& plan,
+                                         const PreprocOptions& preproc);
+std::vector<std::shared_ptr<Node>>
+build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>& input_names,
+                              std::vector<std::size_t>* inputs,
+                              std::map<std::string, std::size_t>* outputs);
 QuantOptions make_quant_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
     const std::string& element_name, bool sync, const internal::OrderedRouteOp* route_op = nullptr,
@@ -2067,6 +2077,12 @@ std::vector<std::string> make_unique_endpoint_names(std::vector<std::string> nam
   return names;
 }
 
+// The input names of Graph::inputs(), in input order.
+std::vector<std::string> public_ingress_names(const internal::SessionRoutePlan& route) {
+  return make_unique_endpoint_names(
+      ingress_names_from_contracts(normalized_ingress_contracts(route)), "ifm");
+}
+
 std::vector<std::string> egress_names_from_contracts(const internal::SessionRoutePlan& route_plan) {
   const std::vector<internal::EgressTensorContract>* contracts = &route_plan.egress_contracts;
   std::vector<internal::EgressTensorContract> single;
@@ -2784,6 +2800,19 @@ Graph build_ingress_branch_graph(const Model& model, const internal::PreprocessP
   return branch;
 }
 
+// Runs one input branch on one frame; the first frame starts the branch.
+Sample run_branch_frame(Graph& branch, Run& runner, Sample sample) {
+  if (!runner) {
+    RunOptions options;
+    options.preset = RunPreset::Reliable;
+    options.queue_depth = 1;
+    options.overflow_policy = OverflowPolicy::Block;
+    options.output_memory = OutputMemory::ZeroCopy;
+    runner = branch.build_seeded_internal(Sample{sample}, RunMode::Sync, options);
+  }
+  return runner.run(Sample{std::move(sample)}, 10000);
+}
+
 Sample run_ingress_branch(Graph& branch, Run& runner,
                           const internal::IngressTensorContract& ingress, Sample sample,
                           const char* where) {
@@ -2812,15 +2841,7 @@ Sample run_ingress_branch(Graph& branch, Run& runner,
     }
   }
 
-  RunOptions branch_run_opt;
-  branch_run_opt.preset = RunPreset::Reliable;
-  branch_run_opt.queue_depth = 1;
-  branch_run_opt.overflow_policy = OverflowPolicy::Block;
-  branch_run_opt.output_memory = OutputMemory::ZeroCopy;
-  if (!runner) {
-    runner = branch.build_seeded_internal(Sample{sample}, RunMode::Sync, branch_run_opt);
-  }
-  Sample out = runner.run(Sample{std::move(sample)}, 10000);
+  Sample out = run_branch_frame(branch, runner, std::move(sample));
   if (out.size() != 1U) {
     std::ostringstream oss;
     oss << (where ? where : "Model ingress") << ": expected exactly one branch output for ingress["
@@ -3400,6 +3421,92 @@ make_direct_mla_fallback_ingress_contract(const internal::PreprocessPlannerResul
   return ingress;
 }
 
+[[noreturn]] void refuse_mixed_images(const char* where) {
+  throw_model_error(error_codes::kInputShape,
+                    std::string(where) +
+                        ": this model mixes image and tensor inputs; pass a TensorList in "
+                        "input_specs() order, making each image with Tensor::from_cv_mat.");
+}
+
+// Where the MLA reads one prepared model input. Inputs that the model packs together have the
+// same mla_input and follow each other in it.
+struct MlaInputSlot {
+  std::size_t input = 0;
+  std::size_t mla_input = 0;
+  bool direct = false; // no transform between the model input and the MLA
+  std::uint64_t offset = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t mla_input_bytes = 0;
+};
+
+// One slot per model input, in the order that the MLA session binds its input tensors: the inputs
+// with no transform in input order, then the others in the order of the MLA inputs.
+std::vector<MlaInputSlot> mla_input_slots(const Model& model,
+                                          const std::vector<std::string>& input_names) {
+  namespace sc = pipeline_internal::sima::static_contract;
+  const auto& pack = internal::ModelAccess::pack(model);
+  pack.prepare_for_execution();
+  const auto& plan = pack.fragment_plan_source()->execution;
+  const auto ports = plan.backend_ports(0U, sc::BackendPortDirection::Input);
+  const auto refuse = [&](std::size_t input) {
+    throw_model_error(error_codes::kPipelineShape,
+                      "Model: preprocess_by_input does not support how this model passes input '" +
+                          make_unique_endpoint_names(input_names, "ifm")[input] + "' to the MLA.");
+  };
+  std::vector<MlaInputSlot> slots;
+  for (std::size_t i = 0; i < input_names.size(); ++i) {
+    const auto binding_of = [&](sc::ValueId id) -> const sc::StorageBinding& {
+      const auto* value = plan.value(id);
+      if (!value || !value->storage_binding || !plan.carrier(value->storage_binding->carrier_id))
+        refuse(i);
+      return *value->storage_binding;
+    };
+    // Follow the input's own transforms to the storage that the MLA reads.
+    auto id = plan.model_input(input_names[i]);
+    auto port = ports.end();
+    while (id) {
+      const auto carrier = binding_of(*id).carrier_id;
+      port = std::find_if(ports.begin(), ports.end(), [&](const auto& candidate) {
+        return binding_of(candidate.value_id).carrier_id == carrier;
+      });
+      if (port != ports.end())
+        break;
+      const auto next = std::find_if(plan.ops().begin(), plan.ops().end(), [&](const auto& op) {
+        return std::find(op.inputs.begin(), op.inputs.end(), *id) != op.inputs.end();
+      });
+      id = next != plan.ops().end() && next->outputs.size() == 1U
+               ? std::optional(next->outputs.front())
+               : std::nullopt;
+    }
+    if (!id)
+      refuse(i);
+    const auto& binding = binding_of(*id);
+    // The session binds the MLA's own inputs, which its program can list in another order.
+    slots.push_back({i, port->logical_index(), id == plan.model_input(input_names[i]),
+                     binding.byte_offset, binding.physical_span,
+                     plan.carrier(binding.carrier_id)->required_bytes});
+  }
+  std::sort(slots.begin(), slots.end(), [](const auto& left, const auto& right) {
+    const auto key = [](const auto& slot) {
+      return std::tuple(!slot.direct, slot.direct ? slot.input : slot.mla_input, slot.offset);
+    };
+    return key(left) < key(right);
+  });
+  const bool packed = slots.front().mla_input == slots.back().mla_input;
+  std::uint64_t end = 0U;
+  for (std::size_t k = 0; k < slots.size(); ++k) {
+    // Either every input has an MLA input of its own, or one MLA input holds them all. The parts
+    // of a packed batch are interleaved, so they do not follow each other.
+    const bool first = k == 0U || !packed;
+    // The session selects a direct input by its model input index, and the others by position.
+    if (slots[k].offset != (first ? 0U : end) || (slots[k].direct && slots[k].input != k) ||
+        (!packed && k > 0U && slots[k].mla_input == slots[k - 1U].mla_input))
+      refuse(slots[k].input);
+    end = slots[k].offset + slots[k].bytes;
+  }
+  return slots;
+}
+
 class ModelIngressRouteProcessor final : public pipeline_internal::InputRouteProcessor {
 public:
   ModelIngressRouteProcessor(Model model, internal::PreprocessPlannerResult plan,
@@ -3412,8 +3519,9 @@ public:
         joined_packed_segment_name_(main_route_joined_input_segment_name(model_)),
         consumer_keeps_distinct_physical_inputs_(
             main_session_consumer_keeps_distinct_physical_inputs(model_)),
-        is_fan_in_route_(plan_uses_bundled_fan_in(plan_)),
-        direct_tensor_set_ingress_(plan_uses_direct_mla_tensor_set_ingress(plan_)) {
+        mixed_(internal::ModelAccess::has_image_ingress(model_)),
+        is_fan_in_route_(!mixed_ && plan_uses_bundled_fan_in(plan_)),
+        direct_tensor_set_ingress_(!mixed_ && plan_uses_direct_mla_tensor_set_ingress(plan_)) {
     if (direct_tensor_set_ingress_ && ingress_contracts_.empty()) {
       ingress_contracts_.push_back(
           make_direct_mla_fallback_ingress_contract(plan_, joined_packed_segment_name_));
@@ -3446,7 +3554,9 @@ public:
         }
       }
     }
-    if (!uses_direct_tensor_set_route()) {
+    if (mixed_) {
+      build_mixed_branches();
+    } else if (!uses_direct_tensor_set_route()) {
       // Legacy multi-ingress: spin up per-ingress branch sessions. The
       // bundled-appsrc fan-in path skips branch_sessions entirely; the
       // user's tensors flow directly through Run::push → InputStream's
@@ -3495,6 +3605,8 @@ public:
   }
 
   void validate_images(const std::vector<cv::Mat>& inputs, const char* where) const override {
+    if (mixed_)
+      refuse_mixed_images(where);
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "image inputs");
     // The user-facing Preproc source contract, not the MLA resize output, owns
     // these limits. Check every member before the caller converts even the first.
@@ -3542,6 +3654,9 @@ public:
 
   Sample seed_tensors(const TensorList& inputs, const char* where) const override {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "ingress inputs");
+    if (mixed_) {
+      return process_mixed_tensors(inputs, where);
+    }
     if (uses_direct_tensor_set_route()) {
       // Bundled fan-in and direct-MLA/QMLA ingress both stamp ingress identity
       // and emit a TensorSet sample. No branch-session run, no clone, no join.
@@ -3562,6 +3677,11 @@ public:
   }
 
   Sample seed_samples(const Sample& inputs, const char* where) const override {
+    if (mixed_) {
+      Sample seed = seed_tensors(mixed_tensors_from_samples(inputs, where), where);
+      propagate_mixed_identity(inputs, &seed);
+      return seed;
+    }
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
       validate_sample_attributes(inputs.front(), where);
@@ -3584,6 +3704,8 @@ public:
   }
 
   Sample process_tensors(const TensorList& inputs, const char* where) const override {
+    if (mixed_)
+      return process_mixed_tensors(inputs, where);
     if (uses_direct_tensor_set_route()) {
       return build_fan_in_sample(inputs, where);
     }
@@ -3602,6 +3724,11 @@ public:
   }
 
   Sample process_samples(const Sample& inputs, const char* where) const override {
+    if (mixed_) {
+      Sample processed = process_mixed_tensors(mixed_tensors_from_samples(inputs, where), where);
+      propagate_mixed_identity(inputs, &processed);
+      return processed;
+    }
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
       validate_sample_attributes(inputs.front(), where);
@@ -3889,10 +4016,303 @@ private:
   }
 
   void reset_branch_runners() const {
-    for (auto& runner : branch_runners_) {
-      runner.close();
+    // One Run that fails to close must not leave the others running.
+    std::exception_ptr failure;
+    const auto reset = [&](Run& runner) {
+      try {
+        runner.close();
+      } catch (...) {
+        failure = std::current_exception();
+      }
       runner = Run{};
+    };
+    for (auto& runner : branch_runners_)
+      reset(runner);
+    reset(remainder_runner_);
+    if (failure)
+      std::rethrow_exception(failure);
+  }
+
+  // preprocess_by_input: one Preproc branch per listed input, and one branch running the
+  // model's fused transforms for the other inputs; the outputs are joined for the MLA.
+  void build_mixed_branches() {
+    branch_graphs_.resize(ingress_contracts_.size());
+    branch_runners_.resize(ingress_contracts_.size());
+    image_source_options_.resize(ingress_contracts_.size());
+    const auto names = ingress_names_from_contracts(ingress_contracts_);
+    mla_slots_ = mla_input_slots(model_, names);
+    const auto model_options = internal::ModelAccess::options(model_);
+    const auto graph_options = route_options_from_model_route_options(route_opt_, &model_options);
+    // The route plan may know nothing about an input that no stage prepares; the MLA's plan does.
+    const auto& execution = internal::ModelAccess::pack(model_).fragment_plan_source()->execution;
+    for (const auto& slot : mla_slots_) {
+      const auto id = execution.model_input(names[slot.input]);
+      const auto* value = slot.direct && id ? execution.value(*id) : nullptr;
+      if (!value || !value->logical_dtype || !value->logical_shape)
+        continue;
+      ingress_contracts_[slot.input].dtype = upper_copy(*value->logical_dtype);
+      ingress_contracts_[slot.input].logical_shape = *value->logical_shape;
     }
+    for (std::size_t i = 0; i < ingress_contracts_.size(); ++i) {
+      const auto* plan = internal::ModelAccess::image_ingress_plan(model_, i);
+      if (!plan)
+        continue;
+      const std::string stage = "preproc_" + std::to_string(i);
+      PreprocOptions preproc = internal::ModelAccess::image_ingress_preproc(model_, i);
+      preproc.element_name = stage;
+      preproc.node_name = stage;
+      InputOptions source = image_ingress_input_options(*plan, preproc);
+      preproc.upstream_name = source.buffer_name;
+      image_source_options_[i] = source;
+      Graph branch(graph_options);
+      branch.add(simaai::neat::nodes::Input(std::move(source)));
+      branch.add(simaai::neat::nodes::Preproc(std::move(preproc)));
+      branch.add(simaai::neat::nodes::Output());
+      branch_graphs_[i] = std::move(branch);
+    }
+    auto nodes =
+        build_remainder_ingress_nodes(model_, names, &remainder_inputs_, &remainder_outputs_);
+    if (nodes.empty())
+      return;
+    InputOptions source = source_options_.at(remainder_inputs_.front());
+    if (remainder_inputs_.size() > 1U)
+      source.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
+                             "storage=(string)tensorbuffer";
+    remainder_graph_ = Graph(graph_options);
+    // The inputs need the same memory as on the route without preprocess_by_input.
+    remainder_graph_.add_node_for_internal_graph_(
+        simaai::neat::nodes::Input(std::move(source)),
+        resolve_model_input_allocation(plan_, graph_options));
+    for (auto& node : nodes)
+      remainder_graph_.add(std::move(node));
+    remainder_graph_.add(simaai::neat::nodes::Output());
+  }
+
+  // One Bundle with a field per input.
+  bool is_input_bundle(const Sample& inputs) const {
+    return inputs.size() == 1U && inputs.front().kind == SampleKind::Bundle &&
+           inputs.front().fields.size() == ingress_contracts_.size();
+  }
+
+  TensorList mixed_tensors_from_samples(const Sample& inputs, const char* where) const {
+    if (inputs.size() == 1U &&
+        sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
+      validate_sample_attributes(inputs.front(), where);
+      return inputs.front().tensors;
+    }
+    if (is_input_bundle(inputs)) {
+      validate_sample_attributes(inputs.front(), where);
+      return mixed_tensors_from_samples(inputs.front(), where);
+    }
+    TensorList tensors;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      const TensorList item = tensors_from_sample(inputs[i], true);
+      if (item.size() != 1U)
+        throw_model_error(error_codes::kInputShape,
+                          input_where(where, i) + ": expected one tensor per input",
+                          "Pass inputs in input_specs() order.");
+      tensors.push_back(item.front());
+    }
+    return tensors;
+  }
+
+  void propagate_mixed_identity(const Sample& inputs, Sample* out) const {
+    if (inputs.size() == 1U &&
+        sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_))
+      propagate_atomic_sample_identity(inputs.front(), out);
+    else {
+      if (is_input_bundle(inputs)) { // What the Bundle does not set, its fields can.
+        propagate_common_sample_identity(inputs.front(), out);
+        out->input_seq = inputs.front().input_seq;
+        out->orig_input_seq = inputs.front().orig_input_seq;
+      }
+      propagate_common_sample_identity(inputs, out);
+    }
+  }
+
+  static Sample run_mixed_branch(Graph& graph, Run& runner, Sample sample, const char* where) {
+    Sample out = run_branch_frame(graph, runner, std::move(sample));
+    if (out.empty())
+      throw std::runtime_error(std::string(where) + ": an input branch returned no output");
+    return out;
+  }
+
+  Sample process_mixed_tensors(const TensorList& inputs, const char* where) const {
+    validate_mixed_tensors(inputs, where);
+    // Runs built from one Graph share this processor and its branches.
+    const std::lock_guard<std::mutex> lock(mixed_mutex_);
+    try {
+      return prepare_mixed_tensors(inputs, where);
+    } catch (...) {
+      // A timed-out branch may still complete; its output must not reach the next frame.
+      try {
+        reset_branch_runners();
+      } catch (...) { // The caller gets the first failure.
+      }
+      throw;
+    }
+  }
+
+  void validate_mixed_tensors(const TensorList& inputs, const char* where) const {
+    require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "inputs");
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      const std::string at = input_where(where, i);
+      if (image_source_options_[i]) {
+        require_explicit_image_input_info(input_info_from_tensor(inputs[i], true), at.c_str());
+        validate_public_input(inputs[i], *image_source_options_[i], InputStreamOptions{},
+                              at.c_str());
+        continue;
+      }
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
+      validate_branch_geometry(
+          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i,
+          at.c_str());
+      validate_single_tensor_ingress_expectation(
+          ingress_contracts_[i], input_info_from_tensor(inputs[i], false), at.c_str());
+    }
+  }
+
+  Sample prepare_mixed_tensors(const TensorList& inputs, const char* where) const {
+    // An input with no transform of its own goes to the MLA as it is.
+    TensorList outputs = inputs;
+    std::vector<bool> prepared(inputs.size(), false);
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      if (!image_source_options_[i])
+        continue;
+      Sample out = run_mixed_branch(branch_graphs_[i], branch_runners_[i],
+                                    sample_from_tensors(TensorList{inputs[i]}), where);
+      outputs[i] = one_branch_tensor(out.front(), i, where);
+      prepared[i] = true;
+    }
+    if (!remainder_inputs_.empty()) {
+      TensorList subset;
+      std::vector<internal::IngressTensorContract> contracts;
+      for (const auto i : remainder_inputs_) {
+        subset.push_back(inputs[i]);
+        contracts.push_back(ingress_contracts_[i]);
+        contracts.back().ingress_index = static_cast<int>(contracts.size() - 1U);
+      }
+      TensorList sources = prepare_ingress_tensors(subset, contracts, where);
+      for (std::size_t k = 0; k < sources.size(); ++k)
+        sources[k] = apply_ingress_tensor_identity(std::move(sources[k]), contracts[k]);
+      stamp_fan_in_identity(&sources);
+      Sample bundle = sample_from_tensors(sources);
+      if (sources.size() > 1U)
+        bundle.segment_name = fan_in_parent_segment_name();
+      const Sample out =
+          run_mixed_branch(remainder_graph_, remainder_runner_, std::move(bundle), where);
+      TensorList tensors;
+      for (std::size_t k = 0; k < out.size(); ++k) {
+        const TensorList item = tensors_from_sample(out[k], true);
+        tensors.insert(tensors.end(), item.begin(), item.end());
+      }
+      if (tensors.size() != remainder_inputs_.size())
+        throw std::runtime_error(std::string(where) +
+                                 ": the branch for the tensor inputs returned " +
+                                 std::to_string(tensors.size()) + " tensors for " +
+                                 std::to_string(remainder_inputs_.size()) + " inputs");
+      // The branch returns its outputs in MLA order. A single output has no name of its own.
+      for (auto& tensor : tensors) {
+        const auto found = tensors.size() == 1U ? remainder_outputs_.begin()
+                                                : remainder_outputs_.find(tensor.route.name);
+        if (found == remainder_outputs_.end() || prepared[found->second])
+          throw std::runtime_error(std::string(where) +
+                                   ": the branch for the tensor inputs returned an unknown or "
+                                   "repeated output '" +
+                                   tensor.route.name + "'");
+        const auto i = found->second;
+        outputs[i] =
+            one_branch_tensor(sample_from_tensors(TensorList{std::move(tensor)}), i, where);
+        prepared[i] = true;
+      }
+    }
+    // The frame has the geometry of the listed image that the MLA takes first. A tensor input can
+    // still carry that of the frame it was made from.
+    const auto image = std::find_if(mla_slots_.begin(), mla_slots_.end(), [&](const auto& slot) {
+      return image_source_options_[slot.input].has_value();
+    });
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+      if (!image_source_options_[i])
+        outputs[i].semantic.preprocess = outputs[image->input].semantic.preprocess;
+    }
+    const Sample placed = place_mla_inputs(outputs, prepared, where);
+    Sample joined = join_branch_outputs(placed, where);
+    // These two select the memory of a direct input in its own buffer, not in the joined frame.
+    for (std::size_t k = 0; k < mla_slots_.size(); ++k) {
+      if (prepared[mla_slots_[k].input])
+        continue;
+      const auto& source = placed[k].tensors.front().route;
+      joined.tensors[k].route.memory_index = source.memory_index;
+      joined.tensors[k].route.physical_index = source.physical_index;
+    }
+    return joined;
+  }
+
+  Tensor one_branch_tensor(const Sample& output, std::size_t input, const char* where) const {
+    const TensorList tensors = tensors_from_sample(
+        canonicalize_ingress_branch_output(output, ingress_contracts_[input]), true);
+    if (tensors.size() != 1U)
+      throw std::runtime_error(input_where(where, input) + ": expected one prepared tensor, got " +
+                               std::to_string(tensors.size()));
+    return tensors.front();
+  }
+
+  // The frame's tensors in MLA order. Each prepared input is copied once, so that a queued frame
+  // does not hold the few output buffers of its branch; packed inputs are copied into one buffer.
+  Sample place_mla_inputs(const TensorList& tensors, const std::vector<bool>& prepared,
+                          const char* where) const {
+    Sample placed;
+    std::shared_ptr<Storage> packed;
+    for (const auto& slot : mla_slots_) {
+      Tensor tensor = tensors[slot.input];
+      const std::string at = input_where(where, slot.input);
+      if (!prepared[slot.input]) // The MLA reads whole blocks, so a small input needs a tail.
+        tensor = internal::materialize_dense_ingress_tail(std::move(tensor), slot.mla_input_bytes,
+                                                          model_.compiled_batch_size());
+      // The buffer of a tensor input can have the geometry of another frame too. The copy of a
+      // prepared input overwrites it, unless the frame has none.
+      const auto& frame = tensor.semantic.preprocess;
+      if (!image_source_options_[slot.input] && (!prepared[slot.input] || !frame))
+        tensor =
+            stages::internal::with_frame_geometry(tensor, frame.value_or(PreprocessRuntimeMeta{}));
+      const auto payload = tensor.has_tiled_storage() ? tensor.semantic.tess->storage_bytes
+                                                      : tensor.dense_bytes_tight();
+      if (prepared[slot.input] && payload != slot.bytes)
+        throw std::runtime_error(at + ": the prepared input has " + std::to_string(payload) +
+                                 " bytes; the MLA reads " + std::to_string(slot.bytes));
+      if (prepared[slot.input]) {
+        try {
+          if (slot.offset == 0U) {
+            packed = stages::internal::own_preproc_output(tensor, slot.mla_input_bytes).storage;
+          } else {
+            const Mapping mapping = packed->map(MapMode::Write);
+            if (!mapping.data || mapping.size_bytes < slot.offset + slot.bytes ||
+                !tensor.copy_payload_bytes_to(
+                    static_cast<std::uint8_t*>(mapping.data) + slot.offset, slot.bytes))
+              throw std::runtime_error("a buffer is too small");
+          }
+        } catch (const std::exception& error) {
+          throw std::runtime_error(at + ": cannot copy the " + std::to_string(slot.bytes) +
+                                   " bytes that the MLA reads: " + error.what());
+        }
+        tensor.storage = packed;
+        tensor.device = packed->device;
+        tensor.read_only = false;
+        tensor.byte_offset = static_cast<std::int64_t>(slot.offset);
+        tensor.route.memory_index = 0;
+        tensor.route.physical_byte_offset = tensor.byte_offset;
+      }
+      placed.push_back(apply_ingress_sample_identity(sample_from_tensors(TensorList{tensor}),
+                                                     ingress_contracts_[slot.input]));
+    }
+    return placed;
+  }
+
+  void close() const override {
+    if (!mixed_)
+      return;
+    const std::lock_guard<std::mutex> lock(mixed_mutex_);
+    reset_branch_runners();
   }
 
   Sample make_owned_seed_sample(const Sample& sample, const char* where) const {
@@ -3999,6 +4419,12 @@ private:
         }
       }
     }
+    return join_branch_outputs(branch_outputs, where);
+  }
+
+  // One tensor-set sample for the MLA session from one output per input, in the order of its
+  // inputs.
+  Sample join_branch_outputs(const Sample& branch_outputs, const char* where) const {
     TensorList joined_tensors;
     std::vector<internal::IngressConsumerTensorIdentity> joined_tensor_identities;
     for (std::size_t i = 0; i < branch_outputs.size(); ++i) {
@@ -4109,6 +4535,15 @@ private:
   // memory_index/physical_index/segment_name instead of coalescing them into
   // a packed parent (the firmware addresses each placeholder independently).
   bool consumer_keeps_distinct_physical_inputs_ = false;
+  // preprocess_by_input lists inputs of this model (set by ctor, immutable thereafter).
+  bool mixed_ = false;
+  std::vector<std::optional<InputOptions>> image_source_options_;
+  std::vector<std::size_t> remainder_inputs_;
+  std::map<std::string, std::size_t> remainder_outputs_;
+  std::vector<MlaInputSlot> mla_slots_;
+  mutable std::mutex mixed_mutex_;
+  mutable Graph remainder_graph_;
+  mutable Run remainder_runner_;
   std::vector<std::size_t> direct_input_storage_bytes_;
   int direct_mla_batch_size_ = 1;
   // Whether this route is a multi-IO pre-MLA fan-in handled via the bundled
@@ -4586,6 +5021,204 @@ build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Opt
   return build_preprocess_plan(tar_gz, options);
 }
 
+// One input of a multi-input model that Model::Options::preprocess_by_input lists.
+struct ImageIngressPlan {
+  std::size_t index = 0;
+  internal::PreprocessPlannerResult plan;
+  PreprocOptions preproc;
+};
+
+std::string quoted_names(const std::vector<std::string>& names) {
+  std::string out;
+  for (std::size_t i = 0; i < names.size(); ++i)
+    out += (i ? ", '" : "'") + names[i] + "'";
+  return out;
+}
+
+// The checks that need only the options and the route, before any per-input planning.
+void validate_preprocess_by_input(const Model::Options& options,
+                                  const internal::PreprocessPlannerResult& plan) {
+  const auto names = public_ingress_names(plan.session_route_plan);
+  for (const auto& [name, entry] : options.preprocess_by_input) {
+    if (std::find(names.begin(), names.end(), name) == names.end())
+      throw_model_error(error_codes::kOptionOutOfRange,
+                        "Model: unknown input '" + name + "' in preprocess_by_input; use one of " +
+                            quoted_names(names) + ".");
+    if (entry.kind == InputKind::Tensor)
+      throw_model_error(error_codes::kOptionOutOfRange,
+                        "Model: preprocess_by_input['" + name +
+                            "'] sets kind = Tensor; a listed input takes an image.");
+    const char* field =
+        entry.quantize.enable != AutoFlag::Auto     ? "quantize"
+        : entry.tessellate.enable != AutoFlag::Auto ? "tessellate"
+        : entry.layout_convert.enable != AutoFlag::Auto || entry.layout_convert.has_perm()
+            ? "layout_convert"
+        : !entry.transforms.empty() ? "transforms"
+                                    : nullptr;
+    if (field)
+      throw_model_error(error_codes::kOptionOutOfRange,
+                        "Model: preprocess_by_input['" + name + "'] sets " + field +
+                            "; the model sets the quantize, tessellate and layout of each input.");
+  }
+  if (plan.session_route_plan.boxdecode_selected && options.preprocess_by_input.size() > 1U)
+    throw_model_error(error_codes::kPipelineShape,
+                      "Model: BoxDecode maps boxes with one image's geometry; preprocess_by_input "
+                      "lists " +
+                          std::to_string(options.preprocess_by_input.size()) + " image inputs.");
+}
+
+// Plans the model; on a single-input model the one preprocess_by_input entry is `preprocess`.
+internal::PreprocessPlannerResult plan_with_preprocess_by_input(const std::string& tar_gz,
+                                                                Model::Options* options) {
+  if (!options->preprocess_by_input.empty() &&
+      internal::preprocess_requests_image_route(options->preprocess))
+    throw_model_error(error_codes::kOptionOutOfRange,
+                      "Model: set image preprocessing in preprocess or in preprocess_by_input, "
+                      "not both.");
+  auto plan = build_preprocess_plan_with_verbosity(tar_gz, *options);
+  if (options->preprocess_by_input.empty())
+    return plan;
+  validate_preprocess_by_input(*options, plan);
+  if (normalized_ingress_contracts(plan.session_route_plan).size() != 1U)
+    return plan;
+  options->preprocess = options->preprocess_by_input.begin()->second;
+  options->preprocess_by_input.clear();
+  return build_preprocess_plan_with_verbosity(tar_gz, *options);
+}
+
+[[noreturn]] void refuse_image_ingress(const std::string& name, const std::string& reason) {
+  throw_model_error(error_codes::kPipelineShape,
+                    "Model: input '" + name + "' cannot take image preprocessing: " + reason + ".");
+}
+
+// Lowers each listed input's transforms into their own commands and plans its Preproc from
+// that input's entry and the model's quantize/tessellate for it.
+std::vector<ImageIngressPlan>
+plan_image_ingress(const Model::Options& options,
+                   const internal::PreprocessPlannerResult& model_plan, internal::ModelPack& pack) {
+  namespace sc = pipeline_internal::sima::static_contract;
+  const auto ingress = normalized_ingress_contracts(model_plan.session_route_plan);
+  // The options have the public names; the plans have the names of the archive.
+  const auto public_names = public_ingress_names(model_plan.session_route_plan);
+  const auto names = ingress_names_from_contracts(ingress);
+  std::vector<std::string> isolated;
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (options.preprocess_by_input.contains(public_names[i]))
+      isolated.push_back(names[i]);
+  }
+  pack.set_isolated_ingress_inputs(isolated);
+  try {
+    pack.prepare_for_execution();
+  } catch (const NeatError&) {
+    throw;
+  } catch (const std::exception& error) {
+    throw_model_error(error_codes::kPipelineShape,
+                      std::string("Model: cannot prepare the inputs for preprocess_by_input: ") +
+                          error.what());
+  }
+  const auto source = pack.fragment_plan_source();
+  const auto& semantic = source->execution;
+  std::vector<ImageIngressPlan> out;
+  for (std::size_t i = 0; i < ingress.size(); ++i) {
+    const auto entry = options.preprocess_by_input.find(public_names[i]);
+    if (entry == options.preprocess_by_input.end())
+      continue;
+    const auto& name = public_names[i];
+    const auto input_id = semantic.model_input(names[i]);
+    sc::ValueId target = 0U;
+    std::string error;
+    const auto commands = input_id ? sc::resolve_model_managed_preproc_ingress_commands(
+                                         semantic, source->physical, &error, input_id, &target)
+                                   : std::nullopt;
+    if (!commands)
+      refuse_image_ingress(name, "the model does not prepare it with a cast, quantize or "
+                                 "tessellate step of its own");
+    const auto& shape = ingress[i].logical_shape;
+    std::vector<std::int64_t> hwc = shape;
+    if (hwc.size() == 4U && hwc.front() == 1)
+      hwc.erase(hwc.begin());
+    const bool channels_first = ingress[i].layout == "CHW" || ingress[i].layout == "NCHW";
+    if (hwc.size() != 3U || hwc[0] <= 0 || hwc[1] <= 0 || (hwc[2] != 1 && hwc[2] != 3) ||
+        channels_first) {
+      std::string dims = "[";
+      for (std::size_t k = 0; k < shape.size(); ++k)
+        dims += (k ? "," : "") + std::to_string(shape[k]);
+      refuse_image_ingress(name, "its shape " + dims + "] is not H x W x C with 1 or 3 channels");
+    }
+    const sc::QuantizeOpConfig* quant = nullptr;
+    const sc::TessellateOpConfig* tess = nullptr;
+    for (const auto command : *commands) {
+      for (const auto op_id : source->physical.commands[command].members.front().semantic_chain) {
+        const auto& op = semantic.ops()[op_id];
+        if (const auto* config = std::get_if<sc::QuantizeOpConfig>(&op.config))
+          quant = config;
+        if (const auto* config = std::get_if<sc::TessellateOpConfig>(&op.config))
+          tess = config;
+      }
+    }
+    const auto* target_value = semantic.value(target);
+    const std::string dtype = target_value && target_value->logical_dtype
+                                  ? upper_copy(*target_value->logical_dtype)
+                                  : std::string("unknown");
+    const bool int8 = dtype == "INT8";
+    if (!int8 && dtype != "BF16" && dtype != "BFLOAT16")
+      refuse_image_ingress(name, "the model expects " + dtype +
+                                     ", which image preprocessing does not produce");
+
+    Model::Options entry_options;
+    entry_options.preprocess = entry->second;
+    if (entry_options.preprocess.kind == InputKind::Auto)
+      entry_options.preprocess.kind = InputKind::Image;
+    auto capabilities = internal::inspect_preprocess_capabilities(pack);
+    capabilities.preproc.supports_quantize = quant != nullptr;
+    capabilities.preproc.supports_tessellate = tess != nullptr;
+    ImageIngressPlan image{i, internal::plan_preprocess(entry_options, capabilities, true), {}};
+    auto& plan = image.plan;
+    plan.session_route_plan = model_plan.session_route_plan;
+    auto& route = plan.session_route_plan;
+    route.include_pre_stage = true;
+    route.pre_chain = {internal::SessionPreStageOp::Preproc};
+    route.pre_regions.assign(1U, {});
+    route.pre_regions.front().op_kind = pipeline_internal::sima::RouteGraphKernelKind::Preproc;
+    route.ingress_regions.clear();
+    route.ingress_contracts = {ingress[i]};
+    route.preproc_context = {};
+    route.preproc_context.pre_quant_needed = quant != nullptr;
+    route.preproc_context.pre_tess_needed = tess != nullptr;
+    route.model_managed_route_flags.quant_needed = quant != nullptr;
+    route.model_managed_route_flags.tess_needed = tess != nullptr;
+    route.model_managed_route_flags.include_pre_stage = true;
+    plan.modelpack_media_type = "video/x-raw";
+    plan.modelpack_format = hwc[2] == 1 ? "GRAY8" : "RGB";
+    plan.modelpack_input_depth = static_cast<int>(hwc[2]);
+    plan.modelpack_max_width = plan.modelpack_max_height = plan.modelpack_max_depth = 0;
+    auto& rp = plan.resolved_plan;
+    rp.mla_contract.media_type = "application/vnd.simaai.tensor";
+    rp.mla_contract.format = int8 ? "INT8" : "BF16";
+    rp.mla_contract.width = rp.mla_contract.max_width = static_cast<int>(hwc[1]);
+    rp.mla_contract.height = rp.mla_contract.max_height = static_cast<int>(hwc[0]);
+    rp.mla_contract.depth = rp.mla_contract.max_depth = static_cast<int>(hwc[2]);
+    auto& resize = rp.effective.resize;
+    if (resize.enable == AutoFlag::On && resize.width <= 0)
+      resize.width = static_cast<int>(hwc[1]);
+    if (resize.enable == AutoFlag::On && resize.height <= 0)
+      resize.height = static_cast<int>(hwc[0]);
+    if (quant && !quant->channel_params.empty()) {
+      rp.effective.quantize.scale = quant->channel_params.front().scale;
+      rp.effective.quantize.zero_point = quant->channel_params.front().zero_point;
+    }
+    if (tess) {
+      std::vector<int> slice;
+      for (std::size_t k = tess->slice_shape.size() > 3U ? tess->slice_shape.size() - 3U : 0U;
+           k < tess->slice_shape.size(); ++k)
+        slice.push_back(static_cast<int>(tess->slice_shape[k]));
+      rp.effective.tessellate.set_slice_shape(std::move(slice));
+    }
+    out.push_back(std::move(image));
+  }
+  return out;
+}
+
 } // namespace
 
 struct Model::Impl {
@@ -4605,6 +5238,8 @@ struct Model::Impl {
   // The original image size a fixed-size runner serves (see
   // internal::fixed_boxdecode_original_size); unset for every other route.
   mutable std::optional<std::pair<int, int>> sync_original_size;
+  // Inputs that preprocess_by_input lists, in input order; empty on every other route.
+  std::vector<ImageIngressPlan> image_ingress;
 
   template <typename Inputs> auto run_sync(Model& model, const Inputs& inputs, int timeout_ms) {
     std::lock_guard<std::mutex> lock(sync_mu);
@@ -4637,7 +5272,7 @@ struct Model::Impl {
 
   Impl(const std::string& tar_gz, Options opt)
       : source_path(tar_gz), options(std::move(opt)),
-        preprocess_plan(build_preprocess_plan_with_verbosity(tar_gz, options)),
+        preprocess_plan(plan_with_preprocess_by_input(tar_gz, &options)),
         pack(tar_gz, preprocess_plan.modelpack_media_type, preprocess_plan.modelpack_format,
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
@@ -4650,6 +5285,8 @@ struct Model::Impl {
              /*queue_leaky=*/{}, options.name_suffix,
              to_internal_terminal_policy(options.inference_terminal),
              options.cleanup_extracted_model_data) {
+    if (!options.preprocess_by_input.empty())
+      image_ingress = plan_image_ingress(options, preprocess_plan, pack);
     // Reject a class-map decode the route cannot run before info() can report it.
     if (options.semantic_segmentation.enable) {
       internal::validate_semantic_segmentation(options, preprocess_plan.session_route_plan,
@@ -4735,8 +5372,26 @@ struct Model::Impl {
       rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
 
-    class_map_window =
-        internal::semantic_segmentation_window(options.semantic_segmentation, preprocess_plan);
+    const auto& map = options.semantic_segmentation;
+    // A map of a model input's size is a canvas map; any other can need one image's placement.
+    if (image_ingress.size() > 1U &&
+        std::none_of(image_ingress.begin(), image_ingress.end(),
+                     [&](const auto& image) {
+                       const auto& input = image.plan.resolved_plan.mla_contract;
+                       return map.output_width == input.width && map.output_height == input.height;
+                     }) &&
+        std::any_of(image_ingress.begin(), image_ingress.end(), [&](const auto& image) {
+          return internal::semantic_segmentation_window(map, image.plan).has_value();
+        }))
+      throw_model_error(error_codes::kPipelineShape,
+                        "Model: semantic_segmentation aligns a " +
+                            std::to_string(map.output_width) + "x" +
+                            std::to_string(map.output_height) +
+                            " class map with one image; preprocess_by_input lists " +
+                            std::to_string(image_ingress.size()) + " image inputs.");
+    class_map_window = internal::semantic_segmentation_window(
+        options.semantic_segmentation,
+        image_ingress.size() == 1U ? image_ingress.front().plan : preprocess_plan);
 
     auto emit_requirement_warning = [&](internal::RequiredPreprocessOp op,
                                         internal::RequirementSource source, const char* code,
@@ -4892,6 +5547,10 @@ void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType
   }
 }
 
+// The Preproc of one input that preprocess_by_input lists.
+PreprocOptions make_image_ingress_preproc_options(const Model& model,
+                                                  const internal::PreprocessPlannerResult& plan);
+
 } // namespace
 
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
@@ -4901,6 +5560,23 @@ Model::Model(const std::string& model_path, const Options& opt)
   const auto& route = impl_->preprocess_plan.session_route_plan;
   if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
     validate_boxdecode_selection(impl_->pack, opt.decode_type);
+  // Each listed input's Preproc must match the model's own quantize/tessellate for it.
+  for (auto& image : impl_->image_ingress) {
+    try {
+      image.preproc = make_image_ingress_preproc_options(*this, image.plan);
+    } catch (const NeatError&) {
+      throw;
+    } catch (const std::exception& error) {
+      refuse_image_ingress(public_ingress_names(route)[image.index], error.what());
+    }
+  }
+  if (!impl_->image_ingress.empty()) {
+    const auto names = ingress_names_from_contracts(normalized_ingress_contracts(route));
+    (void)mla_input_slots(*this, names);
+    std::vector<std::size_t> inputs;
+    std::map<std::string, std::size_t> outputs;
+    (void)build_remainder_ingress_nodes(*this, names, &inputs, &outputs);
+  }
 }
 
 Model::Model(Model&&) noexcept = default;
@@ -5544,10 +6220,11 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
 // node's own placements keep the legacy upward rounding.
 std::shared_ptr<const CompiledProcessCvuContract>
 project_model_managed_preproc(const internal::ModelPack& pack, const PreprocOptions& opt,
-                              const internal::PreprocessPlannerResult& plan) {
+                              const internal::PreprocessPlannerResult& plan,
+                              const std::string& input_name = {}) {
   auto compiled = [&] {
     try {
-      return pack.project_model_managed_preproc_contract(opt);
+      return pack.project_model_managed_preproc_contract(opt, input_name);
     } catch (const internal::KernelPreparationError& error) {
       internal::throw_if_device_preparation_error(error.error(), "Model preprocessing", {});
       throw;
@@ -5605,6 +6282,135 @@ CastTessOptions make_model_managed_casttess_options_base(const Model& model, boo
   return opt;
 }
 
+// The model's fused pre-MLA transforms for the inputs preprocess_by_input does not list: one
+// node per remaining ingress stage. `inputs` receives the public input indices they read, and
+// `outputs` the public input index of each output name.
+std::vector<std::shared_ptr<Node>>
+build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>& input_names,
+                              std::vector<std::size_t>* inputs,
+                              std::map<std::string, std::size_t>* outputs) {
+  namespace sc = pipeline_internal::sima::static_contract;
+  const auto& pack = internal::ModelAccess::pack(model);
+  pack.prepare_for_execution();
+  const auto source = pack.fragment_plan_source();
+  const auto& semantic = source->execution;
+  const auto& isolated = pack.isolated_ingress_inputs();
+  const auto pre = pack.execution_plan().pre;
+  const auto facts = pack.stage_facts_for_model_stage(internal::ModelStage::Preprocess);
+  if (pre.size() != facts.size())
+    throw std::runtime_error("Model: pre-process stage facts are out of sync with the plan");
+  const auto root_input = [&](sc::ValueId value) -> std::string {
+    for (std::size_t remaining = semantic.ops().size() + 1U; remaining > 0U; --remaining) {
+      const auto& roots = semantic.model_inputs();
+      if (std::find(roots.begin(), roots.end(), value) != roots.end())
+        return semantic.value(value)->name;
+      const auto producer =
+          std::find_if(semantic.ops().begin(), semantic.ops().end(), [&](const auto& op) {
+            return std::find(op.outputs.begin(), op.outputs.end(), value) != op.outputs.end();
+          });
+      if (producer == semantic.ops().end() || producer->inputs.empty())
+        return {};
+      value = producer->inputs.front();
+    }
+    return {};
+  };
+  std::vector<std::shared_ptr<Node>> out;
+  const auto input_index = [&](const std::string& name) {
+    const auto found = std::find(input_names.begin(), input_names.end(), name);
+    if (found == input_names.end())
+      throw std::runtime_error("Model: a pre-process stage reads no model input");
+    return static_cast<std::size_t>(found - input_names.begin());
+  };
+  for (std::size_t i = 0; i < pre.size(); ++i) {
+    std::size_t listed = 0U, members = 0U;
+    std::vector<std::size_t> reads;
+    std::map<std::string, std::size_t> writes;
+    for (const auto command : pre[i].physical_command_ids) {
+      for (const auto& member : source->physical.commands.at(command).members) {
+        const auto name = root_input(member.outer_inputs.front());
+        ++members;
+        if (std::find(isolated.begin(), isolated.end(), name) != isolated.end()) {
+          ++listed;
+          continue;
+        }
+        reads.push_back(input_index(name));
+        writes[semantic.value(member.outer_outputs.front())->name] = reads.back();
+      }
+    }
+    if (listed == members)
+      continue;
+    if (listed != 0U || !facts[i].processcvu_contract)
+      throw std::runtime_error("Model: pre-process stage '" + pre[i].stage_name +
+                               "' mixes listed and other inputs");
+    std::sort(reads.begin(), reads.end());
+    if (writes.size() != reads.size() || (!out.empty() && reads != *inputs))
+      throw_model_error(
+          error_codes::kPipelineShape,
+          "Model: preprocess_by_input needs one common conversion for the inputs that "
+          "it does not list; stage '" +
+              pre[i].stage_name + "' converts only some of them.");
+    *inputs = std::move(reads);
+    *outputs = std::move(writes);
+    const auto contract =
+        std::make_shared<CompiledProcessCvuContract>(*facts[i].processcvu_contract);
+    // The contract counts every model input; the frame of this branch holds only the ones it reads.
+    auto& runtime = contract->runtime_contract;
+    for (std::size_t k = 0; k < runtime.input_bindings.size(); ++k) {
+      auto& physical = runtime.physical_inputs.at(k);
+      if (physical.address_source !=
+          pipeline_internal::sima::PhysicalAddressSource::RuntimePhysicalBinding)
+        continue;
+      const auto source = semantic.model_inputs().at(physical.source_physical_index);
+      const auto position =
+          std::find(inputs->begin(), inputs->end(), input_index(semantic.value(source)->name)) -
+          inputs->begin();
+      auto& binding = runtime.input_bindings[k];
+      physical.source_physical_index = binding.src_physical_output_index =
+          binding.src_logical_output_index = binding.src_output_slot = static_cast<int>(position);
+    }
+    const std::string name = "remainder_" + std::to_string(out.size());
+    const auto configure = [&](auto opt) {
+      opt.element_name = name;
+      opt.compiled_contract = contract;
+#ifdef SIMA_NEAT_INTERNAL
+      // Also lets a single input drop its batch axis, as the stage's caps do.
+      opt.model_lineage =
+          make_stage_lineage_binding(model, internal::ModelLineageStageRole::Preprocess);
+#endif
+      return opt;
+    };
+    switch (pre[i].kind) {
+    case internal::ExecutionStageKind::Quant:
+      out.push_back(simaai::neat::nodes::Quant(
+          configure(make_model_managed_quant_options_base(model, false))));
+      break;
+    case internal::ExecutionStageKind::Tess:
+      out.push_back(
+          simaai::neat::nodes::Tess(configure(make_model_managed_tess_options_base(model, false))));
+      break;
+    case internal::ExecutionStageKind::QuantTess:
+      out.push_back(simaai::neat::nodes::QuantTess(
+          configure(make_model_managed_quanttess_options_base(model, false))));
+      break;
+    case internal::ExecutionStageKind::CastTess:
+      out.push_back(simaai::neat::nodes::CastTess(
+          configure(make_model_managed_casttess_options_base(model, false))));
+      break;
+    case internal::ExecutionStageKind::Cast: {
+      CastOptions opt;
+      opt.direction = CastDirection::Fp32ToBf16;
+      out.push_back(simaai::neat::nodes::Cast(configure(std::move(opt))));
+      break;
+    }
+    default:
+      throw_model_error(error_codes::kPipelineShape,
+                        "Model: preprocess_by_input cannot run the model's '" + pre[i].stage_name +
+                            "' stage for its other inputs.");
+    }
+  }
+  return out;
+}
+
 PreprocOptions make_preproc_options_from_typed_adapter(
     const Model& model, const internal::PreprocessPlannerResult& plan, const InputInfo* input,
     const std::string& element_name, const std::string& upstream_name, bool sync) {
@@ -5618,6 +6424,35 @@ PreprocOptions make_preproc_options_from_typed_adapter(
   const auto& selected_pack =
       sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
   opt.compiled_contract = project_model_managed_preproc(selected_pack, opt, plan);
+  return opt;
+}
+
+const std::string& image_ingress_name(const internal::PreprocessPlannerResult& plan) {
+  return plan.session_route_plan.ingress_contracts.front().source_tensor_name;
+}
+
+PreprocOptions make_image_ingress_preproc_options(const Model& model,
+                                                  const internal::PreprocessPlannerResult& plan) {
+  PreprocOptions opt = make_model_managed_preproc_options_base(model, false);
+  opt.element_name = "preproc";
+  opt.node_name = "preproc";
+  populate_model_managed_preproc_options(&opt, plan, nullptr);
+  opt.compiled_contract = project_model_managed_preproc(internal::ModelAccess::pack(model), opt,
+                                                        plan, image_ingress_name(plan));
+  return opt;
+}
+
+// The image source of that input's Preproc branch.
+InputOptions image_ingress_input_options(const internal::PreprocessPlannerResult& plan,
+                                         const PreprocOptions& preproc) {
+  InputOptions opt;
+  opt.payload_type = PayloadType::Image;
+  opt.format = preproc.input_img_type;
+  opt.max_width = resolve_preproc_max_input_width(plan, nullptr);
+  opt.max_height = resolve_preproc_max_input_height(plan, nullptr);
+  opt.max_depth = resolve_preproc_max_input_depth(plan, nullptr, preproc.input_img_type);
+  opt.buffer_name = image_ingress_name(plan);
+  opt.preprocess_meta = make_preprocess_meta_template(plan);
   return opt;
 }
 
@@ -6044,7 +6879,7 @@ std::shared_ptr<Node> build_postprocess_node_from_region(
     float nms_iou_threshold = opt.nms_iou_threshold;
     int top_k = opt.top_k;
     BoxDecodeTypeOption decode_type_option = opt.decode_type_option;
-    const ResolvedPreprocessPlan resolved = model.resolved_preprocess_plan();
+    const ResolvedPreprocessPlan resolved = internal::ModelAccess::frame_preprocess_plan(model);
     int model_width = 0;
     int model_height = 0;
     if (pipeline_internal::sima::box_decode_type_is_sam(decode_type)) {
@@ -6255,7 +7090,7 @@ std::pair<int, int> semantic_segmentation_size(const Model& model, const Model::
   if (seg.output_width > 0 && seg.output_height > 0) {
     return {seg.output_width, seg.output_height};
   }
-  const ResolvedPreprocessPlan resolved = model.resolved_preprocess_plan();
+  const ResolvedPreprocessPlan resolved = internal::ModelAccess::frame_preprocess_plan(model);
   return {resolved.mla_contract.width, resolved.mla_contract.height};
 }
 
@@ -7002,6 +7837,12 @@ std::string model_options_json_for_stage_cache(const Model::Options& opt) {
   // Added only when set, so existing stage identities are unchanged.
   if (!opt.multimask_output)
     out["multimask_output"] = false;
+  if (!opt.preprocess_by_input.empty()) {
+    nlohmann::ordered_json by_input = nlohmann::ordered_json::object();
+    for (const auto& [name, entry] : opt.preprocess_by_input)
+      by_input[name] = preprocess_options_json(entry);
+    out["preprocess_by_input"] = std::move(by_input);
+  }
   return out.dump();
 }
 
@@ -7050,6 +7891,19 @@ std::vector<TensorSpec> Model::input_specs() const {
     if (!ingress_contracts.empty()) {
       specs.reserve(ingress_contracts.size());
       for (std::size_t i = 0; i < ingress_contracts.size(); ++i) {
+        if (internal::ModelAccess::image_ingress_plan(*this, i)) {
+          // An image of any size, in the color format its Preproc takes.
+          const auto& preproc = internal::ModelAccess::image_ingress_preproc(*this, i);
+          TensorSpec image_spec;
+          image_spec.dtypes = {TensorDType::UInt8};
+          image_spec.image_format = pixel_format_from_string(preproc.input_img_type);
+          image_spec.shape = is_gray_format(preproc.input_img_type)
+                                 ? std::vector<std::int64_t>{-1, -1}
+                                 : std::vector<std::int64_t>{-1, -1, preproc.input_channels()};
+          image_spec.rank = static_cast<int>(image_spec.shape.size());
+          specs.push_back(std::move(image_spec));
+          continue;
+        }
         TensorSpec ingress_spec = tensor_spec_from_ingress_contract(ingress_contracts[i]);
         const InputOptions& opt = i < input_opts.size() ? input_opts[i] : input_opts.front();
         if (ingress_spec.dtypes.empty()) {
@@ -7706,11 +8560,19 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
       model_input_appsrc_options_list(impl_->pack, impl_->preprocess_plan, tensor_mode);
   TensorList dummy_inputs;
   dummy_inputs.reserve(src_opts.size());
+  const bool mixed = internal::ModelAccess::has_image_ingress(*this);
   for (std::size_t i = 0; i < src_opts.size(); ++i) {
     const auto& src_opt = src_opts[i];
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
-    Tensor dummy = make_dummy_tensor(src_opt, contract);
+    const auto* image = internal::ModelAccess::image_ingress_plan(*this, i);
+    Tensor dummy = image ? make_dummy_tensor(image_ingress_input_options(
+                               *image, internal::ModelAccess::image_ingress_preproc(*this, i)))
+                         : make_dummy_tensor(src_opt, contract);
+    if (mixed) { // The input branches run on these values.
+      const Mapping bytes = dummy.storage->map(MapMode::Write);
+      std::memset(bytes.data, 0, bytes.size_bytes);
+    }
     if (input_allocation == InputMemoryTarget::Cma) {
       dummy = dummy.to({DeviceType::DSP, 0});
     } else if (input_allocation == InputMemoryTarget::Dms0) {
@@ -7724,8 +8586,8 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     pack = pack.clone_with_overrides(std::string{}, build_opt.name_suffix);
   }
   const bool use_input_route_processor =
-      plan_uses_model_input_route_processor(impl_->preprocess_plan);
-  const bool externalize_preprocess = false;
+      mixed || plan_uses_model_input_route_processor(impl_->preprocess_plan);
+  const bool externalize_preprocess = mixed;
   auto nodes = build_pipeline_nodes(*this, pack, impl_->options, impl_->preprocess_plan, build_opt,
                                     nullptr, false, externalize_preprocess);
   Graph p(graph_options);
@@ -7738,7 +8600,7 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   Run run = p.build(dummy_inputs, effective_run_opt);
   run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
-  if (tensor_mode) {
+  if (tensor_mode && !mixed) {
     return runner_with_model_input(std::move(run), src_opts.front(), input_allocation,
                                    ingress_names);
   }
@@ -7772,9 +8634,10 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
         "Model::build(TensorList): multi-ingress image convenience is unsupported; use "
         "Model::build(Sample)");
   }
+  const bool mixed = internal::ModelAccess::has_image_ingress(*this);
   const bool use_input_route_processor =
-      plan_uses_model_input_route_processor(impl_->preprocess_plan);
-  const bool externalize_preprocess = false;
+      mixed || plan_uses_model_input_route_processor(impl_->preprocess_plan);
+  const bool externalize_preprocess = mixed;
   std::optional<InputInfo> image_input_info;
   if (!tensor_mode) {
     image_input_info = input_info_from_tensor(inputs.front(), true);
@@ -7801,7 +8664,7 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   Run run = p.build(inputs, effective_run_opt);
   run_internal::core(run)->model_batch_size = compiled_batch_size();
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
-  if (!tensor_mode) {
+  if (!tensor_mode || mixed) {
     return Runner(std::move(run), ingress_names);
   }
   const auto src_opts = model_input_appsrc_options_list(pack, impl_->preprocess_plan, true);
@@ -7824,9 +8687,10 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
+  const bool mixed = internal::ModelAccess::has_image_ingress(*this);
   const bool use_input_route_processor =
-      plan_uses_model_input_route_processor(impl_->preprocess_plan);
-  const bool externalize_preprocess = false;
+      mixed || plan_uses_model_input_route_processor(impl_->preprocess_plan);
+  const bool externalize_preprocess = mixed;
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   std::optional<InputInfo> image_input_info;
   if (!tensor_mode) {
@@ -7872,6 +8736,8 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   if (inputs.empty()) {
     throw std::runtime_error("Model::build: empty image list");
   }
+  if (internal::ModelAccess::has_image_ingress(*this))
+    refuse_mixed_images("Model::build");
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
   if (ingress_contracts.size() > 1U) {
@@ -8326,6 +9192,39 @@ std::string ModelAccess::model_id(const Model& model) {
   return model.impl_->model_id;
 }
 
+const PreprocessPlannerResult* ModelAccess::image_ingress_plan(const Model& model,
+                                                               std::size_t ingress_index) {
+  for (const auto& image : model.impl_->image_ingress) {
+    if (image.index == ingress_index)
+      return &image.plan;
+  }
+  return nullptr;
+}
+
+const PreprocOptions& ModelAccess::image_ingress_preproc(const Model& model,
+                                                         std::size_t ingress_index) {
+  for (const auto& image : model.impl_->image_ingress) {
+    if (image.index == ingress_index)
+      return image.preproc;
+  }
+  throw std::logic_error("image_ingress_preproc: input takes a tensor");
+}
+
+std::optional<std::size_t> ModelAccess::only_image_ingress(const Model& model) {
+  const auto& images = model.impl_->image_ingress;
+  return images.size() == 1U ? std::optional(images.front().index) : std::nullopt;
+}
+
+ResolvedPreprocessPlan ModelAccess::frame_preprocess_plan(const Model& model) {
+  const auto image = only_image_ingress(model);
+  return image ? image_ingress_plan(model, *image)->resolved_plan
+               : model.resolved_preprocess_plan();
+}
+
+bool ModelAccess::has_image_ingress(const Model& model) {
+  return !model.impl_->image_ingress.empty();
+}
+
 const std::optional<ClassMapWindow>& ModelAccess::class_map_window(const Model& model) {
   return model.impl_->class_map_window;
 }
@@ -8399,7 +9298,10 @@ Model::Runner ModelAccess::build_benchmark_runner(Model& model, const TensorList
 void ModelAccess::check_inputs(const Model& model, const TensorList& inputs, const char* where) {
   const auto& plan = model.impl_->preprocess_plan;
   const auto ingress_contracts = normalized_ingress_contracts(plan.session_route_plan);
-  if (pipeline_requires_tensor_input(plan)) {
+  if (has_image_ingress(model)) {
+    // Each input is checked against its own image or tensor contract when it is pushed.
+    require_exact_ingress_count(inputs.size(), ingress_contracts, where, "inputs");
+  } else if (pipeline_requires_tensor_input(plan)) {
     check_model_tensor_inputs(inputs, ingress_contracts, where);
   } else {
     check_model_image_inputs(inputs, ingress_contracts, where);
@@ -8896,8 +9798,9 @@ std::vector<std::shared_ptr<Node>> ModelAccess::build_public_postprocess_nodes(c
                                       model.impl_->preprocess_plan.session_route_plan);
 }
 
-std::vector<std::shared_ptr<Node>> ModelAccess::build_public_route_nodes(const Model& model,
-                                                                         Model::RouteOptions opt) {
+std::vector<std::shared_ptr<Node>>
+ModelAccess::build_public_route_nodes(const Model& model, Model::RouteOptions opt,
+                                      bool externalize_preprocess) {
   // Prepare before copying so every stage shares one immutable placement source.
   model.impl_->pack.prepare_for_execution();
   internal::ModelPack pack = model.impl_->pack;
@@ -8905,7 +9808,7 @@ std::vector<std::shared_ptr<Node>> ModelAccess::build_public_route_nodes(const M
     pack = pack.clone_with_overrides(std::string{}, opt.name_suffix);
   }
   return build_pipeline_nodes(model, pack, model.impl_->options, model.impl_->preprocess_plan,
-                              std::move(opt), nullptr, false, false);
+                              std::move(opt), nullptr, false, externalize_preprocess);
 }
 
 std::vector<std::shared_ptr<Node>>
@@ -8980,6 +9883,11 @@ std::vector<std::shared_ptr<Node>> ModelAccess::build_postprocess_nodes(const Mo
 }
 
 Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage stage) {
+  if (stage == Model::Stage::Preprocess && has_image_ingress(model))
+    throw_model_error(error_codes::kPipelineShape,
+                      "Model::preprocess(): preprocess_by_input prepares each listed input in its "
+                      "own stage, so this model has no single preprocess fragment; "
+                      "push the inputs to the Runner instead.");
   // Stage fragments are executable public Graphs, not descriptive model
   // queries.  Admit the immutable physical plan here so callers keep the
   // historical Model::preprocess()/inference()/postprocess() contract without
@@ -9015,23 +9923,23 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   const auto input_allocation =
       resolve_model_input_allocation(model.impl_->preprocess_plan, graph_options);
   Graph graph(graph_options);
-  add_nodes_to_graph(graph, ModelAccess::build_public_route_nodes(model, opt),
+  const bool mixed = has_image_ingress(model);
+  add_nodes_to_graph(graph, ModelAccess::build_public_route_nodes(model, opt, mixed),
                      opt.include_input ? input_allocation : InputMemoryTarget::Unspecified);
 
   runtime::FragmentBoundaryHints fragment_hints;
-  const bool tensor_mode = pipeline_requires_tensor_input(model.impl_->preprocess_plan);
+  const bool tensor_mode = mixed || pipeline_requires_tensor_input(model.impl_->preprocess_plan);
   const bool bundled_fan_in = plan_uses_bundled_fan_in(model.impl_->preprocess_plan);
   const bool use_input_route_processor =
-      plan_uses_model_input_route_processor(model.impl_->preprocess_plan);
+      mixed || plan_uses_model_input_route_processor(model.impl_->preprocess_plan);
+  fragment_hints.image_ingress = mixed;
   fragment_hints.tensor_mode = tensor_mode;
   fragment_hints.bundled_fan_in = bundled_fan_in;
   fragment_hints.ingress_inputs =
       model_input_appsrc_options_list(model.impl_->pack, model.impl_->preprocess_plan, tensor_mode);
   fragment_hints.ingress_allocation = input_allocation;
   fragment_hints.ingress_endpoint_names =
-      make_unique_endpoint_names(ingress_names_from_contracts(normalized_ingress_contracts(
-                                     model.impl_->preprocess_plan.session_route_plan)),
-                                 "ifm");
+      public_ingress_names(model.impl_->preprocess_plan.session_route_plan);
   if (fragment_hints.ingress_endpoint_names.empty()) {
     for (std::size_t i = 0; i < fragment_hints.ingress_inputs.size(); ++i) {
       fragment_hints.ingress_endpoint_names.push_back(

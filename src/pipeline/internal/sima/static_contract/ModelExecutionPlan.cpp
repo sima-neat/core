@@ -990,6 +990,13 @@ const std::vector<ModelOutputSpec>& ModelExecutionPlan::model_outputs() const no
 const ValueSpec* ModelExecutionPlan::value(const ValueId id) const noexcept {
   return id < data_->values.size() ? &data_->values[id] : nullptr;
 }
+std::optional<ValueId> ModelExecutionPlan::model_input(const std::string_view name) const noexcept {
+  for (const auto id : data_->model_inputs) {
+    if (const auto* input = value(id); input && input->name == name)
+      return id;
+  }
+  return std::nullopt;
+}
 const CarrierSpec* ModelExecutionPlan::carrier(const CarrierId id) const noexcept {
   const auto found = std::find_if(data_->carriers.begin(), data_->carriers.end(),
                                   [id](const CarrierSpec& carrier) { return carrier.id == id; });

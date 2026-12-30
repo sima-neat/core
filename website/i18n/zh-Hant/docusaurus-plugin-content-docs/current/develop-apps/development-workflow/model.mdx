@@ -83,6 +83,7 @@ outputs = model.output_specs()
 |---|---|---|
 | 傳送已解碼的影像輸入 | `preprocess.kind`、`preprocess.preset` 以及特定的預處理欄位，例如調整大小、顏色、佈局、正規化、量化或鑲嵌 | 當您的應用程式傳送像素，且 Neat 應將其調整為模型合約時，請使用此選項。 |
 | 提供符合模型公開輸入的張量 | 不設定前處理選項 | 保留所需的 Cast/Quant/Tess 轉接器，包括已調整大小及正規化的 FP32 輸入。 |
+| 將影像傳送至多輸入模型的部分輸入 | 以輸入名稱為鍵的 `preprocess_by_input` | 列出的輸入接收影像，其他輸入接收張量。請參閱[對多輸入模型的單一輸入進行前處理](#preprocess-one-input-of-a-multi-input-model)。 |
 | 解碼偵測輸出 | `decode_type`、`decode_type_option`、`score_threshold`、`nms_iou_threshold`、`top_k`、`num_classes` | 偵測模型需要明確的解碼意圖。 |
 | 保留提取的模型檔案以供檢查 | `cleanup_extracted_model_data = false` | 在偵錯時很有用。對於正常執行，請保留預設值。 |
 | 在一個程序中執行多個模型路徑 | `name_suffix` 和圖元素名稱的前綴/後綴 | 使生成的名稱和診斷資訊更易於閱讀。 |
@@ -220,6 +221,7 @@ model = pyneat.Model(model_path)
 | 在推理之前進行量化 | `preprocess.quantize` |
 | 在推理之前進行鑲嵌 | `preprocess.tessellate` |
 | 使用有序轉換列表進行覆寫 | `preprocess.transforms` |
+| 對多輸入模型的具名輸入進行前處理 | `preprocess_by_input` |
 
 設定描述您實際發送的輸入的最小選項集。規格是合約；解析後的預處理計畫是收據。
 
@@ -326,6 +328,58 @@ outputs = model.run([left_tensor, right_tensor], timeout_ms=2000)
 </CodeTabs>
 
 如果批次模型預期輸入的形狀為 `[N, ...]`，請根據輸入規格，將 `N` 放入張量形狀中。除非模型具有 `N` 輸入端口，否則請勿傳遞 `N` 分開的 Python 列表項目。
+
+### 對多輸入模型的單一輸入進行前處理 {#preprocess-one-input-of-a-multi-input-model}
+
+有些模型同時接收影像與其他張量，例如攝影機畫面與提示詞元向量。請為每個接收影像的輸入設定 `preprocess_by_input`，以輸入名稱為鍵。`model.graph().inputs()` 會依 `input_specs()` 的順序列出名稱。每個項目都是一個 `PreprocessOptions`，包含您需要的調整大小、色彩、裁切與正規化欄位。Neat 仍會依模型需求對每個輸入進行量化、鑲嵌與版面配置。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::PreprocessOptions image;
+image.resize.enable = simaai::neat::AutoFlag::On;
+image.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+image.preset = simaai::neat::NormalizePreset::ImageNet;
+
+simaai::neat::Model::Options options;
+options.preprocess_by_input["image"] = image;
+simaai::neat::Model model(model_path, options);
+
+// Pass one tensor per input, in input_specs() order.
+simaai::neat::TensorList inputs{
+    simaai::neat::Tensor::from_cv_mat(frame, simaai::neat::ImageSpec::PixelFormat::BGR), tokens};
+simaai::neat::TensorList outputs = model.run(inputs, /*timeout_ms=*/2000);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = pyneat.PreprocessOptions()
+image.resize.enable = pyneat.AutoFlag.On
+image.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
+image.preset = pyneat.NormalizePreset.ImageNet
+
+options = pyneat.ModelOptions()
+options.preprocess_by_input["image"] = image
+model = pyneat.Model(model_path, options)
+
+# Pass one tensor per input, in input_specs() order.
+image_tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.BGR)
+outputs = model.run([image_tensor, tokens], timeout_ms=2000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- 列出的輸入接收最大 1920×1080 的影像。若影像較大，請在其項目中設定 `input_max_width` 和 `input_max_height`。`input_specs()` 會將其回報為 `UInt8` 影像。
+- 未列出的輸入接收 `input_specs()` 所描述的張量。若未列出的輸入需要不同的轉換，或不經轉換直接送入 MLA 的輸入排在需要轉換的輸入之後，建立模型就會失敗。
+- 影像前處理請設定在 `preprocess` 或 `preprocess_by_input` 其中之一，不可同時設定。
+- 請勿在項目中設定 `quantize`、`tessellate`、`layout_convert` 或 `transforms`。模型會為每個輸入設定這些項目。
+- 請將輸入推送至模型的執行器。其他 `Graph` 節點無法供應這些輸入，此模型不能是含有分支的 `Graph` 的一部分，且此模型的 `model.preprocess()` 沒有單一片段。
+- `push()`、`try_push()` 和 `run()` 會在返回前準備輸入；若單一準備步驟超過 10 秒，就會擲出例外。`timeout_ms` 不會改變此上限。`model.benchmark()` 的延遲包含此準備時間，`runner.start_measurement()` 則不包含。
+- `decode_type` 方框解碼僅接受一個列出的影像輸入。當 `output_width` 和 `output_height` 為影格大小，且影像採用 letterbox 縮放時，`semantic_segmentation` 也是如此；若有多個影像，請將兩者設為類別圖所屬影像的模型輸入大小。
 
 ## 檢查路由計畫
 

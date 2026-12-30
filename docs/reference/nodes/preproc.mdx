@@ -148,6 +148,7 @@ Crop windows support Nearest, Bilinear and BilinearAntialiased. Raw NO_SCALING i
 | Full model route | `Model model(path, opt); graph.add(model);` | Recommended for production pipelines. The model archive and route planner resolve the exact Preproc graph family and tensor handoff. |
 | Standalone stage | `stages::Preproc(images, model)` | Useful for smoke tests, debugging preprocessing, or feeding MLA manually. |
 | ROI-list stage | `stages::Preproc(images, model, rois)` | Use when each output should be produced from a runtime window over one or more source images. |
+| One input of a multi-input model | `opt.preprocess_by_input["image"] = image_opts; Model model(path, opt);` | Each listed input gets its own Preproc; the other inputs take tensors. See [Preprocess one input of a multi-input model](/develop-apps/development-workflow/model#preprocess-one-input-of-a-multi-input-model). |
 | Manual node | `nodes::Preproc(PreprocOptions{...})` | Advanced graph authoring only. Prefer model-managed construction when a model archive is available. |
 
 ## API surface
@@ -195,7 +196,7 @@ pyneat.stages.preproc(
 
 ## Model preprocessing options
 
-These are the user-facing options to prefer in application code.
+These are the user-facing options to prefer in application code. On a multi-input model, the same fields set in an `opt.preprocess_by_input[name]` entry apply to that input only.
 
 ### Resize and aspect ratio {#resize-and-aspect-ratio}
 

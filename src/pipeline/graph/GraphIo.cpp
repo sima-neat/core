@@ -1509,6 +1509,16 @@ void write_model_options_json(std::ostream& oss, const Model::Options& opt) {
   // Written only when set, so existing graphs keep their established text.
   if (!opt.multimask_output)
     oss << ",\"multimask_output\":false";
+  if (!opt.preprocess_by_input.empty()) {
+    oss << ",\"preprocess_by_input\":{";
+    bool first = true;
+    for (const auto& [name, entry] : opt.preprocess_by_input) {
+      oss << (first ? "" : ",") << '"' << json_escape(name) << "\":";
+      write_preprocess_options_json(oss, entry);
+      first = false;
+    }
+    oss << "}";
+  }
   oss << "}";
 }
 
@@ -1563,6 +1573,11 @@ Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
     opt.boxdecode_resize_mode =
         enum_field(obj, "boxdecode_resize_mode", ResizeMode::Stretch, ResizeMode::Crop);
   opt.multimask_output = scalar_field(obj, "multimask_output", opt.multimask_output);
+  if (const auto* v = optional_object(obj, "preprocess_by_input")) {
+    for (const auto& [name, entry] : *v)
+      opt.preprocess_by_input[name] =
+          parse_preprocess_options_json(checked_object(entry, "preprocess_by_input entry"));
+  }
   opt.upstream_name = scalar_field(obj, "upstream_name", opt.upstream_name);
   opt.name_suffix = scalar_field(obj, "name_suffix", opt.name_suffix);
   opt.cleanup_extracted_model_data =

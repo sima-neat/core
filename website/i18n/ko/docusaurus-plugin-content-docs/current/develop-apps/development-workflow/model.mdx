@@ -83,6 +83,7 @@ outputs = model.output_specs()
 |---|---|---|
 | 디코딩된 이미지 입력을 전송 | `preprocess.kind`, `preprocess.preset` 및 크기 조정, 색상, 레이아웃, 정규화, 양자화 또는 테셀레이션과 같은 특정 전처리 필드 | 애플리케이션에서 픽셀을 전송하고 Neat가 이를 모델 계약에 맞게 조정해야 할 때 사용하세요. |
 | 모델의 공개 입력에 맞는 텐서 제공 | 전처리 옵션을 설정하지 않습니다. | 크기 조정과 정규화를 마친 FP32 입력에도 필요한 Cast/Quant/Tess 어댑터를 유지합니다. |
+| 다중 입력 모델의 일부 입력에 이미지 전송 | 입력 이름을 키로 하는 `preprocess_by_input` | 지정한 입력은 이미지를 받고, 나머지 입력은 텐서를 받습니다. [다중 입력 모델의 한 입력 전처리](#preprocess-one-input-of-a-multi-input-model)를 참조하십시오. |
 | 감지 출력을 디코딩 | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | 감지 모델은 명시적인 디코딩 의도가 필요합니다. |
 | 추출된 모델 파일을 검사를 위해 보관 | `cleanup_extracted_model_data = false` | 디버깅 중에 유용합니다. 일반 실행에서는 기본값을 유지하세요. |
 | 하나의 프로세스에서 여러 모델 경로 실행 | `name_suffix` 및 그래프 요소 이름 접두사/접미사 | 생성된 이름과 진단 정보를 읽기 쉽게 유지합니다. |
@@ -220,6 +221,7 @@ model = pyneat.Model(model_path)
 | 추론 전에 양자화 | `preprocess.quantize` |
 | 추론 전에 테셀레이션 | `preprocess.tessellate` |
 | 순서가 지정된 변환 목록으로 재정의 | `preprocess.transforms` |
+| 다중 입력 모델의 이름 있는 입력 전처리 | `preprocess_by_input` |
 
 실제로 전송하는 입력에 대한 가장 작은 옵션 세트를 설정하세요. 사양은 계약이고, 결정된 전처리 계획은 영수증입니다.
 
@@ -326,6 +328,58 @@ outputs = model.run([left_tensor, right_tensor], timeout_ms=2000)
 </CodeTabs>
 
 일괄 처리 모델이 `[N, ...]` 형태를 예상하는 경우, 입력 사양에 따라 텐서 형태에 `N`을 넣습니다. 모델에 `N` 입력 포트가 없는 한, `N` 별도의 Python 목록 항목을 전달하지 마십시오.
+
+### 다중 입력 모델의 한 입력 전처리 {#preprocess-one-input-of-a-multi-input-model}
+
+일부 모델은 이미지와 다른 텐서를 함께 받습니다. 예를 들어 카메라 프레임과 프롬프트 토큰 벡터입니다. 이미지를 받는 각 입력에 대해 입력 이름을 키로 `preprocess_by_input`을 설정합니다. `model.graph().inputs()`는 입력 이름을 `input_specs()` 순서로 나열합니다. 각 항목은 필요한 크기 조정, 색상, 자르기, 정규화 필드를 담은 `PreprocessOptions`입니다. 각 입력의 양자화, 테셀레이션, 레이아웃은 여전히 모델이 요구하는 대로 Neat가 처리합니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::PreprocessOptions image;
+image.resize.enable = simaai::neat::AutoFlag::On;
+image.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+image.preset = simaai::neat::NormalizePreset::ImageNet;
+
+simaai::neat::Model::Options options;
+options.preprocess_by_input["image"] = image;
+simaai::neat::Model model(model_path, options);
+
+// Pass one tensor per input, in input_specs() order.
+simaai::neat::TensorList inputs{
+    simaai::neat::Tensor::from_cv_mat(frame, simaai::neat::ImageSpec::PixelFormat::BGR), tokens};
+simaai::neat::TensorList outputs = model.run(inputs, /*timeout_ms=*/2000);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = pyneat.PreprocessOptions()
+image.resize.enable = pyneat.AutoFlag.On
+image.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
+image.preset = pyneat.NormalizePreset.ImageNet
+
+options = pyneat.ModelOptions()
+options.preprocess_by_input["image"] = image
+model = pyneat.Model(model_path, options)
+
+# Pass one tensor per input, in input_specs() order.
+image_tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.BGR)
+outputs = model.run([image_tensor, tokens], timeout_ms=2000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- 지정한 입력은 최대 1920×1080 이미지를 받습니다. 더 큰 이미지를 사용하려면 해당 항목에 `input_max_width`와 `input_max_height`를 설정하십시오. `input_specs()`는 이 입력을 `UInt8` 이미지로 보고합니다.
+- 지정하지 않은 입력은 `input_specs()`가 설명하는 텐서를 받습니다. 지정하지 않은 입력들에 서로 다른 변환이 필요하거나, 변환 없이 MLA로 전달되는 입력이 변환이 필요한 입력보다 뒤에 있으면 모델 생성이 실패합니다.
+- 이미지 전처리는 `preprocess` 또는 `preprocess_by_input` 중 하나에만 설정하십시오.
+- 항목에 `quantize`, `tessellate`, `layout_convert`, `transforms`를 설정하지 마십시오. 모델이 입력마다 이를 설정합니다.
+- 입력은 모델의 러너에 푸시하십시오. 다른 `Graph` 노드는 이 입력을 공급할 수 없고, 이 모델은 분기가 있는 `Graph`의 일부가 될 수 없으며, 이 모델의 `model.preprocess()`에는 단일 프래그먼트가 없습니다.
+- `push()`, `try_push()`, `run()`은 반환하기 전에 입력을 준비하며, 준비 단계 하나가 10초를 넘으면 예외를 발생시킵니다. `timeout_ms`는 이 제한을 바꾸지 않습니다. `model.benchmark()`의 지연 시간에는 이 준비가 포함되지만 `runner.start_measurement()`에는 포함되지 않습니다.
+- `decode_type` 박스 디코딩은 지정한 이미지 입력이 하나일 때만 사용할 수 있습니다. `semantic_segmentation`도 `output_width`와 `output_height`가 프레임 크기이고 이미지에 레터박스를 적용하면 마찬가지입니다. 이미지가 여러 개이면 두 값을 클래스 맵이 속한 이미지의 모델 입력 크기로 설정하십시오.
 
 ## 라우트 계획 검사
 

@@ -83,6 +83,7 @@ outputs = model.output_specs()
 | --- | --- | --- |
 | Надсилати декодоване зображення | `preprocess.kind`, `preprocess.preset` та окремі поля попередньої обробки, як-от зміна розміру, колір, розташування осей (layout), нормалізація, квантування або теселяція | Використовуйте це, коли застосунок надсилає пікселі, а Neat має адаптувати їх до контракту моделі. |
 | Передати тензори, що відповідають публічним входам моделі | Залиште параметри попередньої обробки незаданими | Зберігає потрібні адаптери Cast/Quant/Tess, зокрема для вже масштабованих і нормалізованих входів FP32. |
+| Передати зображення на деякі входи моделі з кількома входами | `preprocess_by_input` з назвою входу як ключем | Перелічені входи приймають зображення, решта — тензори. Див. [Попередня обробка одного входу моделі з кількома входами](#preprocess-one-input-of-a-multi-input-model). |
 | Декодувати вихід виявлення | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | Моделям виявлення потрібен явно заданий намір декодування. |
 | Зберегти видобуті файли моделі для перегляду | `cleanup_extracted_model_data = false` | Корисно під час налагодження. Залиште значення за замовчуванням для звичайного запуску. |
 | Запустити кілька маршрутів моделей в одному процесі | `name_suffix` та префікс/суфікс назв елементів графа | Зберігає згенеровані назви та діагностику читабельними. |
@@ -220,6 +221,7 @@ model = pyneat.Model(model_path)
 | Квантувати перед інференсом | `preprocess.quantize` |
 | Виконати теселяцію перед інференсом | `preprocess.tessellate` |
 | Перевизначити впорядкованим списком перетворень | `preprocess.transforms` |
+| Попередньо обробити названі входи моделі з кількома входами | `preprocess_by_input` |
 
 Задайте найменший набір параметрів, який описує вхідні дані, що ви насправді надсилаєте. Специфікації — це контракт, а остаточний (resolved) план попередньої обробки — це підтвердження.
 
@@ -326,6 +328,58 @@ outputs = model.run([left_tensor, right_tensor], timeout_ms=2000)
 </CodeTabs>
 
 Якщо пакетна модель очікує форму `[N, ...]`, вкажіть `N` у формі тензора відповідно до специфікації входу. Не передавайте `N` окремих елементів списку Python, якщо модель не має `N` вхідних портів.
+
+### Попередня обробка одного входу моделі з кількома входами {#preprocess-one-input-of-a-multi-input-model}
+
+Деякі моделі приймають зображення та інші тензори, наприклад кадр камери й вектор токенів підказки. Задайте `preprocess_by_input` для кожного входу, що приймає зображення, з назвою входу як ключем. `model.graph().inputs()` перелічує назви в порядку `input_specs()`. Кожен запис — це `PreprocessOptions` з потрібними полями масштабування, кольору, обрізання й нормалізації. Neat і далі квантує, теселює та розкладає кожен вхід так, як цього вимагає модель.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::PreprocessOptions image;
+image.resize.enable = simaai::neat::AutoFlag::On;
+image.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+image.preset = simaai::neat::NormalizePreset::ImageNet;
+
+simaai::neat::Model::Options options;
+options.preprocess_by_input["image"] = image;
+simaai::neat::Model model(model_path, options);
+
+// Pass one tensor per input, in input_specs() order.
+simaai::neat::TensorList inputs{
+    simaai::neat::Tensor::from_cv_mat(frame, simaai::neat::ImageSpec::PixelFormat::BGR), tokens};
+simaai::neat::TensorList outputs = model.run(inputs, /*timeout_ms=*/2000);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+image = pyneat.PreprocessOptions()
+image.resize.enable = pyneat.AutoFlag.On
+image.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
+image.preset = pyneat.NormalizePreset.ImageNet
+
+options = pyneat.ModelOptions()
+options.preprocess_by_input["image"] = image
+model = pyneat.Model(model_path, options)
+
+# Pass one tensor per input, in input_specs() order.
+image_tensor = pyneat.Tensor.from_numpy(frame, copy=True, image_format=pyneat.PixelFormat.BGR)
+outputs = model.run([image_tensor, tokens], timeout_ms=2000)
+```
+
+</CodeTab>
+</CodeTabs>
+
+- Перелічений вхід приймає зображення розміром до 1920×1080. Для більших зображень задайте `input_max_width` і `input_max_height` у його записі. `input_specs()` повідомляє його як зображення `UInt8`.
+- Вхід, якого немає в переліку, приймає тензор, описаний в `input_specs()`. Створення моделі завершується помилкою, якщо входи, яких немає в переліку, потребують різних перетворень або якщо вхід, що надходить до MLA без змін, іде після входу, який потребує перетворення.
+- Задавайте попередню обробку зображень у `preprocess` або в `preprocess_by_input`, але не в обох.
+- Не задавайте `quantize`, `tessellate`, `layout_convert` або `transforms` у записі. Модель задає їх для кожного входу.
+- Надсилайте входи в runner моделі. Інший вузол `Graph` не може їх подавати, модель не може бути частиною `Graph` з розгалуженнями, а `model.preprocess()` для такої моделі не має єдиного фрагмента.
+- `push()`, `try_push()` і `run()` готують входи до свого завершення й викидають виняток, якщо один крок підготовки триває понад 10 секунд. `timeout_ms` не змінює цього обмеження. Затримка в `model.benchmark()` враховує підготовку, а `runner.start_measurement()` — ні.
+- Декодування рамок `decode_type` приймає лише один перелічений вхід зображення. Так само й `semantic_segmentation`, коли `output_width` і `output_height` задають розмір кадру, а зображення масштабується з полями (letterbox); для кількох зображень задайте обом значенням розмір входу моделі для зображення, якому відповідає карта класів.
 
 ## Перевірка плану маршруту
 

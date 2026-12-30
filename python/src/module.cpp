@@ -129,6 +129,7 @@
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
 NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ScaleByOutput);
 NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
+NB_MAKE_OPAQUE(simaai::neat::Model::Options::PreprocessByInput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -150,6 +151,24 @@ auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
     }
     return nb::none();
   };
+}
+
+using PreprocessByInput = simaai::neat::Model::Options::PreprocessByInput;
+
+// Removes an entry. A Python object that still refers to it keeps it alive.
+void remove_preprocess_entry(PreprocessByInput& entries, PreprocessByInput::iterator position) {
+  auto node = entries.extract(position);
+  const nb::object entry = nb::find(node.mapped());
+  if (entry.is_valid()) {
+    nb::detail::keep_alive(
+        entry.ptr(), new PreprocessByInput::node_type(std::move(node)),
+        [](void* kept) noexcept { delete static_cast<PreprocessByInput::node_type*>(kept); });
+  }
+}
+
+void clear_preprocess_entries(PreprocessByInput& entries) {
+  while (!entries.empty())
+    remove_preprocess_entry(entries, entries.begin());
 }
 
 // A Python value that does not fit the C++ type is an option error, like a value out of range.
@@ -5605,9 +5624,35 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_height", &simaai::neat::Model::SemanticSegmentationOptions::output_height)
       .def_rw("align_corners", &simaai::neat::Model::SemanticSegmentationOptions::align_corners);
 
+  auto preprocess_by_input =
+      nb::bind_map<PreprocessByInput, nb::rv_policy::reference_internal>(m, "_PreprocessByInput");
+  // The bound versions free an entry that Python can still refer to.
+  nb::delattr(preprocess_by_input, "__delitem__");
+  nb::delattr(preprocess_by_input, "clear");
+  preprocess_by_input
+      .def("__delitem__",
+           [](PreprocessByInput& entries, const std::string& name) {
+             const auto entry = entries.find(name);
+             if (entry == entries.end())
+               throw nb::key_error();
+             remove_preprocess_entry(entries, entry);
+           })
+      .def("clear", &clear_preprocess_entries, "Remove all items");
   nb::class_<simaai::neat::Model::Options>(m, "ModelOptions")
       .def(nb::init<>())
       .def_rw("preprocess", &simaai::neat::Model::Options::preprocess)
+      .def_prop_rw(
+          "preprocess_by_input",
+          [](simaai::neat::Model::Options& options) -> PreprocessByInput& {
+            return options.preprocess_by_input;
+          },
+          [](simaai::neat::Model::Options& options, PreprocessByInput entries) {
+            clear_preprocess_entries(options.preprocess_by_input);
+            options.preprocess_by_input = std::move(entries);
+          },
+          nb::for_getter(nb::rv_policy::reference_internal),
+          "Image preprocessing for individual inputs of a multi-input model, keyed by "
+          "input name. Listed inputs take an image; the others take a tensor.")
       .def_rw("decode_type", &simaai::neat::Model::Options::decode_type)
       .def_rw("decode_type_option", &simaai::neat::Model::Options::decode_type_option)
       .def_rw("score_threshold", &simaai::neat::Model::Options::score_threshold)
