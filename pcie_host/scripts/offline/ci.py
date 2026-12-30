@@ -2,22 +2,30 @@
 """Build offline variants from authenticated Vulcan publication snapshots."""
 import argparse
 import base64
+import contextlib
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import time
+import urllib.error
 from urllib.parse import quote
+import urllib.request
 
-import assemble
+if __package__:
+    from . import assemble
+else:
+    import assemble
 
 HERE = Path(__file__).resolve().parent
 TUPLES = [('ubuntu22', 'amd64'), ('ubuntu22', 'arm64'), ('ubuntu24', 'amd64'), ('ubuntu24', 'arm64')]
 
 
-def run(*args):
-    return subprocess.check_output(list(map(str, args)), text=True).strip()
+def run(*args, stderr=None):
+    return subprocess.check_output(list(map(str, args)), text=True, stderr=stderr).strip()
 
 
 def prefix(ref, sha, distro=None, arch=None):
@@ -94,36 +102,181 @@ def offline_identity(data, sha, ref, distro, arch, inputs):
         raise ValueError('existing offline publication differs; refusing replacement')
 
 
-def verify_uploaded(bucket, key, digest):
-    data = json.loads(run('aws', 's3api', 'head-object', '--bucket', bucket,
+def uploaded(bucket, key):
+    """Return the object's HEAD response and its full SHA-256."""
+    head = json.loads(run('aws', 's3api', 'head-object', '--bucket', bucket,
                           '--key', key, '--checksum-mode', 'ENABLED'))
-    expected = base64.b64encode(bytes.fromhex(digest)).decode()
-    if data.get('ChecksumSHA256') != expected:
-        raise ValueError('uploaded object checksum differs: '+key)
+    try:
+        digest = base64.b64decode(head.get('ChecksumSHA256', ''), validate=True)
+    except ValueError:
+        digest = b''
+    if len(digest) != 32:
+        raise ValueError('uploaded object has no full SHA-256 checksum: '+key)
+    return head, digest.hex()
+
+
+def verify_uploaded(bucket, key, digest):
+    head, actual = uploaded(bucket, key)
+    if actual != digest:
+        raise ValueError(f'uploaded object checksum differs: {key}: expected {digest}, found {actual}')
+    return head
+
+
+def content_type(key):
+    name = key.rsplit('/', 1)[-1]
+    if name.startswith('metadata') and name.endswith('.json'):
+        return 'application/json'
+    return {'.deb': 'application/vnd.debian.binary-package', '.gz': 'application/gzip',
+            '.sha256': 'text/plain'}.get(Path(name).suffix, 'application/octet-stream')
 
 
 def put(bucket, key, path, kms, immutable=False):
+    """Upload and verify; an immutable upload raises FileExistsError if the key exists."""
     digest = assemble.sha(path)
     command = ['aws', 's3api', 'put-object', '--bucket', bucket, '--key', key,
                '--body', str(path), '--server-side-encryption', 'aws:kms',
                '--checksum-algorithm', 'SHA256', '--checksum-sha256',
                base64.b64encode(bytes.fromhex(digest)).decode(),
-               '--content-type', 'application/json' if key.endswith(('.json', '.json.pending')) else 'application/gzip']
+               '--content-type', content_type(key)]
     if kms:
         command += ['--ssekms-key-id', kms]
     if immutable:
         command += ['--if-none-match', '*']
-    run(*command)
-    verify_uploaded(bucket, key, digest)
-
-
-def put_resource(bucket, key, path, kms):
     try:
-        put(bucket, key, path, kms, immutable=True)
-    except subprocess.CalledProcessError:
-        # A previous run may already have uploaded the same resource. Compare
-        # the full digest: a short-hash collision must fail rather than overwrite.
-        verify_uploaded(bucket, key, assemble.sha(path))
+        run(*command, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        if immutable and '(PreconditionFailed)' in (error.stderr or ''):
+            raise FileExistsError(key) from error
+        raise RuntimeError(f'Cannot upload {key}: {error.stderr}') from error
+    return verify_uploaded(bucket, key, digest)
+
+
+def put_resource(bucket, key, path, kms, replacement_reason=None, replaced=None):
+    """Create the object or reuse identical bytes. Different bytes are replaced only for a
+    reason, which is recorded in replaced before the upload can change the object."""
+    try:
+        return put(bucket, key, path, kms, immutable=True)
+    except FileExistsError:
+        # Compare the full digest: a short-hash collision must fail rather than overwrite.
+        head, actual = uploaded(bucket, key)
+    digest = assemble.sha(path)
+    if actual == digest:
+        return head
+    if replacement_reason is None:
+        raise ValueError(f'uploaded object checksum differs: {key}: expected {digest}, found {actual}')
+    print(f'Replacing {key} ({replacement_reason})', flush=True)
+    replaced[key] = replacement_reason
+    return put(bucket, key, path, kms)
+
+
+def viewer_path(key):
+    # The S3 key already contains an encoded ref, so its "%" is encoded again.
+    return '/' + quote(key, safe='/')
+
+
+def delivered(base_url, key, head):
+    """Whether the viewer URL serves the verified S3 object; False if stale or missing."""
+    document = content_type(key) == 'application/json'
+    request = urllib.request.Request(base_url.rstrip('/') + viewer_path(key),
+                                     method='GET' if document else 'HEAD',
+                                     headers={'Accept-Encoding': 'identity'})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if document:
+                digest = hashlib.sha256(response.read()).digest()
+                return base64.b64encode(digest).decode() == head['ChecksumSHA256']
+            etag, length = response.headers.get('ETag'), response.headers.get('Content-Length')
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+    if not etag or not length:
+        raise ValueError('viewer response has no ETag or Content-Length')
+    return (etag.strip('"'), int(length)) == (head['ETag'].strip('"'), head['ContentLength'])
+
+
+def undelivered(base_url, heads):
+    """Retry for up to 30 seconds; return the keys that stay stale or missing."""
+    pending = sorted(heads)
+    for delay in (0, 5, 10, 15):
+        if delay:
+            time.sleep(delay)
+        stale, errors = [], []
+        for key in pending:
+            try:
+                if not delivered(base_url, key, heads[key]):
+                    stale.append(key)
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                errors.append((key, error))
+        pending = stale + [key for key, _ in errors]
+        if not pending:
+            break
+    if errors:
+        # An invalidation cannot repair access, transport or server errors.
+        raise RuntimeError('Cannot verify viewer delivery: '
+                           + '; '.join(f'{viewer_path(key)}: {error!r}' for key, error in errors))
+    return stale
+
+
+def report(text):
+    print(text, flush=True)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write(text + '\n')
+
+
+def invalidate(base_url, distribution, heads, reasons):
+    """Request one invalidation of the exact paths in reasons, wait and verify them again."""
+    keys = sorted(reasons)
+    report('\n'.join([f'CloudFront: {len(keys)} invalidation paths:', '']
+                     + [f'- `{viewer_path(key)}`: {reasons[key]}' for key in keys] + ['']))
+    try:
+        invalidation = run('aws', 'cloudfront', 'create-invalidation', '--distribution-id', distribution,
+                           '--paths', *map(viewer_path, keys), '--query', 'Invalidation.Id', '--output', 'text')
+        if not invalidation or invalidation == 'None':
+            raise RuntimeError('CloudFront did not return an invalidation ID')
+        report(f'Invalidation ID: {invalidation}')
+        run('aws', 'cloudfront', 'wait', 'invalidation-completed',
+            '--distribution-id', distribution, '--id', invalidation)
+        # An upload that failed has no verified HEAD to compare with.
+        stale = undelivered(base_url, {key: heads[key] for key in keys if key in heads})
+        if stale:
+            raise RuntimeError('Viewer paths remain stale after invalidation: '
+                               + ', '.join(map(viewer_path, stale)))
+    except Exception as error:
+        report(f'Invalidation failed: {error}')
+        raise
+    report('Invalidation completed and verified.')
+
+
+@contextlib.contextmanager
+def verified_delivery(bucket, base_url, distribution):
+    """Yield (heads, replaced) for the uploads of the block, then verify them through CloudFront.
+
+    Only replaced paths and paths that stay stale or missing after the retries are
+    invalidated. A later run finds identical objects and cannot tell that they were
+    replaced, so their paths are invalidated even if an upload or a probe fails.
+    """
+    heads, replaced = {}, {}
+    try:
+        yield heads, replaced
+        if not distribution:
+            return
+        reasons = dict(replaced)
+        # Other edges may still cache a replaced object, so its path needs no probe.
+        for key in undelivered(base_url, {key: head for key, head in heads.items() if key not in replaced}):
+            verify_uploaded(bucket, key, base64.b64decode(heads[key]['ChecksumSHA256']).hex())
+            reasons[key] = 'stale or missing response after retries'
+    except BaseException:
+        if distribution and replaced:
+            # invalidate() reports its own failure; the original error fails the job.
+            with contextlib.suppress(Exception):
+                invalidate(base_url, distribution, heads, replaced)
+        raise
+    if reasons:
+        invalidate(base_url, distribution, heads, reasons)
+    else:
+        report(f'CloudFront: {len(heads)} viewer paths verified, 0 invalidation paths.')
 
 
 def is_core(args):
@@ -264,7 +417,10 @@ def core_identity(data, args, inputs, minimal):
         raise ValueError('existing standalone Core publication differs')
 
 
-def existing(args, work, inputs, pending=True):
+def existing(args, work, inputs, pending=True, heads=None, finals=None):
+    """Find reusable metadata. Record archive HEADs in heads and published digests in finals."""
+    heads = {} if heads is None else heads
+    finals = {} if finals is None else finals
     base = artifact_prefix(args)
     ready, documents = {}, {}
     for filename in metadata_names(args):
@@ -273,6 +429,8 @@ def existing(args, work, inputs, pending=True):
             key = (staging_prefix(args, inputs) if suffix else base) + '/' + filename
             if not download(args.bucket, key, path, optional=True):
                 continue
+            if not suffix:
+                finals[key] = assemble.sha(path)
             data = json.loads(path.read_text())
             recorded_inputs = data.get('source_metadata_sha256')
             if (not isinstance(recorded_inputs, dict) or set(recorded_inputs) != set(inputs)
@@ -287,7 +445,7 @@ def existing(args, work, inputs, pending=True):
                 print('Source publications changed; rebuilding ' + base, flush=True)
                 continue
             for name, digest in data['resources-checksum'].items():
-                verify_uploaded(args.bucket, base+'/'+name, digest)
+                heads[base+'/'+name] = verify_uploaded(args.bucket, base+'/'+name, digest)
             ready[filename], documents[filename] = path, data
             break
     if ready and set(ready) != set(metadata_names(args)):
@@ -372,8 +530,11 @@ def build(args):
 
 
 def publish(args):
+    if args.distribution and not args.base_url:
+        raise ValueError('a CloudFront distribution requires the artifact base URL')
     args.work.mkdir(parents=True, exist_ok=False)
     ready, snapshots = [], []
+    archives, finals = {}, {}
     args.core = False
     for distro, arch in TUPLES:
         args.distro, args.arch = distro, arch
@@ -381,7 +542,7 @@ def publish(args):
         work.mkdir()
         _, _, inputs = source_metadata(args, work)
         snapshots.append((False, distro, arch, inputs))
-        path = existing(args, work, inputs)
+        path = existing(args, work, inputs, heads=archives, finals=finals)
         if path is None:
             raise ValueError('missing validated offline tuple: '+distro+'/'+arch)
         ready.extend((prefix(args.ref, args.sha, distro, arch), filename, record) for filename, record in path.items())
@@ -390,10 +551,12 @@ def publish(args):
     work.mkdir()
     _, _, inputs = source_metadata(args, work)
     snapshots.append((True, None, None, inputs))
-    path = existing(args, work, inputs)
+    path = existing(args, work, inputs, heads=archives, finals=finals)
     if path is None:
         raise ValueError('missing validated standalone Core bundle')
     ready.extend((artifact_prefix(args), filename, record) for filename, record in path.items())
+    with verified_delivery(args.bucket, args.base_url, args.distribution) as (heads, _):
+        heads.update(archives)
     # Online publications can be replaced while assembly is running. Recheck
     # every snapshot before exposing any replacement offline metadata.
     for index, (core, distro, arch, expected) in enumerate(snapshots):
@@ -406,13 +569,16 @@ def publish(args):
         if current != expected:
             raise ValueError('source publication changed before offline promotion; retry assembly')
     # Complete every read/check before publishing any new metadata.
-    for base, filename, path in ready:
-        if path.name == filename:
-            continue
-        put(args.bucket, base+'/'+filename, path, args.kms)
-    if args.distribution:
-        run('aws', 'cloudfront', 'create-invalidation', '--distribution-id', args.distribution,
-            '--paths', *['/'+quote(base, safe='/')+'/'+filename for base, filename, _ in ready])
+    with verified_delivery(args.bucket, args.base_url, args.distribution) as (heads, replaced):
+        for base, filename, path in ready:
+            key, digest = base+'/'+filename, assemble.sha(path)
+            if finals.get(key) == digest:
+                heads[key] = verify_uploaded(args.bucket, key, digest)
+                continue
+            if key in finals:
+                replaced[key] = 'changed offline inputs'
+                print(f'Replacing {key} ({replaced[key]})', flush=True)
+            heads[key] = put(args.bucket, key, path, args.kms)
     print('Published standalone Core and all four PCIe offline variants.')
 
 
@@ -431,6 +597,7 @@ def main():
     p.add_argument('--run-id', type=int)
     p.add_argument('--kms', default='')
     p.add_argument('--distribution', default='')
+    p.add_argument('--base-url', default='', help='artifact URL to verify when a distribution is set')
     args = p.parse_args()
     prefix(args.ref, args.sha)
     if args.command == 'build':

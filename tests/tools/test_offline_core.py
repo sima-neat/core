@@ -1,10 +1,14 @@
 """Standalone bundles retain integrity, isolation, and aggregate publication gates."""
+import base64
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
 import tarfile
 from types import SimpleNamespace
 from unittest.mock import patch
+import urllib.request
 
 import pytest
 
@@ -481,22 +485,39 @@ def test_reuse_requires_complete_consistent_core_profiles(tmp_path, mutation):
                 ci.existing(args, tmp_path, {'card': 'c'*64})
 
 
-def test_all_profiles_verified_before_any_metadata_is_published(tmp_path):
+@pytest.mark.parametrize('stale', [False, True])
+def test_all_profiles_verified_before_any_metadata_is_published(tmp_path, monkeypatch, stale):
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
     args = SimpleNamespace(work=tmp_path/'publish', ref='codex/offline', sha='a'*40,
-                           bucket='bucket', kms='', distribution='cdn')
-    def existing(args, work, inputs):
-        return {name: work/(name+'.pending') for name in ci.metadata_names(args)}
+                           bucket='bucket', kms='', distribution='cdn', base_url='https://viewer.test')
+    def existing(args, work, inputs, **_):
+        ready = {name: work/(name+'.pending') for name in ci.metadata_names(args)}
+        for path in ready.values():
+            path.write_text('{}')
+        return ready
+    base = 'core/codex%2Foffline/'+'a'*12+'/offline/'
+    minimal = 'https://viewer.test/'+base.replace('%2F', '%252F')+'metadata-minimal.json'
+    head = {'ChecksumSHA256': base64.b64encode(hashlib.sha256(b'{}').digest()).decode()}
+    requests, invalidations = [], []
+    def urlopen(request, timeout):
+        requests.append(request.full_url)
+        return io.BytesIO(b'old' if stale and not invalidations and request.full_url == minimal else b'{}')
+    def run(*command):
+        if 'create-invalidation' in command:
+            invalidations.append([arg for arg in command if arg.startswith('/')])
+        return 'INVALIDATION'
     with patch.object(ci, 'source_metadata', return_value=({}, {}, {})), \
-         patch.object(ci, 'existing', side_effect=existing), patch.object(ci, 'put') as put, \
-         patch.object(ci, 'run') as run:
+         patch.object(ci, 'existing', side_effect=existing), patch.object(ci, 'put', return_value=head) as put, \
+         patch.object(ci, 'verify_uploaded', return_value=head), patch.object(ci, 'run', side_effect=run), \
+         patch('urllib.request.urlopen', side_effect=urlopen), patch('time.sleep'):
         ci.publish(args)
     assert put.call_count == 6
     keys = {call.args[1] for call in put.call_args_list}
-    base = 'core/codex%2Foffline/'+'a'*12+'/offline/'
     assert base+'metadata.json' in keys
     assert base+'metadata-minimal.json' in keys
     assert all(not call.kwargs.get('immutable', False) for call in put.call_args_list)
-    assert '/'+base.replace('%2F','%252F')+'metadata-minimal.json' in run.call_args.args
+    assert minimal in requests
+    assert invalidations == ([[minimal.removeprefix('https://viewer.test')]] if stale else [])
 
 
 def test_extras_checksum_failure_prevents_collection(tmp_path):
