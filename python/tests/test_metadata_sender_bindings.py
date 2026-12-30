@@ -1,5 +1,8 @@
+import errno
 import json
 import socket
+
+import pytest
 
 import pyneat
 
@@ -66,3 +69,26 @@ def test_metadata_sender_loopback():
     assert stats.max_send_duration_ns >= stats.last_send_duration_ns
   finally:
     rx.close()
+
+
+@pytest.mark.parametrize("with_send_options", [False, True])
+def test_metadata_sender_refuses_port_outside_udp_range(with_send_options):
+  options = pyneat.MetadataSenderOptions()
+  options.host = "127.0.0.1"
+  options.metadata_port_base = 91000
+  args = (options, pyneat.MetadataSenderSendOptions()) if with_send_options else (options,)
+  sender = pyneat.MetadataSender(*args)
+  assert sender.ok()
+  assert sender.metadata_port() == 91000
+
+  for send in (lambda: sender.send_raw_json("{}"),
+               lambda: sender.send_metadata("tracking", "{}", 1, "frame")):
+    with pytest.raises(RuntimeError, match=r"\[1, 65535\]") as refused:
+      send()
+    assert "91000" in str(refused.value)
+
+  stats = sender.stats()
+  assert stats.send_attempts == 0
+  assert stats.datagrams_sent == 0
+  assert stats.send_failures == 2
+  assert stats.last_errno == errno.EINVAL
