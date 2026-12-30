@@ -256,6 +256,25 @@ sample.tensor = tensor
 
 For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the entries and assign the whole list back with `sample.tensors = tensors`.
 
+For a `Bundle`, `sample[index]`, `sample.fields` and a loop over the sample return copies of the fields. A copy shares the tensor data. Changing a copy does not change the bundle, and Python reports no error: `bundle[0].frame_id = 7` has no effect on the bundle. To change a field, read it, edit the copy and assign it back by index.
+
+```python
+field = bundle[0]
+field.frame_id = 7
+bundle[0] = field
+```
+
+To change many fields, read the list once, edit its entries and assign the list back. `sample.fields` builds a new list on every read, so `bundle.fields[0] = field` changes only a temporary list and has no effect on the bundle.
+
+```python
+fields = bundle.fields
+for field in fields:
+    field.frame_id = 7
+bundle.fields = fields
+```
+
+A loop runs over the fields the bundle had when the loop started. For a bundle inside a bundle, assign the field back into the inner bundle first, then the inner bundle back into the outer one. For a sample that is not a bundle, `sample[0]` is the sample itself, and `sample[0] = field` raises `TypeError`.
+
 ### Choose `TensorSet` or `Bundle`
 
 `TensorSet` and `Bundle` both carry more than one payload, but they mean different things:

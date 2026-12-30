@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import gc
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -83,6 +87,168 @@ def test_sample_tensors_read_is_independent_of_the_sample():
   assert kept.route.name == "boxes"
   assert kept.to_numpy().tolist() == [1, 2, 3, 4, 5, 6]
   assert len(sample.tensors) == 32
+
+
+def _bundle(count=2):
+  bundle = pyneat.Sample()
+  for index in range(count):
+    field = pyneat.make_text_sample(f"in{index}", "{}")
+    field.frame_id = index
+    bundle.append(field)
+  return bundle
+
+
+_FIELD_READS = {
+    "index": lambda bundle: bundle[0],
+    "fields": lambda bundle: bundle.fields[0],
+    "iteration": lambda bundle: next(iter(bundle)),
+}
+
+
+@pytest.mark.parametrize("read", _FIELD_READS.values(), ids=_FIELD_READS.keys())
+def test_bundle_field_read_is_independent_of_the_bundle(read):
+  bundle = _bundle()
+  kept = read(bundle)
+
+  # Checked first: a handle that aliased the stored field would dangle after the
+  # appends below, and using it could crash the interpreter.
+  kept.frame_id = 42
+  assert bundle[0].frame_id == 0
+
+  for index in range(64):
+    bundle.append(pyneat.make_text_sample(f"more{index}", "{}"))
+  assert (kept.frame_id, kept.port_name) == (42, "in0")
+  kept.port_name = "x" * 5000
+  assert bundle[1].port_name == "in1"
+
+  bundle.fields = []
+  assert (kept.frame_id, len(kept.port_name)) == (42, 5000)
+
+
+def test_bundle_changes_only_when_a_field_is_assigned():
+  bundle = pyneat.Sample()
+  bundle.append(_bundle())
+  bundle.append(pyneat.make_text_sample("meta", "{}"))
+  child = pyneat.make_text_sample("child", "{}")
+
+  bundle[1].frame_id = 7
+  bundle.fields[1].port_name = "renamed"
+  bundle[1].attributes["key"] = "value"
+  bundle[1].tensors = []
+  bundle[0].append(child)
+  bundle[0][0].frame_id = 7
+  assert (bundle[1].frame_id, bundle[1].port_name) == (-1, "meta")
+  assert "key" not in bundle[1].attributes
+  assert len(bundle[1].tensors) == 1
+  assert len(bundle[0]) == 2
+  assert bundle[0][0].frame_id == 0
+
+  fields = bundle.fields
+  fields[1].frame_id = 7
+  fields[1].attributes["key"] = "value"
+  fields[0].append(child)
+  bundle.fields = fields
+  assert bundle[1].frame_id == 7
+  assert bundle[1].attributes["key"] == "value"
+  assert [field.port_name for field in bundle[0]] == ["in0", "in1", "child"]
+
+
+@pytest.mark.parametrize("read", _FIELD_READS.values(), ids=_FIELD_READS.keys())
+def test_bundle_field_read_shares_tensor_storage(read):
+  array = np.arange(12, dtype=np.float32)
+  tensor = pyneat.Tensor.from_numpy(array, copy=False, memory=pyneat.TensorMemory.CPU)
+  bundle = pyneat.Sample()
+  bundle.append(pyneat.make_tensor_sample("in0", tensor))
+
+  kept = read(bundle)
+  assert kept.tensors[0].storage is tensor.storage
+  array[0] = 123.0
+  expected = array.copy()
+
+  del array, tensor, bundle
+  gc.collect()
+  assert kept.tensors[0].to_numpy(copy=False).tolist() == expected.tolist()
+
+
+def test_non_bundle_index_is_the_sample_itself():
+  single = pyneat.make_text_sample("metadata", "{}")
+  assert single[0] is single
+  assert single[-1] is single
+  single[0].frame_id = 5
+  assert single.frame_id == 5
+
+  copies = list(single)
+  assert len(copies) == 1 and copies[0] is not single
+  assert list(pyneat.Sample()) == []
+
+
+def test_bundle_loop_runs_over_the_fields_it_started_with():
+  bundle = _bundle(3)
+  seen = []
+  for field in bundle:
+    seen.append(field.port_name)
+    assert len(seen) <= 3
+    bundle.append(field)
+  assert seen == ["in0", "in1", "in2"]
+  assert len(bundle) == 6
+
+  loop = iter(_bundle(2))
+  gc.collect()
+  assert [field.port_name for field in loop] == ["in0", "in1"]
+  assert next(loop, None) is None
+
+
+_SHRINKING_BUNDLE_LOOP = """
+import pyneat
+
+bundle = pyneat.Sample()
+for name in ("in0", "in1", "in2"):
+  bundle.append(pyneat.make_text_sample(name, "{}"))
+loop = iter(bundle)
+seen = [next(loop).port_name]
+bundle.fields = []
+seen += [field.port_name for field in loop]
+print(seen)
+"""
+
+
+def test_bundle_loop_is_not_changed_by_assigning_fields():
+  # Child interpreter: a binding that reads the Bundle at each step reads freed memory here.
+  result = subprocess.run([sys.executable, "-c", _SHRINKING_BUNDLE_LOOP], check=False,
+                          capture_output=True, text=True, timeout=60)
+  assert result.returncode == 0, result.stderr
+  assert result.stdout.strip() == "['in0', 'in1', 'in2']"
+
+
+def test_bundle_item_assignment_replaces_one_field():
+  bundle = _bundle()
+  field = bundle[0]
+  field.frame_id = 7
+  field.port_name = "edited"
+  bundle[0] = field
+  assert (bundle[0].frame_id, bundle[0].port_name, len(bundle)) == (7, "edited", 2)
+
+  field.frame_id = 8
+  assert bundle[0].frame_id == 7
+  bundle[-1] = pyneat.make_text_sample("last", "{}")
+  assert bundle[1].port_name == "last"
+
+  nested = pyneat.Sample()
+  nested.append(_bundle())
+  inner = nested[0]
+  inner.append(pyneat.make_text_sample("child", "{}"))
+  nested[0] = inner
+  assert len(nested[0]) == 3
+
+  for index in (2, -3):
+    with pytest.raises(IndexError, match="^Sample index out of range$"):
+      _ = bundle[index]
+    with pytest.raises(IndexError, match="^Sample index out of range$"):
+      bundle[index] = field
+  with pytest.raises(TypeError, match="Bundle"):
+    pyneat.make_text_sample("metadata", "{}")[0] = field
+  with pytest.raises(TypeError):
+    bundle[0] = None
 
 
 def test_tensor_from_list_with_shape_and_dtype():
