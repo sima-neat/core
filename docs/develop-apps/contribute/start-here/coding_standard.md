@@ -23,12 +23,13 @@ This guide defines contribution rules for code that lands in the SiMa.ai Neat li
 - Duplicate includes in C/C++ sources are forbidden.
 - `.editorconfig` defines baseline whitespace rules (LF, final newline, no trailing spaces).
 
-Run before pushing:
+Run these checks before pushing. Commit your changes first: the commands select files from the committed diff against the PR's target branch, `develop` in this example.
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 ```
 
 ## API compatibility policy

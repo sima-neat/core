@@ -23,12 +23,13 @@ slug: /develop-apps/contribute/coding_standard
 - Дубльовані директиви include у файлах початкового коду C/C++ заборонено.
 - `.editorconfig` визначає базові правила щодо пробільних символів (LF, символ нового рядка в кінці файлу, без пробілів у кінці рядків).
 
-Перед надсиланням змін (push) запустіть:
+Перед надсиланням змін (push) запустіть ці перевірки. Спочатку створіть коміт зі своїми змінами: команди вибирають файли, змінені в комітах відносно цільової гілки PR, у цьому прикладі `develop`.
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 ```
 
 ## Політика сумісності API

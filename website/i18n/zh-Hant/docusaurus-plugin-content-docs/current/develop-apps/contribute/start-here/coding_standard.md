@@ -23,12 +23,13 @@ slug: /develop-apps/contribute/coding_standard
 - 禁止在 C/C++ 原始碼中重複包含標頭檔。
 - `.editorconfig` 定義了基本的空格規則（LF、最後一行換行、沒有尾隨空格）。
 
-在推送程式碼之前，請執行：
+在推送程式碼之前，請執行以下檢查。請先提交 (commit) 變更：這些命令會從相對於 PR 目標分支（此範例中為 `develop`）的已提交差異中選取檔案。
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 ```
 
 ## API 相容性政策
