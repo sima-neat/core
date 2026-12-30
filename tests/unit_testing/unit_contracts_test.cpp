@@ -89,6 +89,26 @@ int main() {
     rep = reg.validate(run_ok, ctx);
     require(!rep.has_errors(), "Run mode should accept sink last");
 
+    simaai::neat::ValidationReport report;
+    report.add_info("test", "NOTE", "info");
+    require(report.info_count() == 1 && report.warning_count() == 0,
+            "Info should increment only the info count");
+    report.add_warning("test", "SOFT", "warning");
+    require(report.ok() && !report.has_errors(), "Info and warnings should not fail the report");
+    require(report.info_count() == 1 && report.warning_count() == 1 && report.error_count() == 0,
+            "Report should count issues by severity");
+    report.add_error("test", "HARD", "error");
+    require(!report.ok() && report.has_errors() && report.error_count() == 1,
+            "An error should fail the report");
+    const auto& issues = report.issues();
+    require(issues.size() == 3 && issues[0].code == "NOTE" && issues[1].code == "SOFT" &&
+                issues[2].code == "HARD",
+            "Report should keep issues in insertion order");
+    require(issues[0].severity == simaai::neat::ValidationSeverity::Info &&
+                issues[1].severity == simaai::neat::ValidationSeverity::Warning &&
+                issues[2].severity == simaai::neat::ValidationSeverity::Error,
+            "Each add_* call should record its own severity");
+
     std::cout << "[OK] unit_contracts_test passed\n";
     return 0;
   } catch (const std::exception& e) {
