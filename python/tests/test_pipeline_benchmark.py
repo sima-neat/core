@@ -119,6 +119,33 @@ def test_stateful_sequence_matches_manual_run():
   assert resets
 
 
+def test_thread_local_state_lasts_for_the_whole_pass():
+  # Each stage keeps a cache in threading.local(), as code that runs on its own thread does.
+  initialised = {True: [], False: []}
+  totals = {True: [], False: []}
+
+  def caching(name):
+    local = threading.local()
+
+    def stage(item):
+      if not hasattr(local, "total"):
+        initialised[in_latency_pass()].append(name)
+        local.total = 0
+      local.total += item
+      if name == "model_b":
+        totals[in_latency_pass()].append(local.total)
+      return item
+    return stage
+
+  pyneat.benchmark_pipeline([("model_a", caching("model_a")), ("model_b", caching("model_b"))],
+                            quick_options([[1]], num_samples=10))
+
+  assert sorted(initialised[True]) == ["model_a", "model_b"]
+  assert sorted(initialised[False]) == ["model_a", "model_b"]
+  for seen in totals.values():
+    assert seen == list(range(1, len(seen) + 1))
+
+
 def test_stage_rows_time_each_stage():
   def sleep_5ms(item):
     time.sleep(0.005)

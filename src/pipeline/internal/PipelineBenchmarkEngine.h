@@ -86,17 +86,16 @@ template <class Item> class Handoff {
 public:
   static constexpr std::size_t kCapacity = 4;
 
-  /// False when the pass failed; the item is dropped.
+  /// False when the pass failed; the item is dropped. An item without room is queued before the
+  /// wait, so `release()` reaches it too.
   bool put(Item item) {
-    {
-      std::unique_lock lock(mu_);
-      space_.wait(lock, [&] { return items_.size() < kCapacity || aborted_; });
-      if (aborted_)
-        return false;
-      items_.push_back(std::move(item));
-    }
+    std::unique_lock lock(mu_);
+    if (aborted_)
+      return false;
+    items_.push_back(std::move(item));
     ready_.notify_one();
-    return true;
+    space_.wait(lock, [&] { return items_.size() <= kCapacity || aborted_; });
+    return !aborted_;
   }
 
   /// Empty when the producer closed and nothing is left, or when the pass failed.
@@ -122,16 +121,21 @@ public:
     ready_.notify_all();
   }
 
-  /// Releases the waiting items now: an upstream `pull()` may be waiting for their buffers.
+  /// No waiting item leaves the queue after this.
   void abort() {
-    std::deque<Item> dropped;
     {
       std::lock_guard lock(mu_);
       aborted_ = true;
-      dropped.swap(items_);
     }
     ready_.notify_all();
     space_.notify_all();
+  }
+
+  /// Releases the items of an aborted queue: an upstream `pull()` may be waiting for their buffers.
+  void release() {
+    std::deque<Item> dropped;
+    std::lock_guard lock(mu_);
+    dropped.swap(items_);
   }
 
 private:
@@ -216,8 +220,10 @@ void latency_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   }
 }
 
+struct NoThreadScope {};
+
 // One thread per stage; the calling thread feeds inputs and runs `reset` and `cancel`.
-template <class Item>
+template <class Item, class ThreadScope>
 void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
                      const std::vector<std::vector<Item>>& sequences,
                      const PipelineBenchmarkOptions& options, PipelineBenchmarkTimes& times) {
@@ -232,6 +238,7 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   std::condition_variable progressed;
   std::int64_t completed = 0; // Results of the last stage; guarded by `mu`.
   std::exception_ptr error;   // First failure; guarded by `mu`.
+  bool aborted = false;       // The waiting items of a failed pass are released; guarded by `mu`.
   bool drained = false;       // The last stage finished every input; guarded by `mu`.
   std::atomic<bool> stop{false};
   // Written by the last stage thread, or before the first input without warm-up; read after join.
@@ -242,16 +249,24 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   const auto fail = [&](std::exception_ptr failure) {
     {
       std::lock_guard lock(mu);
-      if (!error)
-        error = std::move(failure);
+      if (error)
+        return; // The first failure does the rest.
+      error = std::move(failure);
       stop = true;
     }
     for (auto& handoff : handoffs)
       handoff.abort();
+    for (auto& handoff : handoffs)
+      handoff.release();
+    {
+      std::lock_guard lock(mu);
+      aborted = true;
+    }
     progressed.notify_all();
   };
 
   const auto run_stage = [&](std::size_t s) {
+    [[maybe_unused]] ThreadScope scope;
     try {
       while (auto item = handoffs[s].take()) {
         Item out = (*runs[s])(std::move(*item));
@@ -266,30 +281,30 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
   };
 
   const auto run_last_stage = [&] {
+    [[maybe_unused]] ThreadScope scope;
     try {
       const std::size_t s = stage_count - 1;
       std::int64_t done = 0;
       bool window_open = warmup == 0;
       while (auto item = handoffs[s].take()) {
-        Clock::time_point now;
         {
           Item result = (*runs[s])(std::move(*item));
-          now = Clock::now();
-          item.reset();
-        }
-        if (++done == warmup) {
-          window_start = now;
-          internal::TelemetryMonitorAccess::arm_benchmark(monitor);
-          window_open = true;
-        } else if (window_open && done > warmup) {
-          ++counted;
-          if (counted >= options.num_samples && now - window_start >= min_duration) {
-            window_end = now;
-            internal::TelemetryMonitorAccess::seal_benchmark(monitor);
-            window_open = false;
-            stop = true;
+          const auto now = Clock::now();
+          if (++done == warmup) {
+            window_start = now;
+            internal::TelemetryMonitorAccess::arm_benchmark(monitor);
+            window_open = true;
+          } else if (window_open && done > warmup) {
+            ++counted;
+            if (counted >= options.num_samples && now - window_start >= min_duration) {
+              window_end = now;
+              internal::TelemetryMonitorAccess::seal_benchmark(monitor);
+              window_open = false;
+              stop = true;
+            }
           }
-        }
+          item.reset();
+        } // The result is released after the time stamp and before it counts as completed.
         {
           std::lock_guard lock(mu);
           ++completed;
@@ -338,11 +353,12 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
     fail(std::current_exception());
   }
 
-  // A stage can still fail on the last inputs, so decide about `cancel` only after the drain.
+  // A stage can still fail on the last inputs, so decide about `cancel` only after the drain. After
+  // a failure, wait until no item is left that could start another stage call.
   bool failed = false;
   {
     std::unique_lock lock(mu);
-    progressed.wait(lock, [&] { return drained || error; });
+    progressed.wait(lock, [&] { return error ? aborted : drained; });
     failed = error != nullptr;
   }
   if (failed && options.cancel) {
@@ -369,9 +385,9 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
  *
  * `runs[s]` is stage `s`'s function and `sequences` holds the inputs; `options.sequences` is not
  * read. Copying an `Item` must be safe on the calling thread, and moving and destroying one on
- * any harness thread.
+ * any harness thread. Each stage thread holds one `ThreadScope` from start to end.
  */
-template <class Item>
+template <class Item, class ThreadScope = pipeline_benchmark_detail::NoThreadScope>
 BenchmarkReport run_pipeline_benchmark(const std::vector<std::string>& names,
                                        const std::vector<const std::function<Item(Item)>*>& runs,
                                        const std::vector<std::vector<Item>>& sequences,
@@ -379,7 +395,7 @@ BenchmarkReport run_pipeline_benchmark(const std::vector<std::string>& names,
   pipeline_benchmark_detail::validate(names, runs, sequences, options);
   PipelineBenchmarkTimes times;
   pipeline_benchmark_detail::latency_pass(runs, sequences, options, times);
-  pipeline_benchmark_detail::throughput_pass(runs, sequences, options, times);
+  pipeline_benchmark_detail::throughput_pass<Item, ThreadScope>(runs, sequences, options, times);
   return build_pipeline_benchmark_report(names, std::move(times), options.num_samples);
 }
 

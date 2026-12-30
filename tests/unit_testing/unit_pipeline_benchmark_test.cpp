@@ -11,8 +11,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -484,11 +486,14 @@ void stage_error_while_draining_cancels() {
        }},
       {"pull",
        [&](Sample s) {
-         if (in_latency_pass() || s.frame_id == 0)
+         if (in_latency_pass())
            return s;
          std::unique_lock lock(mu);
-         changed.wait_for(lock, std::chrono::seconds(20),
-                          [&] { return feeding_ended && upstream_blocked; });
+         // The first result completes the window, so all three inputs must be in by then.
+         changed.wait_for(lock, std::chrono::seconds(20), [&] { return upstream_blocked; });
+         if (s.frame_id == 0)
+           return s;
+         changed.wait_for(lock, std::chrono::seconds(20), [&] { return feeding_ended; });
          throw std::runtime_error("stand-in pull failed");
        }},
   };
@@ -562,6 +567,132 @@ void stage_error_releases_the_outputs_pull_waits_for() {
 
   require(message == "boxes failed", "the stage error must be rethrown");
   require(all_released, "a failed pass must release its waiting items before the join");
+}
+
+// "forward" fails with item 2 waiting for "boxes" and item 4 waiting for "forward". Item 4 is slow
+// to release, which gives "boxes" and the calling thread time to act too early.
+void cancel_runs_after_every_waiting_item_is_released() {
+  std::mutex mu;
+  std::condition_variable changed;
+  std::set<int> lent;
+  std::set<int> lent_at_cancel;
+  int lend_calls = 0;
+  int forward_calls = 0;
+  int boxes_calls = 0;
+  bool releasing = false;
+  bool cancelled = false;
+  const auto wait_until = [&](std::unique_lock<std::mutex>& lock, const auto& ready) {
+    changed.wait_for(lock, std::chrono::seconds(20), ready);
+  };
+  const auto release = [&](int* buffer) {
+    std::unique_lock lock(mu);
+    if (*buffer == 4) {
+      releasing = true;
+      changed.notify_all();
+      changed.wait_for(lock, std::chrono::milliseconds(200), [&] { return cancelled; });
+    }
+    lent.erase(*buffer);
+    delete buffer;
+  };
+  const std::function<LentOutput(LentOutput)> lend = [&](LentOutput item) {
+    if (in_latency_pass())
+      return item;
+    std::unique_lock lock(mu);
+    const int id = ++lend_calls;
+    changed.notify_all();
+    if (id == 5) {
+      wait_until(lock, [&] { return cancelled; });
+      return item;
+    }
+    lent.insert(id);
+    return LentOutput{std::shared_ptr<int>(new int(id), release)};
+  };
+  const std::function<LentOutput(LentOutput)> forward = [&](LentOutput item) {
+    if (in_latency_pass())
+      return item;
+    std::unique_lock lock(mu);
+    if (++forward_calls < 3)
+      return item;
+    wait_until(lock, [&] { return lend_calls == 5 && boxes_calls == 1; });
+    throw std::runtime_error("forward failed");
+  };
+  const std::function<LentOutput(LentOutput)> boxes = [&](LentOutput item) {
+    if (in_latency_pass())
+      return item;
+    std::unique_lock lock(mu);
+    ++boxes_calls;
+    changed.notify_all();
+    wait_until(lock, [&] { return releasing; });
+    return item;
+  };
+  PipelineBenchmarkOptions options = quick_options(0, 100);
+  options.cancel = [&] {
+    std::lock_guard lock(mu);
+    lent_at_cancel = lent;
+    cancelled = true;
+    changed.notify_all();
+  };
+
+  std::string message;
+  try {
+    simaai::neat::pipeline_internal::run_pipeline_benchmark<LentOutput>(
+        {"lend", "forward", "boxes"}, {&lend, &forward, &boxes}, {{LentOutput{}}}, options);
+  } catch (const std::runtime_error& error) {
+    message = error.what();
+  }
+
+  require(message == "forward failed", "the stage error must be rethrown");
+  require(cancelled, "cancel must run");
+  require(lent_at_cancel.count(2) == 0 && lent_at_cancel.count(4) == 0,
+          "cancel must run after every waiting item is released");
+  require(boxes_calls == 1, "a waiting item must not start a stage call after the failure");
+}
+
+// Releasing a result takes time, as for an output that frees a large buffer. The telemetry window
+// must start and end with the fps window, not after that release.
+void telemetry_covers_the_throughput_window() {
+  for (const std::size_t slow : {std::size_t{0}, std::size_t{1}}) {
+    std::vector<Clock::time_point> returned;
+    std::vector<Clock::time_point> released;
+    const auto release = [&](int* buffer) {
+      released.push_back(Clock::now());
+      if (released.size() == slow + 1)
+        sleep_ms(50);
+      delete buffer;
+    };
+    const std::function<LentOutput(LentOutput)> model = [&](LentOutput item) {
+      if (in_latency_pass())
+        return item;
+      LentOutput out{std::shared_ptr<int>(new int(0), release)};
+      returned.push_back(Clock::now());
+      return out;
+    };
+
+    const BenchmarkReport report =
+        simaai::neat::pipeline_internal::run_pipeline_benchmark<LentOutput>(
+            {"model"}, {&model}, {{LentOutput{}}}, quick_options(1, 1));
+
+    // The window runs from result 1 to result 2.
+    require(report.telemetry.duration_ms >= ms_between(released[0], returned[1]),
+            "telemetry must start before the last warm-up result is released");
+    require(report.telemetry.duration_ms <= ms_between(returned[0], released[1]),
+            "telemetry must end before the last measured result is released");
+  }
+}
+
+void throughput_samples_saturate() {
+  simaai::neat::pipeline_internal::PipelineBenchmarkTimes times;
+  times.latency_ms = {1.0};
+  times.stage_ms = {{1.0}};
+  times.throughput_samples = std::int64_t{std::numeric_limits<int>::max()} + 1;
+  times.throughput_duration_ms = 1000.0;
+
+  const BenchmarkReport report =
+      simaai::neat::pipeline_internal::build_pipeline_benchmark_report({"model"}, times, 1);
+
+  require(report.throughput_samples == std::numeric_limits<int>::max(),
+          "throughput_samples must stop at INT_MAX");
+  require(report.fps == 2147483648.0, "fps must use the full count");
 }
 
 void first_stage_and_reset_errors_end_the_throughput_pass() {
@@ -667,6 +798,9 @@ RUN_TEST("unit_pipeline_benchmark_test", ([] {
            stage_error_in_throughput_pass_joins_and_cancels();
            stage_error_while_draining_cancels();
            stage_error_releases_the_outputs_pull_waits_for();
+           cancel_runs_after_every_waiting_item_is_released();
+           telemetry_covers_the_throughput_window();
+           throughput_samples_saturate();
            first_stage_and_reset_errors_end_the_throughput_pass();
            invalid_options_are_refused();
            kpis_do_not_need_telemetry();

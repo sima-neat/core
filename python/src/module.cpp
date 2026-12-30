@@ -1981,6 +1981,13 @@ private:
   nb::object value_;
 };
 
+// Keeps one Python thread state for the life of a stage thread, so that threading.local() values
+// last between calls. The GIL is held only while a call or an item needs it.
+struct PythonStageThread {
+  nb::gil_scoped_acquire thread_state;
+  nb::gil_scoped_release release;
+};
+
 // pyneat.PipelineBenchmarkOptions: the C++ options with Python objects as inputs.
 struct PythonPipelineBenchmarkOptions {
   int num_samples = simaai::neat::PipelineBenchmarkOptions{}.num_samples;
@@ -2060,7 +2067,7 @@ benchmark_python_pipeline(const std::vector<std::pair<std::string, nb::callable>
   run_options.reset = call_without_gil(options.reset);
   run_options.cancel = call_without_gil(options.cancel);
   nb::gil_scoped_release release;
-  return simaai::neat::pipeline_internal::run_pipeline_benchmark<PipelineItem>(
+  return simaai::neat::pipeline_internal::run_pipeline_benchmark<PipelineItem, PythonStageThread>(
       names, runs, sequences, run_options);
 }
 

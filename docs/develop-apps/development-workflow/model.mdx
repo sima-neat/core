@@ -1065,7 +1065,8 @@ then runs until it has `num_samples` results and `min_duration_ms` has elapsed, 
 | Power and `telemetry` | Recorded over the same window as `fps`, as in [Power and board telemetry](#power-and-board-telemetry). |
 
 You supply the inputs: there are no synthetic inputs. Reading or decoding them is measured only
-if a stage does it. Each list in `sequences` is one recording,
+if a stage does it. They are replayed without copying their data, so a stage must not modify its
+input in place; copy it first. Each list in `sequences` is one recording,
 replayed in order. After the last list, the benchmark starts again at the first. For a pipeline
 that carries state, such as a tracker or a streaming speech model, set `reset` to put the state
 back to its start. It runs before each pass and before each recording, with nothing in the
@@ -1084,30 +1085,45 @@ options.reset = [&] { stream_state = initial_state(); };
 
 ```python
 options.sequences = [first_recording_windows, second_recording_windows]
-options.reset = lambda: stream.new_state()
+current = {"state": stream.new_state()}
+
+def transcribe(window):
+    text, current["state"] = stream.infer(window, current["state"])
+    return text
+
+def reset():
+    current["state"] = stream.new_state()
+
+options.reset = reset
 ```
 
 </CodeTab>
 </CodeTabs>
 
+- Read and update the state in the same stage, and make that stage use the state that `reset` set.
+  If a later stage updates it, the next input can still read the old state.
 - Each stage is called once for every input, in input order, and never by two threads at the same
   time. In the throughput pass the threads differ from the calling thread.
-- `fps` cannot exceed 1000 divided by the time of the slowest stage in milliseconds. A stage that
-  calls `runner.run(...)` keeps one input in the model until its result is ready, so the whole
-  call counts.
+- In a long measurement, `fps` cannot stay above 1000 divided by the time of the slowest stage in
+  milliseconds. A stage that calls `runner.run(...)` keeps one input in the model until its result
+  is ready, so the whole call counts. A short measurement can read higher, because inputs that were
+  already partly processed when it started also finish in it.
 - To overlap inputs inside one runner, as `model.benchmark(...)` does, split it into a `push` stage
   and a `pull` stage. With the default `queue_depth`, the benchmark then keeps up to six inputs in
   that runner. With a smaller `queue_depth`, or when a stage passes the runner's output buffers on
   to later stages, fewer inputs fit and `fps` can read low. A single connected `Graph` is two
   stages: `run.push(...)` and `run.pull(...)`.
 - Every item a stage returns counts as a result. Throw an error when `push(...)` returns false or
-  `pull(...)` times out, which returns `None` in Python and an empty `Sample` in C++.
+  `pull(...)` times out. A timeout returns `None` in Python. In C++, a model runner returns an empty
+  `Sample`, and the `run` of a `Graph` returns `std::nullopt`.
 - If a stage throws, the benchmark rethrows that error. In the throughput pass it first drops the
   waiting items and calls `cancel` once. Call `runner.close_input()` there: a waiting `push()`
-  returns false, and a waiting `pull()` returns once the inputs already pushed are done. For the
-  `run` of a `Graph`, call `run.stop()`, which ends both.
+  returns false, and a waiting `pull()` returns once the inputs already pushed are done. A `pull()`
+  that waits for output buffers your code still holds ends only at its timeout. For the `run` of a
+  `Graph`, call `run.stop()`, which ends both.
 - Give every `pull(...)` and `run(...)` a timeout. Neither `cancel` nor Ctrl+C can interrupt a
-  stage that never returns.
+  stage that never returns. `push(...)` has no timeout, so a pipeline with a `push` stage needs
+  `cancel`.
 - Python stages hold the GIL only while they run. Pure-Python CPU work in several stages still
   takes turns on the GIL, as it would in your own threads, so `fps` can be lower than 1000 divided
   by `latency_ms`.

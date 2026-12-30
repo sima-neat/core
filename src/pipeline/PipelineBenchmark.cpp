@@ -4,6 +4,8 @@
 #include "pipeline/runtime/SortedPercentile.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <numeric>
 
 namespace simaai::neat {
@@ -34,7 +36,9 @@ BenchmarkReport build_pipeline_benchmark_report(const std::vector<std::string>& 
   report.latency_p99_ms = end_to_end.latency_p99_ms;
   for (std::size_t s = 0; s < names.size(); ++s)
     report.pipeline_stages.push_back(summarize(names[s], std::move(times.stage_ms[s])));
-  report.throughput_samples = static_cast<int>(times.throughput_samples);
+  // The public field is an int: a window too long for it saturates instead of wrapping.
+  report.throughput_samples = static_cast<int>(
+      std::min<std::int64_t>(times.throughput_samples, std::numeric_limits<int>::max()));
   report.throughput_duration_ms = times.throughput_duration_ms;
   report.fps =
       static_cast<double>(times.throughput_samples) * 1000.0 / times.throughput_duration_ms;
