@@ -2618,6 +2618,8 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
     gst_object_unref(src);
     gst_object_unref(elem);
 
+    // Fills the SDP rate or a configured fallback before the fixup's own probes see the caps, so
+    // a measured rate replaces a fallback only without H264Depacketize.
     const std::string upstream_caps =
         find_h264_capsfilter_name_for_fixup(nodes, i, name_transform, node_indices);
     if (upstream_caps.empty() || upstream_caps == names[0])

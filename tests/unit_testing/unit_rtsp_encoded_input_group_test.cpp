@@ -762,7 +762,7 @@ void check_sdp_handler_outlives_fixup() {
 }
 
 // Pushes 0/1 H.264 buffers 40 ms apart through `upstream` ! the H264CapsFixup identity (fallback
-// 30) and returns the caps of the last buffer that reaches the sink.
+// as given in `nodes`) and returns the caps of the last buffer that reaches the sink.
 std::string h264_fixup_last_caps(const std::string& upstream,
                                  const std::vector<std::shared_ptr<simaai::neat::Node>>& nodes,
                                  const char* sdp = nullptr,
@@ -832,6 +832,17 @@ void check_h264_depacketized_fallback_is_kept() {
       h264_fixup_last_caps("capsfilter name=n0_h264_caps ! ",
                            {nodes::H264Depacketize(), nodes::H264CapsFixup(30, 64, 64)}),
       "framerate=(fraction)30/1", "after H264Depacketize the fallback should reach downstream");
+}
+
+// With no fallback (the RtspEncodedInput default) H264Depacketize's capsfilter fills no rate,
+// so the rate derived from buffer timestamps reaches downstream on this route too.
+void check_h264_depacketized_rate_is_derived_without_fallback() {
+  using namespace simaai::neat;
+  require_contains(
+      h264_fixup_last_caps("capsfilter name=n0_h264_caps ! ",
+                           {nodes::H264Depacketize(), nodes::H264CapsFixup(-1, 64, 64)}),
+      "framerate=(fraction)25/1",
+      "without a fallback the derived rate should reach downstream after H264Depacketize");
 }
 
 // The SDP rate of the H.264 media wins over a derived rate; a rate of another media in the same
@@ -1055,6 +1066,7 @@ int main() {
     check_sdp_handler_outlives_fixup();
     check_h264_derived_rate_replaces_fallback();
     check_h264_depacketized_fallback_is_kept();
+    check_h264_depacketized_rate_is_derived_without_fallback();
     check_h264_sdp_rate_matches_encoding();
     check_h264_sdp_rate_matches_payload();
     check_payload_type_resolution_matrix();

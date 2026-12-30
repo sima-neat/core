@@ -41,10 +41,17 @@ struct RtspEncodedInputOptions {
   int h264_fps = -1;    ///< Expected H.264 FPS injected into parser caps (-1 = unspecified).
   int h264_width = -1;  ///< Expected H.264 width injected into parser caps (-1 = unspecified).
   int h264_height = -1; ///< Expected H.264 height injected into parser caps (-1 = unspecified).
-  bool auto_caps_from_stream = true; ///< Try to derive H.264 caps automatically from the stream.
-  int fallback_h264_fps = -1;        ///< Fallback H.264 FPS used if auto-caps fails.
-  int fallback_h264_width = -1;      ///< Fallback H.264 width used if auto-caps fails.
-  int fallback_h264_height = -1;     ///< Fallback H.264 height used if auto-caps fails.
+  /// Fill in H.264 caps that the stream does not declare. Also off when `source_fps` or `h264_fps`
+  /// is set together with `h264_width` and `h264_height`. When off, an H.264 stream must declare
+  /// exactly the configured rate and size, or no frame passes.
+  bool auto_caps_from_stream = true;
+  /// H.264 frame rate to use when neither the stream nor the SDP gives a usable one; set it to the
+  /// source's real rate. `source_fps` or `h264_fps`, when set, takes its place. With none of the
+  /// three, a missing rate is measured and written at about the sixth frame, as a caps change in
+  /// the running stream. `H264CapsFixup` describes the full order.
+  int fallback_h264_fps = -1;
+  int fallback_h264_width = -1;  ///< Fallback H.264 width used if auto-caps fails.
+  int fallback_h264_height = -1; ///< Fallback H.264 height used if auto-caps fails.
   int source_fps =
       -1; ///< Declared source stream FPS for codec caps repair (-1 = use legacy FPS fields).
   /// RTP payload type filter, independent of codec. `-1` selects the codec
