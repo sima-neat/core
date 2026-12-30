@@ -198,6 +198,23 @@ def test_standalone_preproc_accepts_the_same_pixels_in_hwc_order_with_rois():
   assert len(out) == len(PREPROC_ROIS)
 
 
+def test_standalone_preproc_reads_the_image_list_as_it_was_at_the_call():
+  model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+
+  class ListChanger:
+    """An image whose export changes the list it is in, as another thread could."""
+
+    def __dlpack__(self):
+      images[1] = None
+      return np.zeros((48, 64, 3), np.uint8).__dlpack__()
+
+  images = [ListChanger(), _chw_pixels()]
+  # The error names the CHW image that was in the list at the call, not the None that replaced it.
+  with pytest.raises(RuntimeError, match="CHW Tensor inputs are unsupported"):
+    pyneat.stages.preproc(images, model)
+  assert images[1] is None
+
+
 def _rgb_tensor(image: np.ndarray) -> pyneat.Tensor:
   return pyneat.Tensor.from_numpy(image, copy=True, image_format=pyneat.PixelFormat.RGB)
 
