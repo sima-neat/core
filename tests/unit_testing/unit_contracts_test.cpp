@@ -48,6 +48,12 @@ int main() {
     reg.add(simaai::neat::validators::NonEmptyPipeline());
     reg.add(simaai::neat::validators::NoNullNodes());
     reg.add(simaai::neat::validators::SinkLastForRun());
+    auto replacement = simaai::neat::validators::NoNullNodes();
+    reg.add(replacement);
+    const std::vector<std::string> ids{"NonEmptyPipeline", "NoNullNodes", "SinkLastForRun"};
+    require(reg.get("NoNullNodes") == replacement,
+            "Adding a contract with an existing id should replace the old one");
+    require(reg.ids() == ids, "A replaced contract should keep its place in the order");
 
     ValidationContext ctx;
     ctx.mode = ValidationContext::Mode::Validate;
