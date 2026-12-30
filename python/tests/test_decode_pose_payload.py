@@ -79,10 +79,13 @@ def test_clamp_to_moves_boxes_and_not_keypoints():
 ], ids=["rank2_uint8", "rank1_float32"])
 def test_untagged_tensor_that_is_not_a_byte_buffer_is_a_type_error(array):
   tensor = pyneat.Tensor.from_numpy(array, copy=True, memory=pyneat.TensorMemory.CPU)
-  message = ("decode_pose: input tensor 0: pose tensor is not a pose tensor "
-             "(no detection tag and not a rank-1 UInt8 buffer)")
-  with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
-    pyneat.decode_pose([tensor])
+  for name, kind in (("decode_pose", "pose"),
+                     ("decode_segmentation", "segmentation"),
+                     ("decode_segmentation_pose", "segmentation-pose")):
+    message = (f"{name}: input tensor 0: {kind} tensor is not a {kind} tensor "
+               "(no detection tag and not a rank-1 UInt8 buffer)")
+    with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+      getattr(pyneat, name)([tensor])
 
 
 def test_payload_that_fits_no_slot_count_is_a_runtime_error():

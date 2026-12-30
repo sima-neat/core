@@ -26,6 +26,9 @@ def test_output_placement_options():
 def test_tensor_from_numpy_cpu_zero_copy_roundtrip():
   arr = np.arange(12, dtype=np.float32).reshape(3, 4)
   tensor = pn.Tensor.from_numpy(arr, copy=False, memory=pn.TensorMemory.CPU)
+  host = tensor.cpu()
+  assert host.device.type == pn.DeviceType.CPU
+  assert host.storage is tensor.storage
 
   out = tensor.to_numpy(copy=False)
   assert out.shape == (3, 4)
@@ -35,6 +38,23 @@ def test_tensor_from_numpy_cpu_zero_copy_roundtrip():
   arr[0, 0] = 123.0
   out2 = tensor.to_numpy(copy=False)
   assert float(out2[0, 0]) == 123.0
+  assert float(host.to_numpy(copy=False)[0, 0]) == 123.0
+
+
+@pytest.mark.parametrize("memory,device", [
+    (pn.TensorMemory.DSP, pn.DeviceType.DSP),
+    (pn.TensorMemory.MLA, pn.DeviceType.MLA),
+], ids=["dsp", "mla"])
+def test_tensor_cpu_copies_a_device_tensor_into_host_memory(memory, device):
+  source = np.arange(24, dtype=np.uint8).reshape(4, 6)
+  tensor = pn.Tensor.from_numpy(source, copy=True, memory=memory)
+  assert tensor.device.type == device
+  host = tensor.cpu()
+  assert host.device.type == pn.DeviceType.CPU
+  assert host.storage is not tensor.storage
+  np.testing.assert_array_equal(host.to_numpy(copy=True), source)
+  assert tensor.device.type == device
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), source)
 
 
 @pytest.mark.parametrize("copy", [False, True])
@@ -470,6 +490,14 @@ def test_stacked_nv12_import_describes_y_and_uv_planes(memory, copy):
   assert [list(p.shape) for p in tensor.planes] == [[6, 16], [3, 16]]
   assert tensor.planes[1].byte_offset == _NV12_HEIGHT * tensor.planes[1].strides_bytes[0]
   np.testing.assert_array_equal(_nv12_rows(tensor), stacked)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP, pn.TensorMemory.MLA])
+def test_stacked_nv12_tensor_has_no_numpy_or_dlpack_export(memory):
+  tensor = pn.Tensor.from_numpy(_stacked_nv12(), image_format=pn.PixelFormat.NV12, memory=memory)
+  for export in (tensor.__dlpack__, lambda: tensor.to_numpy(copy=False)):
+    with pytest.raises(RuntimeError, match="only supports dense tensors"):
+      export()
 
 
 def test_borrowed_padded_nv12_view_keeps_its_owner_and_aliases_it():
