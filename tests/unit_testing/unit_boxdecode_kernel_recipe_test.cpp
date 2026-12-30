@@ -3326,9 +3326,12 @@ std::array<std::int32_t, 5> decoded_object(BoxDecodeTypeOption option, int class
   std::vector<std::shared_ptr<HostStorage>> inputs, outputs;
   std::vector<c::ConstBytes> in, public_inputs;
   std::vector<c::MutableBytes> out;
-  for (const auto& req : description.input_requirements()) {
-    inputs.push_back(std::make_shared<HostStorage>(req.storage_bytes));
-    in.push_back({static_cast<const std::byte*>(inputs.back()->memory.get()), req.storage_bytes});
+  for (const auto& head : heads) {
+    const auto bytes = description.input_requirements()[inputs.size()].storage_bytes;
+    // A padded head's view can end before its carrier does.
+    const auto carrier_bytes = std::size_t(head.side * head.side * head.carrier) * sizeof(float);
+    inputs.push_back(std::make_shared<HostStorage>(std::max<std::size_t>(bytes, carrier_bytes)));
+    in.push_back({static_cast<const std::byte*>(inputs.back()->memory.get()), bytes});
   }
   const std::array<float, 4> box{20.f, 30.f, 10.f, 6.f};
   for (std::size_t i = 0; i < heads.size(); ++i) {
