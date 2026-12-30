@@ -276,6 +276,33 @@ void run_works_after_rejected_pushes(bool named) {
   require_run_works(run, label);
 }
 
+// A rejected push that carried its own number must not switch the Run to counting: a later push
+// is still refused by number and run() works once its output is pulled.
+void numbers_survive_rejected_caller_numbered_push() {
+  const std::string label = "rejected caller-numbered graph push";
+  Run run = make_named_run(depth_one_options(OverflowPolicy::DropIncoming));
+  int accepted = 0;
+  for (int rejected = 0; accepted < 16384 && rejected < 2;) {
+    if (run.try_push("image", TensorList{frame(0x11)})) {
+      ++accepted;
+      rejected = 0;
+    } else {
+      ++rejected;
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+  }
+  require(accepted > 0 && accepted < 16384, label + ": no push was rejected");
+  require(!run.try_push("image", frame_sample(0x20, 7)),
+          label + ": the caller-numbered push was accepted");
+  for (int i = 0; i < accepted; ++i)
+    require(pulled_named_or_none(run) == 0x11, label + ": an accepted input has no output");
+  require_run_works(run, label);
+  require(run.try_push("image", TensorList{frame(0x12)}), label + ": push refused");
+  require(run_is_refused(run, 0x44, "stays unpulled until"), label + ": run() must be refused");
+  require(pulled_named_or_none(run) == 0x12, label + ": pushed output lost");
+  require_run_works(run, label);
+}
+
 // A recorded run error is reported by the normal run() path, not replaced by the refusal.
 void recorded_error_wins_over_refusal() {
   Run run = sima_test::make_async_rgb_run(frame(0x01));
@@ -1187,6 +1214,7 @@ RUN_TEST("unit_run_pending_push_regression_test", ([] {
            run_works_after_input_evictions(true, true);
            run_works_after_rejected_pushes(false);
            run_works_after_rejected_pushes(true);
+           numbers_survive_rejected_caller_numbered_push();
            recorded_error_wins_over_refusal();
            push_overloads();
            threads_single();
