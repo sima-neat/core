@@ -48,7 +48,7 @@ sidebar_position: 3
 
 ### Потоки Python {#v070-python-threads}
 
-- `VisionLanguageModel(...)`, `GenAIModel(...)`, `GenAIServer.add_model()`, `GenAIServer.remove_model()`, `Graph.validate()`, `Graph.describe()`, `Graph.describe_backend()`, `Graph.save()` і `Graph.load()` тепер звільняють GIL, тому інші потоки Python продовжують працювати під час цих викликів. Код, який покладався на те, що ці виклики блокують інші потоки Python, тепер потребує власного блокування.
+- `VisionLanguageModel(...)`, `GenAIModel(...)`, `GenAIServer.add_model()`, `GenAIServer.remove_model()`, `Graph.validate()`, `Graph.describe()`, `Graph.describe_backend()` і `Graph.load()` тепер звільняють GIL, тому інші потоки Python продовжують працювати під час цих викликів. Код, який покладався на те, що ці виклики блокують інші потоки Python, тепер потребує власного блокування.
 
 ### Застарілі API {#v070-deprecations}
 

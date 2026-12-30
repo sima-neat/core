@@ -48,7 +48,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### Python 執行緒 {#v070-python-threads}
 
-- `VisionLanguageModel(...)`、`GenAIModel(...)`、`GenAIServer.add_model()`、`GenAIServer.remove_model()`、`Graph.validate()`、`Graph.describe()`、`Graph.describe_backend()`、`Graph.save()` 和 `Graph.load()` 現在會釋放 GIL，因此呼叫期間其他 Python 執行緒會繼續執行。若程式碼依賴這些呼叫來阻擋其他 Python 執行緒，現在需要自行加鎖。
+- `VisionLanguageModel(...)`、`GenAIModel(...)`、`GenAIServer.add_model()`、`GenAIServer.remove_model()`、`Graph.validate()`、`Graph.describe()`、`Graph.describe_backend()` 和 `Graph.load()` 現在會釋放 GIL，因此呼叫期間其他 Python 執行緒會繼續執行。若程式碼依賴這些呼叫來阻擋其他 Python 執行緒，現在需要自行加鎖。
 
 ### 棄用項目 {#v070-deprecations}
 

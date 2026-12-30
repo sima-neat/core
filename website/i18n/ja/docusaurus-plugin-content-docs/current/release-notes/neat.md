@@ -48,7 +48,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### Python スレッド {#v070-python-threads}
 
-- `VisionLanguageModel(...)`、`GenAIModel(...)`、`GenAIServer.add_model()`、`GenAIServer.remove_model()`、`Graph.validate()`、`Graph.describe()`、`Graph.describe_backend()`、`Graph.save()`、`Graph.load()` は GIL を解放するようになり、呼び出し中も他の Python スレッドが動作し続けます。これらの呼び出しが他の Python スレッドをブロックすることに依存していたコードには、独自のロックが必要です。
+- `VisionLanguageModel(...)`、`GenAIModel(...)`、`GenAIServer.add_model()`、`GenAIServer.remove_model()`、`Graph.validate()`、`Graph.describe()`、`Graph.describe_backend()`、`Graph.load()` は GIL を解放するようになり、呼び出し中も他の Python スレッドが動作し続けます。これらの呼び出しが他の Python スレッドをブロックすることに依存していたコードには、独自のロックが必要です。
 
 ### 非推奨 {#v070-deprecations}
 

@@ -96,9 +96,9 @@ def test_graph_validate_releases_gil() -> None:
   assert _ticks_during(graph.validate) > 0
 
 
-@pytest.mark.parametrize("method", ["describe", "describe_backend", "save"])
-def test_graph_describe_releases_gil(tmp_path: Path, method: str) -> None:
-  # Describing or saving a graph with a box decode stage loads its model.
+@pytest.mark.parametrize("method", ["describe", "describe_backend"])
+def test_graph_describe_releases_gil(method: str) -> None:
+  # Describing a graph with a box decode stage loads its model.
   options = pyneat.ModelOptions()
   options.decode_type = pyneat.BoxDecodeType.YoloV8
   model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")), options)
@@ -107,8 +107,7 @@ def test_graph_describe_releases_gil(tmp_path: Path, method: str) -> None:
   graph.add(pyneat.groups.mla(model))
   graph.add(pyneat.nodes.sima_box_decode(model, decode_type=pyneat.BoxDecodeType.YoloV8))
   graph.add(pyneat.nodes.output())
-  args = [str(tmp_path / "graph.json")] if method == "save" else []
-  assert _ticks_during(lambda: getattr(graph, method)(*args)) > 0
+  assert _ticks_during(getattr(graph, method)) > 0
 
 
 def test_graph_load_releases_gil(tmp_path: Path) -> None:

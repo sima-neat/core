@@ -48,7 +48,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Python threads {#v070-python-threads}
 
-- `VisionLanguageModel(...)`, `GenAIModel(...)`, `GenAIServer.add_model()`, `GenAIServer.remove_model()`, `Graph.validate()`, `Graph.describe()`, `Graph.describe_backend()`, `Graph.save()` and `Graph.load()` now release the GIL, so other Python threads keep running during these calls. Code that relied on them to block other Python threads now needs its own lock.
+- `VisionLanguageModel(...)`, `GenAIModel(...)`, `GenAIServer.add_model()`, `GenAIServer.remove_model()`, `Graph.validate()`, `Graph.describe()`, `Graph.describe_backend()` and `Graph.load()` now release the GIL, so other Python threads keep running during these calls. Code that relied on them to block other Python threads now needs its own lock.
 
 ### Deprecations {#v070-deprecations}
 

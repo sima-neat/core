@@ -4037,7 +4037,7 @@ NB_MODULE(_pyneat_core, m) {
           nb::call_guard<nb::gil_scoped_release>())
       .def("describe_backend", &Graph::describe_backend, "insert_boundaries"_a = false,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("save", &Graph::save, "path"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("save", &Graph::save, "path"_a)
       .def_static("load", &Graph::load, "path"_a, nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("last_pipeline", &Graph::last_pipeline);
 
