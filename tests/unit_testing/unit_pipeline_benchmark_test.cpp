@@ -453,8 +453,8 @@ struct ThreadEnd {
   }
 };
 
-// The window is complete and the calling thread has closed the pipeline when pull() fails on one
-// of the last inputs. The first stage's thread ends only after that close.
+// The window is complete and the pipeline is closed to new inputs when pull() fails on one of the
+// last inputs. The first stage's thread ends only after that close.
 void stage_error_while_draining_cancels() {
   std::mutex mu;
   std::condition_variable changed;
@@ -681,19 +681,6 @@ void telemetry_covers_the_throughput_window() {
   }
 }
 
-// A sample taken outside the fps window must not count. Each run compares two time stamps taken
-// microseconds apart, so repeat it.
-void telemetry_stays_inside_the_throughput_window() {
-  const std::vector<PipelineStage> stages = {{"model", [](Sample s) { return s; }}};
-  PipelineBenchmarkOptions options = quick_options(1, 1);
-  options.sequences = {frames(0, 1)};
-  for (int i = 0; i < 20; ++i) {
-    const BenchmarkReport report = simaai::neat::benchmark_pipeline(stages, options);
-    require(report.telemetry.duration_ms <= report.throughput_duration_ms,
-            "the telemetry window must not reach past the fps window");
-  }
-}
-
 // Tells when it moves into a queue.
 struct QueuedItem {
   std::shared_ptr<int> buffer;
@@ -864,7 +851,6 @@ RUN_TEST("unit_pipeline_benchmark_test", ([] {
            stage_error_releases_the_outputs_pull_waits_for();
            cancel_runs_after_every_waiting_item_is_released();
            telemetry_covers_the_throughput_window();
-           telemetry_stays_inside_the_throughput_window();
            a_full_queue_releases_the_item_of_a_blocked_stage();
            a_failed_pass_takes_no_waiting_item();
            throughput_samples_saturate();

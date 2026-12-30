@@ -86,15 +86,15 @@ template <class Item> class Handoff {
 public:
   static constexpr std::size_t kCapacity = 4;
 
-  /// False when the pass failed; the item is dropped. An item without room is queued before the
-  /// wait, so `release()` reaches it too.
+  /// False when the queue is closed or the pass failed; the item is dropped. An item without room
+  /// is queued before the wait, so `release()` reaches it too.
   bool put(Item item) {
     std::unique_lock lock(mu_);
-    if (aborted_)
+    if (closed_ || aborted_)
       return false;
     items_.push_back(std::move(item));
     ready_.notify_one();
-    space_.wait(lock, [&] { return items_.size() <= kCapacity || aborted_; });
+    space_.wait(lock, [&] { return items_.size() <= kCapacity || closed_ || aborted_; });
     return !aborted_;
   }
 
@@ -120,6 +120,7 @@ public:
       closed_ = true;
     }
     ready_.notify_all();
+    space_.notify_all();
   }
 
   /// No waiting item leaves the queue after this.
@@ -305,8 +306,7 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
               window_end = Clock::now();
               window_open = false;
               stop = true;
-              // Read the last samples now: Sentinel's cache may drop them during a long drain.
-              times.telemetry = monitor.stop();
+              handoffs[0].close(); // Also wakes a feeding thread that waits for room.
             }
           }
           item.reset();
@@ -354,7 +354,10 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
         break;
       ++fed;
     }
-    handoffs[0].close();
+    // Read the last samples now: Sentinel's cache may drop them during a long drain. The stages
+    // keep draining meanwhile, so a stage that waits for a free output buffer does not time out.
+    if (!failed)
+      times.telemetry = monitor.stop();
   } catch (...) {
     fail(std::current_exception());
   }
