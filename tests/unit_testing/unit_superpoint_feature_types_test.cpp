@@ -112,6 +112,16 @@ int main() {
             "legacy descriptor shape mismatch");
     require(legacy_decoded.descriptors.dtype == TensorDType::Int8,
             "legacy descriptor dtype mismatch");
+    std::vector<std::uint8_t> excess(sizeof(std::int32_t) + kLegacyStride, 0U);
+    const std::int32_t excess_count = 2;
+    std::memcpy(excess.data(), &excess_count, sizeof(excess_count));
+    bool excess_rejected = false;
+    try {
+      (void)decode_superpoint_tensor(byte_tensor(std::move(excess), kFeatureFormatLegacyA65V0));
+    } catch (const std::runtime_error& e) {
+      excess_rejected = std::string(e.what()) == "SuperPoint legacy V0 count exceeds capacity";
+    }
+    require(excess_rejected, "legacy V0 count above the record capacity must be refused");
 
     BoxDecodeOptions options{BoxDecodeType::SuperPoint};
     options.superpoint.profile = SuperPointProfile::LightGlueV1;
