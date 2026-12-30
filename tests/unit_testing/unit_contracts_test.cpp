@@ -3,6 +3,8 @@
 
 #include "test_utils.h"
 
+#include <nlohmann/json.hpp>
+
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -108,6 +110,11 @@ int main() {
                 issues[1].severity == simaai::neat::ValidationSeverity::Warning &&
                 issues[2].severity == simaai::neat::ValidationSeverity::Error,
             "Each add_* call should record its own severity");
+    report.add_error("test", "ESCAPE", "a \"quoted\"\\path\nline\x01");
+    const auto json = nlohmann::json::parse(report.to_json());
+    require(json.at("ok") == false && json.at("errors") == 2 &&
+                json.at("issues").at(3).at("message") == "a \"quoted\"\\path\nline\x01",
+            "to_json should give valid JSON that keeps the report and the message");
 
     std::cout << "[OK] unit_contracts_test passed\n";
     return 0;
