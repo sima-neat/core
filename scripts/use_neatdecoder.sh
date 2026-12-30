@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Source this script. Shell options set here would stay on in the caller's shell.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="${SIMA_GST_PLUGIN_DIR:-/usr/lib/aarch64-linux-gnu/neat/gst-plugins}"
