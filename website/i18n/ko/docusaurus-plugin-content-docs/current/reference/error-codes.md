@@ -46,6 +46,12 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 `layout_convert.perm`에 중복되거나 음수인 축이 있는 경우입니다. 메시지에는 프래그먼트 인덱스와 파일이 표시됩니다.
 파일을 읽는 단계에서 거부되는 `resize` 설정(예: 알 수 없는 `interpolation` 값)은 계속 `io.parse`로 보고됩니다.
 
+진단 ID가 `neatencoder.unsupported_settings`인 인코더 시작 거부는 이제 `runtime.element_failed` 대신
+`misconfig.option_out_of_range`로 보고됩니다. 예를 들어 인코더가 지원하지 않는 코덱 레벨이 필요한 비트레이트를
+지정한 경우입니다. 단계, 이유, 진단 ID는 바뀌지 않으며, 메시지에 입력 크기와 인코더 프레임 속도가 추가됩니다.
+인코더의 처리 용량을 넘는 해상도와 프레임 속도는 인코더가 이유를 제공할 때만 이 코드로 보고됩니다. 이유가 없으면
+해당 오류는 바뀌지 않습니다.
+
 문자열 리터럴을 반복해서 사용하는 대신 C++ 또는 Python 상수를 사용하세요. 최신 Neat Library 빌드에서 추가된 코드에 대해서는 항상 기본 경로를 유지하세요.
 
 ## 공용 상수

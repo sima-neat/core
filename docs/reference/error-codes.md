@@ -52,6 +52,13 @@ or a `layout_convert.perm` with a repeated or negative axis. The message names t
 and the file. A `resize` setting that the file reader itself rejects, such as an unknown
 `interpolation` value, still reports `io.parse`.
 
+Encoder start refusals with the diagnostic ID `neatencoder.unsupported_settings` now report
+`misconfig.option_out_of_range` instead of `runtime.element_failed`, for example when a bitrate needs
+a codec level the encoder does not have. The stage, the reason and the diagnostic ID are unchanged,
+and the message adds the input size and the encoder frame rate. A resolution and frame rate beyond
+the encoder's capacity gets this code only when the encoder gives a reason. Without a reason, its
+error is unchanged.
+
 Use the C++ or Python constants rather than repeating string literals. Always keep a default path
 for codes introduced by a newer Neat Library build.
 

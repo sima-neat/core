@@ -44,6 +44,11 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 而不是 `io.parse`，例如 `quantization_step` 為 0，或 `layout_convert.perm` 含有重複或負數的軸。
 訊息會指出片段索引與檔案。檔案讀取程式本身拒絕的 `resize` 設定（例如未知的 `interpolation` 值）仍回報為 `io.parse`。
 
+診斷 ID 為 `neatencoder.unsupported_settings` 的編碼器啟動拒絕，現在會回報為 `misconfig.option_out_of_range`，
+而不是 `runtime.element_failed`，例如位元率需要編碼器不支援的編解碼器等級時。階段、原因與診斷 ID 維持不變，
+訊息會另外列出輸入尺寸與編碼器影格率。超出編碼器處理能力的解析度與影格率，只有在編碼器提供原因時才會使用此代碼。
+若沒有原因，其錯誤維持不變。
+
 請使用 C++ 或 Python 的常數，而不是重複使用字串字面量。務必保留一個預設路徑，以供較新版本的 Neat Library 提供的程式碼使用。
 
 ## 公開常數
