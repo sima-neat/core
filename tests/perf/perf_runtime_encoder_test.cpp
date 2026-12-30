@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <memory>
@@ -23,7 +24,10 @@ using json = nlohmann::json;
 namespace {
 struct Config {
   std::string path = "standalone", codec = "h264", memory = "dma", capture;
+  std::string bitrate_mode = "vbr", pattern = "static-blocks";
+  int width = 1280, height = 720;
   double median_fps = 0;
+  int fps_n = ep::kInputFps, fps_d = 1;
   bool sender() const {
     return path == "raw-sender" || path == "encoded-sender";
   }
@@ -49,7 +53,20 @@ Config arguments(int argc, char** argv) {
       c.memory = value;
     else if (key == "--capture")
       c.capture = value;
-    else if (key == "--median-fps") {
+    else if (key == "--bitrate-mode")
+      c.bitrate_mode = value;
+    else if (key == "--pattern")
+      c.pattern = value;
+    else if (key == "--size") {
+      require(value == "1280x720" || value == "1920x1080", "expected --size 1280x720 or 1920x1080");
+      c.width = value == "1280x720" ? 1280 : 1920;
+      c.height = value == "1280x720" ? 720 : 1080;
+    } else if (key == "--input-fps") {
+      require(value == "30/1" || value == "30000/1001" || value == "25/2" || value == "15/2",
+              "expected --input-fps 30/1, 30000/1001, 25/2 or 15/2");
+      c.fps_n = value == "30/1" ? 30 : value == "30000/1001" ? 30000 : value == "25/2" ? 25 : 15;
+      c.fps_d = value == "30/1" ? 1 : value == "30000/1001" ? 1001 : 2;
+    } else if (key == "--median-fps") {
       std::size_t used = 0;
       c.median_fps = std::stod(value, &used);
       require(used == value.size() && std::isfinite(c.median_fps) && c.median_fps > 0,
@@ -63,6 +80,18 @@ Config arguments(int argc, char** argv) {
   require(c.memory == "cpu" || c.memory == "dma", "unknown input memory");
   require(c.path != "legacy" || c.memory == "dma", "legacy encoder requires --input dma");
   require(!c.passthrough() || c.memory == "cpu", "encoded sender requires --input cpu");
+  require(c.fps_d == 1 || (c.path != "legacy" && !c.passthrough()) ||
+              (c.path == "legacy" && c.fps_n == 30000),
+          "fractional input requires standalone/raw-sender encoding, or legacy at 30000/1001");
+  require(!c.passthrough() ||
+              (c.width == 1280 && c.pattern == "static-blocks" && c.bitrate_mode == "vbr"),
+          "encoded passthrough uses fixed prepared fixtures");
+  require(c.bitrate_mode == "vbr" || c.bitrate_mode == "cbr", "unknown bitrate mode");
+  require(c.codec != "mjpeg" || c.bitrate_mode == "vbr", "MJPEG does not support bitrate mode");
+  require(c.path != "legacy" || c.bitrate_mode == "vbr",
+          "legacy encoder does not expose bitrate mode selection");
+  require(c.pattern == "static-blocks" || c.pattern == "high-entropy" || c.pattern == "noise",
+          "unknown input pattern");
   require(!c.paced() || std::max<double>(ep::kMinimumFrames,
                                          std::ceil(.90 * c.median_fps * ep::kPacedSeconds)) +
                                 ep::kWarmup <
@@ -96,23 +125,37 @@ std::string payloader(const Config& c) {
                              : "rtpjpegpay";
 }
 
-// Same static-blocks-v1 pixels as the native encoder workload. Preparing and
-// mapping input memory happen before Graph::build and before warmup.
-neat::Tensor patterned_input(const Config& c) {
-  constexpr int width = 1280, height = 720;
+// Prepare all four inputs before graph construction and warmup.
+neat::Tensor patterned_input(const Config& c, int index) {
+  const int width = c.width, height = c.height;
   auto tensor = make_nv12_tensor(width, height);
   {
     auto map = tensor.storage->map(neat::MapMode::Write);
     require(map.data != nullptr, "cannot prepare NV12 input");
     auto* data = static_cast<std::uint8_t*>(map.data);
-    for (int y = 0; y < height; ++y)
-      for (int x = 0; x < width; ++x)
-        data[y * width + x] = 16 + (x / 8 * 11 + y / 8 * 7) % 220;
-    for (int y = 0; y < height / 2; ++y)
-      for (int x = 0; x < width / 2; ++x) {
-        data[width * height + y * width + 2 * x] = 64 + ((x / 8 + y) % 2) * 112;
-        data[width * height + y * width + 2 * x + 1] = 72 + ((x / 8 + y + 1) % 2) * 104;
+    if (c.pattern != "static-blocks") {
+      // Random tiles exercise rate control. Independent pixel noise can saturate the quantizer.
+      const int tile = c.pattern == "noise" ? 1 : 16;
+      std::uint32_t random = 0x9e3779b9U + index;
+      for (int y = 0; y < height * 3 / 2; y += tile) {
+        for (int x = 0; x < width; x += tile) {
+          random ^= random << 13U;
+          random ^= random >> 17U;
+          random ^= random << 5U;
+          for (int row = y; row < std::min(y + tile, height * 3 / 2); ++row)
+            std::fill_n(data + width * row + x, tile, static_cast<std::uint8_t>(16 + random % 220));
+        }
       }
+    } else {
+      for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+          data[y * width + x] = 16 + (x / 8 * 11 + y / 8 * 7) % 220;
+      for (int y = 0; y < height / 2; ++y)
+        for (int x = 0; x < width / 2; ++x) {
+          data[width * height + y * width + 2 * x] = 64 + ((x / 8 + y) % 2) * 112;
+          data[width * height + y * width + 2 * x + 1] = 72 + ((x / 8 + y + 1) % 2) * 104;
+        }
+    }
   }
   if (c.memory == "dma") {
     tensor = tensor.dsp();
@@ -127,8 +170,8 @@ std::vector<neat::Sample> inputs(const Config& c) {
   if (c.passthrough()) {
     sima_codec_perf::CodecPerfConfig config;
     config.scenario_id = "encoder_sender_fixture";
-    config.width = 1280;
-    config.height = 720;
+    config.width = c.width;
+    config.height = c.height;
     config.fps = ep::kInputFps;
     // Keep the whole prepared one-second sequence. It starts at an IDR and
     // cycles only at the fixture boundary; never repeat a random dependent AU.
@@ -158,7 +201,7 @@ std::vector<neat::Sample> inputs(const Config& c) {
   for (int i = 0; i < ep::kBuffers; ++i) {
     neat::Sample sample;
     sample.kind = neat::SampleKind::Tensor;
-    sample.tensor = patterned_input(c);
+    sample.tensor = patterned_input(c, i);
     result.push_back(std::move(sample));
   }
   return result;
@@ -189,7 +232,8 @@ json input_fingerprint(const Config& c, const std::vector<neat::Sample>& samples
       const auto mapped = sample.tensor->map_nv12_read();
       require(mapped.has_value(), "cannot read prepared NV12 input");
       const auto& view = mapped->view;
-      require(view.width == 1280 && view.height == 720, "unexpected prepared NV12 dimensions");
+      require(view.width == c.width && view.height == c.height,
+              "unexpected prepared NV12 dimensions");
       for (int y = 0; y < view.height; ++y)
         update(view.y + y * view.y_stride, view.width);
       for (int y = 0; y < view.height / 2; ++y)
@@ -222,21 +266,23 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
   input.pool_max_buffers = ep::kBuffers;
   input.memory_policy = c.memory == "dma" ? sima_test::legacy_input_policy::Cma
                                           : sima_test::legacy_input_policy::SystemMemory;
-  input.fps_n = ep::kInputFps;
+  input.fps_n = c.fps_n;
+  input.fps_d = c.fps_d;
   if (c.passthrough()) {
     input.payload_type = neat::PayloadType::Encoded;
     input.caps_override = seed.caps_string;
   } else {
     input.payload_type = neat::PayloadType::Image;
     input.format = neat::FormatTag::NV12;
-    input.width = 1280;
-    input.height = 720;
+    input.width = c.width;
+    input.height = c.height;
   }
   neat::Graph graph("encoder_perf");
   graph.add(neat::nodes::Input(input));
   neat::SimaEncodeOptions encode;
   encode.type = encode_type(c);
-  encode.fps = ep::kInputFps;
+  encode.fps = c.fps_n;
+  encode.fps_den = c.fps_d;
   // Native output default is checked below. Legacy GOP/IDR zero sentinels
   // resolve to FPS and three times FPS, matching the explicit 30/90 preset.
   encode.num_buffers = -1;
@@ -244,7 +290,7 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
     encode.quality = 80;
   else {
     encode.bitrate_kbps = 4000;
-    encode.rate_control = "vbr";
+    encode.rate_control = c.bitrate_mode;
     encode.gop_length = 30;
     encode.idr_interval = 90;
   }
@@ -259,7 +305,7 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
     graph.add(groups::VideoSender(sender));
   } else {
     if (c.path == "legacy")
-      graph.add(neat::nodes::H264EncodeSima(1280, 720, ep::kInputFps, 4000));
+      graph.add(neat::nodes::H264EncodeSima(c.width, c.height, ep::kInputFps, 4000));
     else
       graph.add(neat::nodes::SimaEncode(encode));
     graph.add(neat::nodes::Output(neat::OutputOptions::EveryFrame(ep::kBuffers)));
@@ -309,7 +355,7 @@ json execute(const Config& c) {
   const auto build_start = ep::now_ns();
   auto run = graph.build(neat::Sample{prepared.front()}, options);
   const double startup = ep::seconds(build_start, ep::now_ns()) * 1000;
-  ep::Accounting state(payload_type(c));
+  ep::Accounting state(payload_type(c), c.fps_n, c.fps_d);
   state.sink_sends = sink_sends(c);
   using Element = std::unique_ptr<GstElement, decltype(&gst_object_unref)>;
   Element encoder(c.passthrough() ? nullptr : ep::find_factory(run, "neatencoder"),
@@ -341,13 +387,14 @@ json execute(const Config& c) {
     producer = std::thread([&] {
       try {
         const auto push = [&] {
-          const auto id = state.submit(); // Publish timestamp before asynchronous callbacks.
+          const auto id = state.attempted.load();
           auto sample = prepared[id % prepared.size()];
           sample.frame_id = id;
-          sample.pts_ns = ep::pts_for(id);
+          sample.pts_ns = state.pts_for(id);
           sample.dts_ns = sample.pts_ns;
-          sample.duration_ns = ep::pts_for(id + 1) - ep::pts_for(id);
+          sample.duration_ns = state.pts_for(id + 1) - state.pts_for(id);
           sample.stream_id = "encoder_perf";
+          state.submit(id);
           require(run.push(sample), "Core rejected input");
           ++state.accepted;
           if (target && state.start && ep::seconds(state.start, ep::now_ns()) >= scheduled_seconds)
@@ -363,7 +410,8 @@ json execute(const Config& c) {
                 "same-session warmup failed");
         if (encoder) {
           settings = encoder_settings(encoder.get(), c);
-          require(settings.at("enc-width") == "1280" && settings.at("enc-height") == "720",
+          require(settings.at("enc-width") == std::to_string(c.width) &&
+                      settings.at("enc-height") == std::to_string(c.height),
                   "encoder did not negotiate the input resolution");
         }
         state.start = ep::now_ns();
@@ -415,7 +463,7 @@ json execute(const Config& c) {
         if (status == neat::PullStatus::Ok) {
           require(neat::sample_payload_type(sample) == neat::PayloadType::Encoded,
                   "non-encoded public output");
-          state.delivered(ep::id_from_pts(sample.pts_ns));
+          state.delivered(state.id_from_pts(sample.pts_ns));
         }
       }
 
@@ -481,12 +529,29 @@ json execute(const Config& c) {
     state.fail("paced throughput below target");
   std::string scenario = c.path;
   std::replace(scenario.begin(), scenario.end(), '-', '_');
-  json result = {{"scenario_id", "runtime_encoder_" + scenario + "_" + c.codec + "_" + c.memory},
+  std::string scenario_id = "runtime_encoder_" + scenario + "_" + c.codec + "_" + c.memory;
+  if (c.fps_d != 1)
+    scenario_id += "_" + std::to_string(c.fps_n) + "_" + std::to_string(c.fps_d);
+  if (c.bitrate_mode == "cbr")
+    scenario_id += "_cbr";
+  if (c.width != 1280 || c.height != 720)
+    scenario_id += "_" + std::to_string(c.width) + "x" + std::to_string(c.height);
+  if (c.pattern == "high-entropy")
+    scenario_id += "_high_entropy";
+  if (c.pattern == "noise")
+    scenario_id += "_noise";
+  const double delivered_bitrate_kbps = measured ? static_cast<double>(state.measured_au_bytes) *
+                                                       8 * c.fps_n / (1000.0 * measured * c.fps_d)
+                                                 : 0;
+  json result = {{"scenario_id", scenario_id},
                  {"iterations", measured},
                  {"run_mode", target ? "paced" : "unpaced"},
                  {"throughput", duration > 0 ? measured / duration : 0},
                  {"p50", sima_perf::percentile(state.output_latency, 50)},
                  {"p95", sima_perf::percentile(state.output_latency, 95)},
+                 {"p99", sima_perf::percentile(state.output_latency, 99)},
+                 {"delivered_bitrate_kbps", delivered_bitrate_kbps},
+                 {"measured_au_bytes", state.measured_au_bytes},
                  {"startup", startup},
                  {"rss_peak_kb", sima_perf::rss_peak_kb()},
                  {"input_drop_count", drops.inputs_dropped},
@@ -494,6 +559,10 @@ json execute(const Config& c) {
                  {"failure", state.error},
                  {"measured_seconds", duration},
                  {"native_encoder_settings", settings}};
+  if (!c.passthrough())
+    result["first_au_ms"] = state.first_au_ms;
+  if (receiver)
+    result["first_rtp_packet_ms"] = state.first_packet_ms;
   result["counts"] = {{"attempted", state.attempted.load()},
                       {"accepted", state.accepted.load()},
                       {"completed", state.completed.load()},
@@ -507,6 +576,7 @@ json execute(const Config& c) {
   result["completion"] = {{"fps", completion_seconds > 0 ? completions / completion_seconds : 0},
                           {"p50_ms", sima_perf::percentile(state.encoder_latency, 50)},
                           {"p95_ms", sima_perf::percentile(state.encoder_latency, 95)},
+                          {"p99_ms", sima_perf::percentile(state.encoder_latency, 99)},
                           {"seconds", completion_seconds}};
   result["pacing"] = {{"target_fps", rate},
                       {"target_frames", target},
@@ -517,14 +587,18 @@ json execute(const Config& c) {
                       {"late_submissions", late},
                       {"accepted_after_deadline", accepted_late},
                       {"max_lateness_ms", maximum_lateness}};
-  result["workload"] = {
-      {"width", 1280},
-      {"height", 720},
-      {"input_fps", 30},
-      {"warmup_frames", ep::kWarmup},
-      {"input_fingerprint", fingerprint},
-      {"input_buffers", ep::kBuffers},
-      {"pattern", c.passthrough() ? "prepared-codec-perf-fixture" : "static-blocks-v1"}};
+  result["workload"] = {{"width", c.width},
+                        {"height", c.height},
+                        {"input_fps", c.fps_n},
+                        {"warmup_frames", ep::kWarmup},
+                        {"input_fingerprint", fingerprint},
+                        {"input_buffers", ep::kBuffers},
+                        {"pattern", c.passthrough()               ? "prepared-codec-perf-fixture"
+                                    : c.pattern == "high-entropy" ? "random-tiles-16-v1"
+                                    : c.pattern == "noise"        ? "pixel-noise-v1"
+                                                                  : "static-blocks-v1"}};
+  if (c.fps_d != 1)
+    result["workload"]["input_fps_den"] = c.fps_d;
   result["completion_semantics"] =
       c.passthrough() ? "forwarded_access_units" : "native_encoder_access_units";
   result["output_semantics"] =

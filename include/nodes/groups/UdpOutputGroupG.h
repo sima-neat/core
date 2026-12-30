@@ -1,13 +1,11 @@
 /**
  * @file
  * @ingroup nodes_groups
- * @brief `UdpOutputGroupG` — generic render plus mux plus UDP send.
+ * @brief Legacy rendering and H.264 RTP output over UDP.
  *
- * A more generic UDP-output preset than `UdpH264OutputGroup`: bundles an optional
- * render stage (driven by `render_config`), an encode/mux step, and a UDP sink so
- * Graphs can broadcast rendered output without committing to a specific encoder
- * configuration up front. Typical placement: tail end of a Graph that needs a
- * configurable render+stream-out path.
+ * The group expects a paired image and bounding boxes, a renderer configuration,
+ * and the sample-demux and render plugins. For new graphs, use `VideoSender` to
+ * send video and `MetadataSender` to send metadata separately.
  *
  * @see UdpH264OutputGroup
  */
@@ -45,9 +43,8 @@ struct UdpOutputGroupGOptions {
 /**
  * @brief Build a Graph that renders, encodes, and sends frames over UDP.
  *
- * More flexible counterpart to `UdpH264OutputGroup`: accepts a render-stage
- * configuration string and explicit encoder geometry, then mux/packetize and send
- * to the configured UDP endpoint.
+ * Each zero dimension inherits the corresponding input dimension. A supplied
+ * dimension constrains the input caps. The group does not resize frames.
  *
  * @deprecated Build an explicit graph with VideoSender and MetadataSender as needed.
  * This legacy group requires the render and sample-demux plugins.

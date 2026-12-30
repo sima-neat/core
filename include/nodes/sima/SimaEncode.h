@@ -24,14 +24,14 @@ enum class SimaEncodeType {
   MJPEG = 2,
 };
 
-/// Opt-in admission: RequireDirect requires H.264, EncoderNv12, explicit color and integer FPS;
-/// it never copies/converts raw input on the CPU.
+/// Opt-in admission: RequireDirect requires H.264, EncoderNv12, explicit color and an input rate
+/// equal to fps / fps_den; it never copies/converts raw input on the CPU.
 enum class EncoderInputPolicy { Compatible, RequireDirect };
 
 /// Codec-specific fields are optional; defaults are selected after `type`.
 struct SimaEncodeOptions {
   SimaEncodeType type = SimaEncodeType::H264;
-  int fps = 30;                            ///< Stream cadence, not a producer submission throttle.
+  int fps = 30; ///< Stream cadence numerator, not a producer submission throttle.
   std::optional<int> bitrate_kbps;         ///< H.264/H.265: positive target, default 4000.
   std::optional<std::string> rate_control; ///< H.264/H.265: vbr (default) or cbr.
   std::optional<std::string> profile;      ///< H.264: baseline/main/high; H.265: main.
@@ -41,6 +41,7 @@ struct SimaEncodeOptions {
   std::optional<int> quality;              ///< MJPEG: 1..100, default 80.
   int num_buffers = -1; ///< Encoded outputs: -1 uses the native default, or 1..20.
   EncoderInputPolicy input_policy = EncoderInputPolicy::Compatible; ///< Raw input admission.
+  int fps_den = 1; ///< Frame-rate denominator: the cadence is fps / fps_den, e.g. 30000/1001.
 };
 
 namespace internal {

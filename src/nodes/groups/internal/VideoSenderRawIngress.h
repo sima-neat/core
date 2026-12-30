@@ -39,6 +39,7 @@ struct VideoSenderRawIngressConfig {
   int width;
   int height;
   int fps;
+  int fps_den = 1;
   // Empty for newly-authored graphs. Loaded graphs retain the three names
   // already transformed into their serialized fallback fragment.
   std::vector<std::string> fallback_element_names;

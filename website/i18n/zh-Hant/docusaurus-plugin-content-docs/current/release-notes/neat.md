@@ -12,7 +12,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 重大變更 {#v070-breaking}
 
 - 現在，若在模型或圖形選項或 `SIMA_PROCESSCVU_RUN_TARGET` 中指定無法辨識的 ProcessCVU 目標，會引發 `misconfig.option_out_of_range` 錯誤。請將無效的值改為 `AUTO`、`CPU` 或 `DSP`。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` 和 `VideoSenderOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `SimaBEVPoolPlanOptions::format` 的預設值改為 `V2`，`SimaBEVPoolOptions::plan_format` 的預設值改為新的 `SimaBEVPoolPlanFormat::Auto`（C++ 與 PyNeat 皆然）。預設的 `SimaBEVPoolPlan` 需要設定 `context_channels`，即池的 context 通道數；若要沿用 0.6.2 的計畫，請設定 `format = V1`。`Auto` 的池會採用所連接的 `SimaBEVPoolPlan`，或傳給 `Graph::build` 的計畫的格式，兩者皆無時採用 `V2`。`plan_format` 與計畫不符的池，現在會使 `Graph::build` 以 `misconfig.kernel_request` 失敗並列出兩種格式，而不是在第一個影格以 `infra.accelerator_execution_failed` 失敗。設為 `plan_format = V1` 但計畫的 `format` 保持預設值的池，現在也會以此方式失敗；請讓池保持 `Auto`，或在計畫上也設定 `format = V1`。 若應用程式沿用 0.6.2 的預設值、不帶輸入呼叫 `Graph::build`，再 push 已儲存的 V1 計畫，現在會在該次 push 失敗；請在池上設定 `plan_format = V1`。 若輸入為 BF16，也請在計畫上設定 `input_dtype = TensorDType::BFloat16`：`V2` 計畫以位元組估算 EV74 快取，`V1` 計畫則不會；且每個總和依計畫的點順序計算，因此 BF16 `bev` 的位元組可能與 `V1` 不同。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
@@ -45,6 +45,10 @@ SiMa.ai Neat Library 的版本資訊。
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
+
+### 視訊編碼 {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` 設定 `SimaEncode` 與 `VideoSender` 的影格率分母。請將 `fps` / `fps_den` 設為來源的確切影格率，例如 29.97 fps 視訊使用 30000/1001，29.97 fps 的 USB 攝影機模式使用 2997/100；`fps_den` 預設為 1。H.264 與 H.265 支援 1000/65535 到 1000 fps。對於這兩種編解碼器，Core 現在會在驗證選項時拒絕超過 1000 fps 的整數影格率。過去這些值會通過驗證，但在設定編碼器時會發生錯誤。CBR 至少需要 1/3 fps。在高位元率下，編解碼器等級可能會限制緩衝區大小，因此需要更高的最低影格率。整數影格率及 24000/1001、30000/1001、60000/1001 等影格率會精確傳遞。其他分數則可能取近似值。MJPEG 支援不超過 65535 fps 的正值影格率。`VideoRate()` 只能捨棄影格。從 30/1 降至 30000/1001 時，每 1001 個影格會捨棄一個，無法從 30000/1001 提高至 30/1。影格時間戳記沿用來源的時間戳記。請參閱[傳送視訊](/develop-apps/advanced-concepts/video_sender#raw-frames)。
 
 ### 棄用項目 {#v070-deprecations}
 

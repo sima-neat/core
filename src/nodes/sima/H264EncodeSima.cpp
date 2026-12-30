@@ -98,8 +98,11 @@ H264EncodeSima::H264EncodeSima(int w, int h, int fps, int bitrate_kbps, std::str
                                       .level = std::move(level)} {}
 
 std::string H264EncodeSima::backend_fragment(int node_index) const {
-  return internal::encoder_fragment(options_, node_index) + " enc-width=" + std::to_string(width_) +
-         " enc-height=" + std::to_string(height_);
+  std::string fragment = internal::encoder_fragment(options_, node_index);
+  if (width_ != 0 || height_ != 0) {
+    fragment += " enc-width=" + std::to_string(width_) + " enc-height=" + std::to_string(height_);
+  }
+  return fragment;
 }
 
 std::vector<std::string> H264EncodeSima::element_names(int node_index) const {

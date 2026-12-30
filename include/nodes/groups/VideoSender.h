@@ -57,6 +57,10 @@ public:
   int fps() const {
     return fps_;
   }
+  /// Frame-rate denominator: the cadence is fps() / fps_den(), e.g. 30000/1001.
+  int fps_den() const {
+    return fps_den_;
+  }
   int video_port() const {
     return video_port_base + channel;
   }
@@ -82,6 +86,7 @@ private:
   int width_ = 0;
   int height_ = 0;
   int fps_ = 0;
+  int fps_den_ = 1;
 
   std::optional<std::string> rate_control_;
   std::optional<int> gop_length_;

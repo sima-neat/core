@@ -4,6 +4,7 @@
 
 #include "builder/internal/InputSpecSpecialization.h"
 #include "gst/internal/ElementCapability.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoSender.h"
@@ -190,6 +191,26 @@ RUN_TEST(
       InputSpecSpecializationContext layout_aware_context;
       layout_aware_context.set_capability(kNeatEncoderInputLayoutAwareCapability, true);
 
+      for (bool resize : {false, true}) {
+        auto graph = make_explicit_push_source(FormatTag::NV12,
+                                               sima_test::legacy_input_policy::SystemMemory);
+        if (resize) {
+          graph.add(simaai::neat::nodes::Custom("videoscale ! video/x-raw,width=640,height=360"));
+        }
+        graph.add(simaai::neat::nodes::groups::VideoSender(
+            simaai::neat::nodes::groups::VideoSenderOptions::FromRaw({.fps = kFps})));
+        simaai::neat::Sample first;
+        first.kind = simaai::neat::SampleKind::Tensor;
+        first.tensor = resize ? make_nv12_tensor(kWidth, kHeight) : make_nv12_tensor(640, 360);
+        const auto plan = compile_with_context(graph, layout_aware_context, std::move(first));
+        const auto backend = plan_backend_for_kind(plan, kConvertKind);
+        require(backend.find("format=NV12,framerate=30/1") != std::string::npos &&
+                    backend.find("width=") == std::string::npos &&
+                    backend.find("height=") == std::string::npos,
+                resize ? "VideoSender must negotiate the size after a custom resize"
+                       : "VideoSender must accept a first frame smaller than the declared input");
+      }
+
       {
         simaai::neat::SimaEncodeOptions options;
         // Both public construction paths must select the same ingress policy.
@@ -223,6 +244,8 @@ RUN_TEST(
             require(count_substrings(backend, "neatencoderinput name=") == 1U &&
                         count_substrings(backend, "neatencoder name=") == 1U,
                     "standalone encoder must prepare and encode input exactly once");
+            require_contains(backend, "format=NV12,framerate=30/1",
+                             "standalone encoding must negotiate the actual frame size");
           }
           require(encoder->memory_contract() == simaai::neat::MemoryContract::AllowEitherButReport,
                   "specialization must not mutate a reusable public encoder");
@@ -248,6 +271,8 @@ RUN_TEST(
           require(unknown.nodes.front()->memory_contract() ==
                       simaai::neat::MemoryContract::AllowEitherButReport,
                   "recompiling for unknown input must restore conservative preparation");
+          require(unknown.nodes.front()->backend_fragment(4) == encoder->backend_fragment(4),
+                  "unknown input must not retain geometry from an earlier specialization");
           require(direct.output_spec.media_type == "video/x-h264" &&
                       direct.output_spec.width == kWidth && direct.output_spec.height == kHeight &&
                       direct.nodes.front()->element_names(4).back() ==
@@ -255,6 +280,37 @@ RUN_TEST(
                       unknown.nodes.front()->element_names(4) == encoder->element_names(4),
                   "specialization must preserve encoded output and element names");
         }
+      }
+
+      {
+        using simaai::neat::pipeline_internal::specialize_pipeline_nodes_for_input;
+        simaai::neat::SimaEncodeOptions options;
+        options.type = simaai::neat::SimaEncodeType::H265;
+        options.fps = 30000;
+        options.fps_den = 1001;
+        const std::vector<std::shared_ptr<simaai::neat::Node>> nodes{
+            simaai::neat::nodes::SimaEncode(options)};
+        auto input = raw_spec("NV12", "SimaAI", SpecCertainty::Authoritative);
+        input.fps_num = 30000;
+        input.fps_den = 1001;
+        const auto selected =
+            specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        const auto fragment = selected.nodes.front()->backend_fragment(4);
+        require_contains(fragment, "format=NV12,framerate=30000/1001",
+                         "negotiating frame size must preserve the exact rate");
+        require(fragment.find("enc-width=") == std::string::npos &&
+                    fragment.find("enc-height=") == std::string::npos,
+                "explicit size properties would start the fractional stream at the integer rate");
+        input.certainty = SpecCertainty::Hint;
+        const auto hint = specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        require_contains(hint.nodes.front()->backend_fragment(4),
+                         "format=NV12,framerate=", "hinted dimensions must still negotiate");
+        input.certainty = SpecCertainty::Derived;
+        input.height = -1;
+        const auto partial =
+            specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        require_contains(partial.nodes.front()->backend_fragment(4),
+                         "format=NV12,framerate=", "a single known dimension must still negotiate");
       }
 
       // Direct mode is intentionally narrow: a stable raw NV12 contract, a
@@ -296,6 +352,23 @@ RUN_TEST(
       require(!can_encode_nv12_direct(encoded, true),
               "encoded input must never select the raw direct ingress");
 
+      {
+        // A fractional rate reaches both capsfilters and the output contract.
+        const auto ntsc = simaai::neat::nodes::groups::internal::VideoSenderRawIngress(
+            {.width = kWidth, .height = kHeight, .fps = 30000, .fps_den = 1001});
+        const auto backend = ntsc->backend_fragment(4);
+        require_contains(backend, "caps=\"video/x-raw,width=1280,height=720,framerate=30000/1001\"",
+                         "fractional ingress raw caps mismatch");
+        require_contains(backend,
+                         "caps=\"video/x-raw,format=NV12,width=1280,height=720,"
+                         "framerate=30000/1001\"",
+                         "fractional ingress NV12 caps mismatch");
+        const auto* provider = dynamic_cast<const simaai::neat::OutputSpecProvider*>(ntsc.get());
+        require(provider != nullptr, "raw ingress must provide an output contract");
+        const auto out = provider->output_spec(derived_system);
+        require(out.fps_num == 30000 && out.fps_den == 1001,
+                "fractional ingress output rate mismatch");
+      }
       require_selected_ingress(derived_system, true, kConvertKind);
       require_selected_ingress(derived_simaai, true, kDirectKind);
       require_selected_ingress(derived_system, false, kConvertKind);

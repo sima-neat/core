@@ -12,11 +12,37 @@ Each case warms the same session with 200 frames and measures at least 500 frame
 
 For longer qualification measurements, set `SIMA_PERF_ENCODER_QUALIFICATION=1` on the same runner command. This uses the previous 1,000-frame/ten-second throughput minimums and a sixty-second paced measurement, and makes p50/p95 latency comparisons blocking. Both modes pace at 90%; configuration coverage, warmup, repetitions, reference identity and loss checks stay the same.
 
-The 13 cases cover standalone H.264/H.265/MJPEG with CPU and DMA input, legacy H.264 with DMA input, raw senders with DMA input and encoded passthrough for all three codecs. The legacy baseline and new H.264 DMA path use identical inputs and settings. Input hashes, raw plane layout and native encoder settings must match the saved reference. The hash covers every input frame and its caps; references store one shared raw layout and only settings relevant to the selected codec. Passthrough has no encoder settings. Encoded passthrough measures transport using prepared fixtures, not encoding throughput.
+The 15 cases cover standalone H.264/H.265/MJPEG with CPU and DMA input, legacy H.264 with DMA input, raw senders with DMA input and encoded passthrough for all three codecs. The standalone and raw sender H.264 DMA paths run at both 30/1 and 30000/1001. The legacy baseline and the standalone H.264 DMA path at 30/1 use identical inputs and settings. Input hashes, raw plane layout and native encoder settings must match the saved reference. The hash covers every input frame and its caps; references store one shared raw layout and only settings relevant to the selected codec. Passthrough has no encoder settings. Encoded passthrough measures transport using prepared fixtures, not encoding throughput.
 
 Each run retains JSON, diagnostics and a warmup bitstream capture. Completed-frame rate, encoder completion timing, output latency and paced counts are separate fields. Independent software decode/pixel checks belong outside the measured window. The emitter fails on incomplete drain or hung teardown.
 
 References live in `baselines/v2/modalix_encoder`. They are first measured references for these Core paths, not evidence of improvement over an earlier implementation. Compare native Labs results only with matching standalone DMA settings. Keep actual environment and library identities with the qualification record when refreshing references; do not copy thresholds from another SDK or alter the input hash to make a mismatched run pass.
+
+## Fractional rate and first output
+
+For H.264 DMA, the standalone and raw sender cases compare the median time from first submission to first access unit across the three unpaced starts. The limits are 27.94 ms and 28.39 ms respectively, for both rates. These allow 10% above the observed 30/1 reference maxima of 25.4 and 25.81 ms, rounded to hundredths of a millisecond. This check is separate from graph startup and remains blocking during routine CI.
+
+The 30000/1001 references were measured on Platform 3.0.1 at 1280×720 with DMA input. The middle throughput runs delivered 242.996 fps standalone and 242.434 fps through the raw sender. The 60-second paced runs at 90% of these rates completed without drops.
+
+Run the emitter directly to compare first output with a fixed-size legacy encoder. Replace `legacy` with `standalone` for caps-sized input. The legacy encoder stays configured at 30 fps while the source supplies 30000/1001.
+
+```sh
+build/tests/perf_runtime_encoder_test --path legacy --codec h264 --input dma \
+  --size 1920x1080 --input-fps 30000/1001
+```
+
+To check CBR at 4 Mbps, use `--bitrate-mode cbr --pattern high-entropy` on the standalone path. Use `--codec h264` or `--codec h265`. The four prepared NV12 frames contain different 16×16 random tiles. Use `--pattern noise` for a separate stress test with independent pixel noise. That input can exceed the target even at maximum quantization.
+
+```sh
+for rate in 30/1 30000/1001 25/2 15/2; do
+  SIMA_PERF_ENCODER_QUALIFICATION=1 build/tests/perf_runtime_encoder_test \
+    --path standalone --codec h264 --input dma --size 1280x720 \
+    --input-fps "$rate" --bitrate-mode cbr --pattern high-entropy \
+    --median-fps 66.66666666666666
+done
+```
+
+This example uses a fixed reference to submit 60 frames per second for 60 seconds. For throughput qualification, supply the measured median instead. The input rate controls stream timing independently of submission speed. After 200 warmup frames, `delivered_bitrate_kbps` counts the bits in completed access units divided by the nominal stream duration and 1000. Compare it with 4000 kbps using a ±2% budget. The `p99` field measures public output latency in milliseconds and `completion.p99_ms` measures latency at the encoded access unit.
 
 ## Prepare the accepted encoded inputs
 

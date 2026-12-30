@@ -12,7 +12,8 @@
     "rss_peak_kb_max": 1400000.0,
     "input_drop_count_max": 0.0,
     "output_drop_count_max": 0.0,
-    "regression_tolerance_percent": 10.0
+    "regression_tolerance_percent": 10.0,
+    "first_au_ms_max": 27.94
   },
   "encoder_reference": {
     "workload": {

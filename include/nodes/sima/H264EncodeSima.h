@@ -31,6 +31,8 @@ public:
   /**
    * @brief Construct with stream parameters and encoder profile.
    *
+   * Set both dimensions to zero to use the negotiated input size.
+   *
    * @param w            Frame width in pixels.
    * @param h            Frame height in pixels.
    * @param fps          Target encode framerate.

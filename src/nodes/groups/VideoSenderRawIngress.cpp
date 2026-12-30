@@ -31,9 +31,10 @@ public:
   explicit VideoSenderRawIngressNode(VideoSenderRawIngressConfig config,
                                      IngressVariant variant = IngressVariant::ConvertToNv12)
       : config_(std::move(config)), variant_(variant) {
-    if (!valid_raw_ingress_geometry(config_.width, config_.height) || config_.fps <= 0) {
+    if (!valid_raw_ingress_geometry(config_.width, config_.height) || config_.fps <= 0 ||
+        config_.fps_den <= 0) {
       contracts::throw_invalid_option("Encoder input requires automatic dimensions or even "
-                                      "dimensions and positive fps");
+                                      "dimensions and positive fps and fps_den");
     }
     if (!config_.fallback_element_names.empty() && config_.fallback_element_names.size() != 3U) {
       throw std::invalid_argument(
@@ -64,7 +65,7 @@ public:
     if (config_.width > 0 && config_.height > 0) {
       geometry << ",width=" << config_.width << ",height=" << config_.height;
     }
-    geometry << ",framerate=" << config_.fps << "/1";
+    geometry << ",framerate=" << config_.fps << "/" << config_.fps_den;
     const std::string caps = "video/x-raw,format=NV12" + geometry.str();
     const std::string direct_property = config_.require_direct ? " require-direct=true" : "";
 
@@ -100,7 +101,7 @@ public:
       out.certainty = SpecCertainty::Derived;
     }
     out.fps_num = config_.fps;
-    out.fps_den = 1;
+    out.fps_den = config_.fps_den;
     out.layout = "Planar";
     out.dtype = "UInt8";
     out.memory = "SimaAI";
@@ -122,10 +123,13 @@ public:
       contracts::throw_invalid_caps(
           "Strict encoder ingress requires EncoderNv12 output from ColorConvert");
     if (config_.require_direct && input.fps_num > 0 &&
-        (input.fps_den <= 0 ||
-         std::int64_t(input.fps_num) != std::int64_t(config_.fps) * input.fps_den))
-      contracts::throw_invalid_caps("Strict encoder ingress requires an exact integer frame rate; "
-                                    "fractional viewing is not supported");
+        (input.fps_den <= 0 || std::int64_t(input.fps_num) * config_.fps_den !=
+                                   std::int64_t(config_.fps) * input.fps_den))
+      contracts::throw_invalid_caps(
+          "Strict encoder ingress requires an input frame rate equal to "
+          "the encoder's fps/fps_den (input " +
+          std::to_string(input.fps_num) + "/" + std::to_string(input.fps_den) + ", encoder " +
+          std::to_string(config_.fps) + "/" + std::to_string(config_.fps_den) + ")");
     auto node = std::make_shared<VideoSenderRawIngressNode>(*this);
     node->variant_ = direct ? IngressVariant::DirectNv12 : IngressVariant::ConvertToNv12;
     return node;

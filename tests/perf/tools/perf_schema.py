@@ -72,15 +72,16 @@ DEFAULT_EMPTY_METRICS: dict[str, float] = {
 }
 
 ENCODER_CASES = tuple(
-    (path, codec, memory)
+    (path, codec, memory, "30/1")
     for path in ("legacy", "standalone", "raw-sender", "encoded-sender")
     for codec in (("h264",) if path == "legacy" else ("h264", "h265", "mjpeg"))
     for memory in (("cpu",) if path == "encoded-sender" else
                    ("dma",) if path in ("raw-sender", "legacy") else ("cpu", "dma"))
-)
+) + (("standalone", "h264", "dma", "30000/1001"), ("raw-sender", "h264", "dma", "30000/1001"))
 ENCODER_SCENARIO_IDS = tuple(
     f"runtime_encoder_{path.replace('-', '_')}_{codec}_{memory}"
-    for path, codec, memory in ENCODER_CASES
+    + ("" if rate == "30/1" else "_" + rate.replace("/", "_"))
+    for path, codec, memory, rate in ENCODER_CASES
 )
 
 STANDARD_SCENARIO_IDS = (
@@ -132,6 +133,7 @@ class MetricsThresholds:
     input_drop_count_max: float
     output_drop_count_max: float
     regression_tolerance_percent: float
+    first_au_ms_max: float | None = None
 
 
 @dataclass(frozen=True)
@@ -305,9 +307,15 @@ def parse_metrics_thresholds(
         "regression_tolerance_percent",
     }
     _require_keys(data, required, context)
-    _reject_unknown_keys(data, required, context)
+    _reject_unknown_keys(data, required | {"first_au_ms_max"}, context)
+    first_au = data.get("first_au_ms_max")
+    if first_au is not None:
+        first_au = _as_float(first_au, f"{context}.first_au_ms_max", minimum=0.0)
+        if first_au == 0:
+            _raise(context, "first access unit limit must be positive")
 
     return MetricsThresholds(
+        first_au_ms_max=first_au,
         throughput_min=_as_float(data["throughput_min"], f"{context}.throughput_min", minimum=0.0),
         p50_max=_as_float(data["p50_max"], f"{context}.p50_max", minimum=0.0),
         p95_max=_as_float(data["p95_max"], f"{context}.p95_max", minimum=0.0),
