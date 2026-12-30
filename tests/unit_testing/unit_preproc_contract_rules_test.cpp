@@ -22,6 +22,7 @@
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
 #include "graph/Compiler.h"
@@ -872,6 +873,34 @@ RUN_TEST(
         require(count_occurrences(capture.text(), warning) == 1,
                 "a set next_cpu must warn exactly once per process");
       }
+
+#ifdef SIMA_NEAT_INTERNAL
+      {
+        const auto fixture = make_preproc_fixture("infer_options_normalize");
+        nodes::groups::InferOptions opt;
+        opt.input_format = PreprocessColorFormat::RGB;
+        const auto normalizes = [&] {
+          const auto graph = nodes::groups::preprocessing(fixture.tar_path, opt);
+          const auto plan = runtime::compile_public_graph(graph, {});
+          for (const auto& segment : plan.pipeline_segments) {
+            for (const auto& node : segment.nodes) {
+              if (const auto* preproc = dynamic_cast<const Preproc*>(node.get()))
+                return preproc->options().normalize;
+            }
+          }
+          throw std::runtime_error("RGB preprocessing must include a Preproc node");
+        };
+        require(!normalizes(), "InferOptions normalize=false must preserve raw pixels");
+        opt.normalize = true;
+        require(normalizes(), "InferOptions normalize=true must enable normalization");
+        opt.normalize = false;
+        opt.mean = {0.5f};
+        require(normalizes(), "InferOptions mean alone must enable normalization");
+        opt.mean.clear();
+        opt.stddev = {0.25f};
+        require(normalizes(), "InferOptions stddev alone must enable normalization");
+      }
+#endif
 
       // The model route sets its own buffers and queues; the InferOptions fields that asked
       // for them are ignored and named in a warning on each call that changes them.
