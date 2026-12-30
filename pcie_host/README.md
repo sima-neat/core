@@ -279,7 +279,8 @@ padded layout is never visible:
 pcie::ModelOptions options;
 options.mla_only = true;
 pcie::Model model("model_mlatess_int8.tar.gz", options);
-const auto& ingress = model.info().inputs.front();   // INT8, quant set
+const pcie::ModelInfo info = model.info();
+const auto& ingress = info.inputs.front();   // INT8, quant set
 std::vector<std::int8_t> codes = quantize_somehow(ingress);
 model.build();
 pcie::TensorList heads = model.run(
