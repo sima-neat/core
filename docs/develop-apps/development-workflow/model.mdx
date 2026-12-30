@@ -675,6 +675,8 @@ Use `runner.run(...)` when each call should push one input and wait for its outp
 
 `push` waits for input-queue space. To submit without that wait, use C++ `runner.try_push` with a `Sample` or `TensorList`, or Python `runner.try_push_samples` / `runner.try_push_tensors`. Set `RunOptions.queue_depth` and `overflow_policy` before building the runner. When a bounded queue is full, `KeepLatest` replaces the oldest pending sample and returns `true`; `Block` and `DropIncoming` return `false`. Closed input also returns `false`. Keep a frame's paired tensors together in one TensorSet sample. Replacement does not cancel active inference, and the forwarding methods add no payload copy.
 
+To see each input that `try_push` drops, set `RunOptions.on_input_drop` before building the runner. A dropped `TensorList` reports `frame_id` -1; push samples with distinct `frame_id` values to identify them. See [Threading Model](/develop-apps/advanced-concepts/threading) for where the callback runs and what it may do.
+
 
 ### Build a route-specific runner
 

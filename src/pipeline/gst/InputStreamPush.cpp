@@ -1533,15 +1533,17 @@ bool push_holder_transport(
       orig_input_seq_override);
 }
 
-std::optional<bool> admit_copy_payload_nonpush(
-    InputStream::State& st, CapsDecision decision, const char* where, const SampleSpec& spec,
-    const std::function<size_t(uint8_t*, size_t)>& fill,
-    const std::optional<int64_t>& frame_id_override,
-    const std::optional<int64_t>& input_seq_override,
-    const std::optional<int64_t>& orig_input_seq_override,
-    const std::optional<std::string>& stream_id_override,
-    const std::optional<std::string>& buffer_name_override,
-    const SampleTimingOverrides& timing_override, const std::function<void(GstBuffer**)>& prepare) {
+std::optional<bool>
+admit_copy_payload_nonpush(InputStream::State& st, CapsDecision decision, const char* where,
+                           const SampleSpec& spec,
+                           const std::function<size_t(uint8_t*, size_t)>& fill,
+                           const std::optional<int64_t>& frame_id_override,
+                           const std::optional<int64_t>& input_seq_override,
+                           const std::optional<int64_t>& orig_input_seq_override,
+                           const std::optional<std::string>& stream_id_override,
+                           const std::optional<std::string>& buffer_name_override,
+                           const SampleTimingOverrides& timing_override,
+                           const std::function<void(GstBuffer**)>& prepare, const Sample* source) {
   if (decision != CapsDecision::Queue && decision != CapsDecision::Flush) {
     return std::nullopt;
   }
@@ -1551,7 +1553,7 @@ std::optional<bool> admit_copy_payload_nonpush(
       st, where, fill, spec.required_bytes_actual, frame_id_override, input_seq_override,
       orig_input_seq_override, stream_id_override, buffer_name_override, timing_override, prepare,
       record_timings, "build_buffer_with_fill", false, spec.width, spec.height);
-  queue_pending_buffer(st, pending, spec, where);
+  queue_pending_buffer(st, pending, spec, where, source);
   if (decision == CapsDecision::Queue) {
     st.dropped_frames.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -1765,7 +1767,7 @@ HolderFastPathResult try_push_message_holder_fastpath(
       pipeline_internal::attach_zero_copy_loans_to_gst_buffer(pending.buffer, msg);
       pipeline_internal::attach_zero_copy_loans_from_holder_to_gst_buffer(
           pending.buffer, input.storage ? input.storage->holder : std::shared_ptr<void>{});
-      queue_pending_buffer(st, pending, spec, "InputStream::try_push_message(holder)");
+      queue_pending_buffer(st, pending, spec, "InputStream::try_push_message(holder)", &msg);
       holder_guard.release();
       release_input_buffer(holder_buf, "InputStream::try_push_message:holder_queue_unref");
       if (decision == CapsDecision::Queue) {
@@ -1970,9 +1972,10 @@ bool InputStream::try_push(const cv::Mat& input) {
     }
     return copy_bytes;
   };
-  if (auto admitted = admit_copy_payload_nonpush(
-          *state_, decision, "InputStream::try_push(mat)", spec, fill, std::nullopt, seq.input_seq,
-          seq.orig_input_seq, std::nullopt, std::nullopt, SampleTimingOverrides{}, prepare);
+  if (auto admitted =
+          admit_copy_payload_nonpush(*state_, decision, "InputStream::try_push(mat)", spec, fill,
+                                     std::nullopt, seq.input_seq, seq.orig_input_seq, std::nullopt,
+                                     std::nullopt, SampleTimingOverrides{}, prepare, nullptr);
       admitted.has_value()) {
     return *admitted;
   }
@@ -2238,10 +2241,10 @@ bool InputStream::try_push_message(const Sample& msg) {
   const std::function<void(GstBuffer**)> copy_prepare = make_copy_prepare_with_attributes(
       prepare, meta.attributes, "InputStream::try_push_message(copy)");
 
-  if (auto admitted = admit_copy_payload_nonpush(*st, decision, "InputStream::try_push_message",
-                                                 transport_spec, fill, meta.frame_id, seq.input_seq,
-                                                 seq.orig_input_seq, meta.stream_id,
-                                                 meta.stream_label, timing_override, copy_prepare);
+  if (auto admitted = admit_copy_payload_nonpush(
+          *st, decision, "InputStream::try_push_message", transport_spec, fill, meta.frame_id,
+          seq.input_seq, seq.orig_input_seq, meta.stream_id, meta.stream_label, timing_override,
+          copy_prepare, &msg);
       admitted.has_value()) {
     return *admitted;
   }

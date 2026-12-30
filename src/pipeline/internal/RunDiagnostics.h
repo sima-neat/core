@@ -14,8 +14,10 @@ namespace simaai::neat {
 
 struct RunStats {
   std::uint64_t inputs_enqueued = 0; ///< Inputs that were accepted into the input queue.
-  std::uint64_t inputs_dropped = 0;  ///< Inputs rejected by OverflowPolicy.
-  std::uint64_t inputs_pushed = 0;   ///< Inputs successfully pushed into the pipeline.
+  /// Public try_push overflow drops and refused GraphRun::push samples. An internal pipeline of
+  /// a graph-backed Run counts its own drops; they are not added here.
+  std::uint64_t inputs_dropped = 0;
+  std::uint64_t inputs_pushed = 0; ///< Inputs successfully pushed into the pipeline.
   std::uint64_t outputs_ready =
       0; ///< Outputs the pipeline produced (may exceed pulls if backlogged).
   std::uint64_t outputs_pulled = 0; ///< Outputs the application pulled.
