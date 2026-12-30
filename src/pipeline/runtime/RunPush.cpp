@@ -19,6 +19,7 @@
 
 namespace simaai::neat::graph {
 InputOptions input_opts_from_spec(const OutputSpec& spec, bool complete);
+bool is_encoded_sample(const Sample& sample);
 } // namespace simaai::neat::graph
 
 namespace simaai::neat {
@@ -155,6 +156,29 @@ graph_ingress_input_for_endpoint(const runtime::RunCore& core, const runtime::En
     return std::nullopt;
   }
   return runtime::pipeline_segment_ingress_input(*segment, index);
+}
+
+const InputOptions* front_input_options(const runtime::PipelineSegmentPlan& segment) {
+  const auto* input =
+      segment.nodes.empty() ? nullptr : dynamic_cast<const Input*>(segment.nodes.front().get());
+  return input ? &input->options() : nullptr;
+}
+
+// Refuse here what the stream of a device-only input would refuse, so the caller gets the error
+// and the Run keeps running. Graph children and routed handoffs are checked by their stream.
+void validate_linear_device_input(const runtime::RunCore& core, const Sample& input) {
+  const auto& stream = core.pipeline.stream_opt;
+  if (!stream.require_device_visible_input || core.pipeline.input_route_processor ||
+      core.push_sample_policy != runtime::PushSamplePolicy::PublicCompatibility)
+    return;
+  // Cached ingress options can come from hints. Prefer the graph's own Input declaration.
+  const InputOptions* source = nullptr;
+  if (core.graph_export_plan_)
+    source = front_input_options(core.graph_export_plan_->pipeline_segments.front());
+  else if (core.pipeline.tensor_input_opt_for_cv)
+    source = &core.pipeline.tensor_input_opt_for_cv->options;
+  validate_public_device_input(input, source, stream.input_memory_target,
+                               core.opt.advanced.copy_input, "Run::push");
 }
 
 const InputOptions& declared_linear_input(const runtime::RunCore& core) {
@@ -316,6 +340,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
         const auto ingress = runtime::pipeline_segment_ingress_input(*segment);
         validate_public_input(msg, ingress ? ingress->options : inferred, segment->stream_options,
                               "Run::push");
+        if (segment->boundary.needs_input && segment->stream_options.require_device_visible_input)
+          validate_public_device_input(
+              msg, front_input_options(*segment), segment->input_allocation,
+              core.graph_options.pipeline.advanced.copy_input, "Run::push");
       }
     }
     enforce_public_sample_push_transferable(msg, "Run::push");
@@ -499,6 +527,7 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
     validate_public_input(msg, InputOptions{}, handoff, "Run::push");
   } else {
     validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, "Run::push");
+    validate_linear_device_input(core, msg);
   }
   const bool timing = run_push_timing_enabled();
   const auto t0 =
@@ -522,7 +551,11 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
     item.kind = QueuedInputKind::Message;
     Sample copy = msg;
     const bool force_copy = st->opt.advanced.copy_input;
-    if (force_copy && !st->pipeline.stream_opt.require_device_visible_input) {
+    // A device-only stream copies a raw device image from its holder. Compressed data and system
+    // memory still need their copy here, before push() returns.
+    if (force_copy &&
+        (!st->pipeline.stream_opt.require_device_visible_input || graph::is_encoded_sample(copy) ||
+         !pipeline_internal::sample_has_dmabuf_memory(copy))) {
       run_internal::force_copy_sample_if_zero_copy(copy);
     } else if (!input_prefers_device_storage(*st)) {
       const std::size_t qsize = st->pipeline.in_queue.size();

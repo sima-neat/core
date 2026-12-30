@@ -205,6 +205,9 @@ public:
   // options. Absence means no State; neither result certifies retirement.
   std::optional<pipeline_internal::InputStreamTeardownPolicy>
   effective_teardown_policy() const noexcept;
+  // Copy the memory target and requirement that the build resolved. Without State, leave
+  // the options unchanged.
+  void apply_effective_input_memory(InputStreamOptions& options) const noexcept;
   GstElement* pipeline_handle() const;
   // Owned reference (caller unrefs) taken under the teardown lock, or nullptr once stop() or
   // close() has released the pipeline. Use this from threads that can race stop().

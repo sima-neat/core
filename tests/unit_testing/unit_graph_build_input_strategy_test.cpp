@@ -343,6 +343,28 @@ RUN_TEST(
           require(memory.require_device_visible_input == test.require_device,
                   std::string(test.label) + ": admission requirement mismatch");
 
+          // Admission reads the compiled requirement before the stream exists. A requirement that
+          // only the later nodes imply can still change at build time, so the stream owns it.
+          for (const auto planned :
+               {InputMemoryTarget::Unspecified, InputMemoryTarget::Cma, InputMemoryTarget::Dms0}) {
+            const bool overridden =
+                test.declared != InputMemoryPolicy::Auto || !declared.use_simaai_pool;
+            const bool device_only =
+                overridden ? test.require_device : planned != InputMemoryTarget::Unspecified;
+            runtime::ExecutionGraphPlan plan;
+            auto& compiled = plan.pipeline_segments.emplace_back();
+            compiled.nodes = graph_nodes;
+            std::erase(compiled.nodes, nullptr);
+            compiled.stream_options.input_memory_target = planned;
+            for (int pass = 0; pass < 2; ++pass) {
+              runtime::session_test::specialize_input_specs_for_test(&plan, {});
+              require(compiled.stream_options.require_device_visible_input == device_only,
+                      std::string(test.label) + ": compiled admission requirement mismatch");
+              require(compiled.stream_options.input_memory_target == planned,
+                      std::string(test.label) + ": compilation changed the planned target");
+            }
+          }
+
           runtime::PipelineSegmentPlan segment;
           segment.nodes = graph_nodes;
           segment.input_allocation = memory.allocation;

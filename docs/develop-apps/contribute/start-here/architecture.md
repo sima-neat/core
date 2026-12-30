@@ -967,10 +967,15 @@ resolves both from the declared `Input` and its executable downstream route at
 build time; it does not rewrite `Auto` into an explicit device requirement.
 `PreferDeviceZeroCopy` favors device allocation without rejecting an existing
 CPU-backed input. Explicit EV74/DMS0 policies and device-only routes retain their
-device-visible input checks. Device-preferred routes forward caller-owned
-`Tensor` and `Sample` storage without a CPU image round trip. Compatible DMA-BUF
-input remains zero-copy; CPU input may still require materialization at an
-existing device-ingress boundary such as `neatencoderinput`.
+device-visible input checks. The compiled plan records the requirement only when a
+declared policy or a planned target decides it: what downstream nodes imply can
+still change while the graph is materialized. The built stream resolves the full
+requirement, and the Run queue uses that result. Public `push` refuses a known
+conflict on the caller thread with `runtime.push` and leaves doubtful cases to the
+stream, whose check of the canonical Sample is authoritative. Device-preferred
+routes forward caller-owned `Tensor` and `Sample` storage without a CPU image round
+trip. Compatible DMA-BUF input remains zero-copy; CPU input may still require
+materialization at an existing device-ingress boundary such as `neatencoderinput`.
 
 `try_compile_dmabuf_plan()` validates the MPK and exact MLA/TVM artifacts without choosing storage. The offline `neat-dmabuf-plan-audit` tool accepts `--mpk <mpk.json>` and repeatable `--mla-artifact <stage-id> <manifest-executable> <resolved-file>` triples; `--elf` handles one unambiguous MLA stage. It runs the common planner without device allocations or adapter factories. Its versioned JSON retains reason codes, locations and basenames: `source_digest` identifies immutable model facts, while `plan_digest` identifies finalized default-target layouts. Failure never selects a legacy executor.
 
@@ -1363,7 +1368,10 @@ implicit packing remains forbidden; ordinary successful zero-copy paths are unch
 
 On CPU-admissible ingress, `advanced.copy_input=true` takes its protective copy at
 queue admission, even when new allocations prefer device memory. A strict
-device-visible ingress requirement is distinct from this allocation preference.
+device-visible ingress requirement is distinct from this allocation preference. There,
+the queue keeps the caller's device holder, and the stream copies a raw image into the
+input's own device buffer. A copied tensor envelope is refused, because its builders
+can produce system memory.
 
 #### Checked recipes and execution instances
 

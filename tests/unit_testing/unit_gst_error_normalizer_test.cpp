@@ -1784,6 +1784,32 @@ RUN_TEST(
       }
 
       {
+        // A child's refusal of CPU storage reaches the graph's caller with its code and advice.
+        auto child = std::make_shared<runtime::RunCore>();
+        child->pipeline.supports_push = true;
+        child->pipeline.stream_opt.require_device_visible_input = true;
+        child->pipeline.stream_opt.input_memory_target = pipeline_internal::InputMemoryTarget::Cma;
+        bool refused = false;
+        try {
+          child->push_samples(
+              sample_from_tensors({make_color_tensor(8, 4, ImageSpec::PixelFormat::RGB)}));
+        } catch (const NeatError& refusal) {
+          refused = true;
+          child->set_terminal_error(refusal);
+        }
+        require(refused, "a device-only input must refuse CPU storage with a typed error");
+        auto parent = std::make_shared<runtime::RunCore>();
+        parent->graph_request_stop_from_pipeline(child, /*has_pull_worker=*/false);
+
+        const std::optional<PullError> propagated = parent->graph_last_error_detail();
+        require(propagated.has_value() && propagated->report.has_value() &&
+                    propagated->code == error_codes::kRuntimePush,
+                "a graph must keep the code of a child's storage refusal");
+        require_contains(propagated->report->repro_note, "tensor.dsp()",
+                         "a graph must keep the advice of a child's storage refusal");
+      }
+
+      {
         auto direct = std::make_shared<runtime::RunCore>();
         PullError placeholder;
         error_util::set_pull_error(&placeholder, error_codes::kRuntimeElementFailed,

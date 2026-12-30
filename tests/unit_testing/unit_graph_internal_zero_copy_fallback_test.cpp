@@ -615,6 +615,13 @@ void require_device_preferred_input_ownership() {
         tensor.shape = {2, 2};
         tensor.semantic.image = ImageSpec{ImageSpec::PixelFormat::GRAY8, ""};
         const auto storage = tensor.storage;
+        if (core->pipeline.stream_opt.require_device_visible_input && !dma) {
+          require_neat_error([&] { core->push_samples(sample, false); }, error_codes::kRuntimePush,
+                             "CPU-backed Tensor");
+          require(core->pipeline.in_queue.empty() && core->inputs_enqueued.load() == 0,
+                  "a refused sample must not enter the queue");
+          continue;
+        }
         const auto before = pipeline_internal::snapshot_tensor_io_stats();
         for (int i = 0; i < 2; ++i) {
           require(core->push_samples(sample, false), "device-preferred sample must enqueue");
@@ -638,6 +645,67 @@ void require_device_preferred_input_ownership() {
       }
     }
   }
+}
+
+// The build resolves the memory requirement after the caller's options are fixed. The Run must
+// queue by the built requirement: copy_input otherwise clones a device frame into CPU memory.
+void require_run_queue_uses_built_memory_requirement() {
+  using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
+  ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.memory_policy = sima_test::legacy_input_policy::Cma;
+  const TensorList frame{
+      make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x29).to({DeviceType::DSP, 0})};
+  Graph graph;
+  graph.add(nodes::Input(input));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
+  RunOptions options;
+  options.queue_depth = 4;
+  options.advanced.copy_input = true;
+  options.startup_preflight = false;
+  Run run = graph.build(frame, options);
+  const auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(core->pipeline.stream_opt.require_device_visible_input &&
+              core->pipeline.stream_opt.input_memory_target == InputMemoryTarget::Cma,
+          "the Run queue must read the built stream's memory requirement");
+  // Park the worker to inspect what admission queued.
+  std::unique_lock gate(core->latency_mu);
+  const auto before = pipeline_internal::snapshot_tensor_io_stats();
+  const Sample sample = sample_from_tensors(frame);
+  std::size_t queued = 0;
+  for (int i = 0; i < 3; ++i) {
+    require(core->push_pipeline_sample(sample, false), "a device frame must be admitted");
+  }
+  {
+    std::lock_guard lock(core->pipeline.in_mu);
+    for (const auto& item : core->pipeline.in_queue) {
+      ++queued;
+      require(item.msg.tensors.front().storage == frame.front().storage,
+              "copy_input must not clone a device frame at admission");
+    }
+  }
+  const auto after = pipeline_internal::snapshot_tensor_io_stats();
+  require(queued >= 2U && after.tensor_copy_count == before.tensor_copy_count,
+          "admission must neither map nor copy the device frame");
+  gate.unlock();
+  run.close();
+
+  // Compressed data keeps its copy inside push(), also when it is in device memory.
+  auto encoded_core = std::make_shared<runtime::RunCore>();
+  encoded_core->pipeline.supports_push = true;
+  encoded_core->pipeline.stream_opt.require_device_visible_input = true;
+  encoded_core->opt.advanced.copy_input = true;
+  const std::vector<std::uint8_t> bytes{0, 0, 1, 0x67};
+  Tensor payload = Tensor::from_vector(bytes, {4}, TensorMemory::DSP);
+  payload.semantic.encoded = EncodedSpec{EncodedSpec::Codec::H264};
+  Sample encoded = sample_from_tensors({payload});
+  encoded.caps_string = "video/x-h264,stream-format=byte-stream,alignment=au";
+  require(encoded_core->push_samples(encoded, false), "compressed device data must be admitted");
+  require(encoded_core->pipeline.in_queue.front().msg.tensors.front().storage != payload.storage,
+          "copy_input must copy compressed device data before push() returns");
 }
 
 void require_cpu_admissible_input_preserves_dmabuf_images() {
@@ -1470,22 +1538,9 @@ void require_owned_output_reenters_device_input_through_to() {
           "producer must publish one Owned CPU tensor");
   const Tensor owned = produced->tensors[0];
 
-  auto rejecting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
-  std::string error = "accepted";
-  try {
-    if (!rejecting.push(TensorList{owned})) {
-      error = "push returned false";
-    } else if (!rejecting.pull(2000)) {
-      error = "no output and no error";
-    }
-  } catch (const std::exception& failure) {
-    error = failure.what();
-  }
-  rejecting.close();
-  require(error.find("device-visible") != std::string::npos,
-          "device-visible input must reject an Owned CPU tensor, got: " + error);
-
   auto accepting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
+  require_neat_error([&] { accepting.push(TensorList{owned}); }, error_codes::kRuntimePush,
+                     "device-visible");
   require(accepting.push(TensorList{owned.to({DeviceType::DSP, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);
@@ -2510,6 +2565,7 @@ RUN_TEST(
       require_owned_pull_copies_app_wrapped_storage();
       require_owned_output_reenters_device_input_through_to();
       require_device_preferred_input_ownership();
+      require_run_queue_uses_built_memory_requirement();
       require_cpu_admissible_input_preserves_dmabuf_images();
       {
         simaai::neat::runtime::ExecutionGraphPlan plan;
