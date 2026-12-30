@@ -5,8 +5,8 @@ The input goes in through Tensor.from_numpy and Tensor.from_dlpack, and the outp
 through Tensor.to_numpy and np.from_dlpack. people.jpg must give a clearly different embedding.
 The C++ test covers ranking.
 
-Marked long: the package is 285 MB, and CI prepares it only for the weekly run.
-Needs SIMA_CLIP_IMAGE_ENCODER_TAR.
+The text encoder takes a raw [1, 77, 512] array with the shape reported by input_specs().
+Weekly CI prepares SIMA_CLIP_IMAGE_ENCODER_TAR and SIMA_CLIP_TEXT_ENCODER_TAR.
 """
 from pathlib import Path
 
@@ -100,3 +100,21 @@ def test_clip_image_embedding_through_numpy_and_dlpack():
   second = other.ravel().astype(np.float64)
   cosine = first @ second / (np.linalg.norm(first) * np.linalg.norm(second))
   assert cosine < MAX_COSINE_OF_DIFFERENT_IMAGES, f"labrador and people embeddings: cosine {cosine}"
+
+
+def test_clip_text_encoder_accepts_raw_input_spec_shape():
+  model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_CLIP_TEXT_ENCODER_TAR")))
+  spec, = model.input_specs()
+  assert list(spec.shape) == [1, 77, EMBED_DIM]
+  array = np.zeros(spec.shape, dtype=np.float32)
+  runner = model.build([array])
+  try:
+    result, = runner.run([array], timeout_ms=TIMEOUT_MS)
+    expected = result.to_numpy(copy=True)
+  finally:
+    runner.close()
+
+  result, = model.run([array], timeout_ms=TIMEOUT_MS)
+  assert expected.shape == array.shape
+  assert np.all(np.isfinite(expected))
+  np.testing.assert_array_equal(result.to_numpy(copy=True), expected)
