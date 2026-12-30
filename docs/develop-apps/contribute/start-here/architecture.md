@@ -1132,8 +1132,8 @@ families, with these additional invariants:
 - Model-managed and standalone routes resolve the same layout, activation and class count.
 - Output contains boxes, masks and keypoints, each with `top_k` slots. `decode_segmentation_pose(...)` returns all three; `decode_bbox(...)` and `BoxDecodeResults(...)` read the leading boxes.
 
-The output has a 4-byte count header. Each slot uses 24 bytes for a box, `160*160` bytes for a
-mask and 204 bytes for 17 keypoints. The helper derives capacity from:
+With 160×160 masks, the output has a 4-byte count header. Each slot uses 24 bytes for a box,
+`160*160` bytes for a mask and 204 bytes for 17 keypoints. The helper derives capacity from:
 
 ```text
 capacity = (buffer_bytes - 4) / (24 + 160*160 + 204)
@@ -1143,6 +1143,12 @@ It rejects incompatible format tags and partial records, accepts untagged buffer
 `UInt8`, and clamps the detection count to capacity. All three regions must use that same
 capacity. The legacy a65 `boxrender` assumes 20 box slots and cannot read other capacities
 correctly.
+
+With any other mask size, the output starts with the 64-byte
+[`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)
+(magic `MSP1`) from `pipeline/DetectionTypes.h`. The boxes, keypoints and masks follow in that
+order. The header gives the capacity, the mask size and the offset and stride of each region.
+See [BoxDecode Decode Types](../../../reference/boxdecode_decode_types.md) for both layouts.
 
 `Model::Options::yolox_seg_pose.pose_classes` reaches the backend through the typed payload or
 JSON `pose_classes` field. Core validates class IDs and decoder support. The backend zeros
