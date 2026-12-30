@@ -262,6 +262,10 @@ if [[ -z "${MODEL_TARGET_FOLDER}" ]]; then
   echo "build.sh: --model-target-folder requires a non-empty path" >&2
   exit 1
 fi
+if [[ -z "${BUILD_DIR}" ]]; then
+  echo "build.sh: --build-dir requires a non-empty path" >&2
+  exit 1
+fi
 MODEL_TARGET_FOLDER="$(absolute_path "${MODEL_TARGET_FOLDER}")"
 BUILD_DIR="$(absolute_path "${BUILD_DIR}")"
 
