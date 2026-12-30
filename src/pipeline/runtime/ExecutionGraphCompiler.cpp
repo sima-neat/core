@@ -3143,10 +3143,14 @@ void resolve_pipeline_input_memory(ExecutionGraphPlan& plan) {
     if (!input) {
       continue;
     }
+    const auto planned = segment.stream_options.input_memory_target;
     segment.input_allocation =
-        pipeline_internal::resolve_input_memory(input->options(), segment.nodes,
-                                                segment.stream_options.input_memory_target)
+        pipeline_internal::resolve_input_memory(input->options(), segment.nodes, planned)
             .allocation;
+    // Without nodes, only an explicit or planned target makes the requirement known here.
+    segment.stream_options.require_device_visible_input =
+        pipeline_internal::resolve_input_memory(input->options(), {}, planned)
+            .require_device_visible_input;
   }
 }
 

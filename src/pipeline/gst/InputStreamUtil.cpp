@@ -646,11 +646,6 @@ bool sample_uses_joined_tensor_envelope_transport(const Sample& sample) {
   return running_offset > 0U;
 }
 
-bool sample_is_single_tensor_set_tensor_payload(const Sample& sample) {
-  return sample.kind == SampleKind::TensorSet && sample.tensors.size() == 1U &&
-         sample.fields.empty() && sample_payload_type(sample) == PayloadType::Tensor;
-}
-
 SampleSpec tensor_envelope_spec_from_sample_or_throw(const Sample& sample, const char* where) {
   const std::string tag = where ? where : "SampleSpec";
   const TensorList tensors = tensors_from_sample(sample, false);
@@ -2329,6 +2324,14 @@ SampleSpec sample_tensor_spec(const Sample& sample, const Tensor& tensor, const 
 }
 } // namespace
 
+bool sample_requires_tensor_envelope(const Sample& sample) {
+  if (sample.kind == SampleKind::Bundle)
+    return !sample.fields.empty();
+  return sample_has_tensor_list(sample) &&
+         (sample.tensors.size() > 1U ||
+          (sample.fields.empty() && sample_payload_type(sample) == PayloadType::Tensor));
+}
+
 SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n, int fps_d) {
   if (sample.kind == SampleKind::Tensor && sample.tensor.has_value()) {
     if (sample_uses_single_tensor_envelope_transport(sample)) {
@@ -2395,7 +2398,7 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n, int fps_
   }
 
   if (sample_has_tensor_list(sample)) {
-    if (sample.tensors.size() > 1U || sample_is_single_tensor_set_tensor_payload(sample) ||
+    if (sample_requires_tensor_envelope(sample) ||
         sample_uses_single_tensor_envelope_transport(sample) ||
         sample_uses_joined_tensor_envelope_transport(sample)) {
       return tensor_envelope_spec_from_sample_or_throw(sample, "SampleSpec");
@@ -2522,7 +2525,7 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n, int fps_
     return sample_tensor_spec(sample, input, opt);
   }
   if (sample.kind == SampleKind::Bundle) {
-    if (sample.fields.empty()) {
+    if (!sample_requires_tensor_envelope(sample)) {
       throw std::invalid_argument("SampleSpec: bundle sample is empty");
     }
     return tensor_envelope_spec_from_sample_or_throw(sample, "SampleSpec");

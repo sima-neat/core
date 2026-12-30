@@ -281,6 +281,14 @@ InputStream::effective_teardown_policy() const noexcept {
   return state->opt.teardown_policy;
 }
 
+void InputStream::apply_effective_input_memory(InputStreamOptions& options) const noexcept {
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
+    return;
+  options.input_memory_target = state->opt.input_memory_target;
+  options.require_device_visible_input = state->opt.require_device_visible_input;
+}
+
 GstElement* InputStream::pipeline_handle() const {
   if (!state_)
     return nullptr;

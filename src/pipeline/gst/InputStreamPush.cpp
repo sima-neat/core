@@ -2,6 +2,8 @@
 #include "DeferredPoolBufferReleaser.h"
 #include "gst/GstSampleAttributes.h"
 #include "gst/SimaTensorSetMetaAbi.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/SampleUtil.h"
 
@@ -245,13 +247,26 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
   return false;
 }
 
-void append_device_visible_push_guidance(std::string& detail, const InputStreamOptions& options,
-                                         bool rejected_by_guard) {
+// Name the policy only when the source Input sets it: other targets are Core's own choice.
+std::string explicit_policy_guidance(const InputOptions* source, bool copy_input) {
   using pipeline_internal::InputMemoryTarget;
-  const auto target = options.require_device_visible_input ? options.input_memory_target
-                                                           : InputMemoryTarget::Unspecified;
+  const auto requested = source ? pipeline_internal::legacy_input_memory_target(*source)
+                                : InputMemoryTarget::Unspecified;
+  if (!pipeline_internal::is_device_input_memory(requested)) {
+    return {};
+  }
+  const std::string policy = requested == InputMemoryTarget::Dms0 ? "Dms0" : "Ev74";
+  return "The input sets InputMemoryPolicy::" + policy + " (Python: InputMemoryPolicy." + policy +
+         ") with RunOptions.advanced.copy_input=" + (copy_input ? "true" : "false") + ". ";
+}
+
+void append_device_visible_push_guidance(std::string& detail, const InputOptions* source,
+                                         pipeline_internal::InputMemoryTarget target,
+                                         bool copy_input, bool rejected_by_guard) {
+  using pipeline_internal::InputMemoryTarget;
   if (pipeline_internal::is_device_input_memory(target)) {
-    detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
+    detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. " +
+                                      explicit_policy_guidance(source, copy_input)
                                 : "CPU-backed Tensor present. ";
     // The first stage is not inferred from node kinds. A DSP tensor reaches a model or an EV74
     // stage without a copy; only with copy_input is it copied into the DMS0 allocation.
@@ -265,9 +280,12 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
                     "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
                     "tensor.dsp(). ";
     // Forced copies take the input's own buffer (raw images) or system memory (envelopes).
-    if (options.copy_input)
-      detail += "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
-                "Tensor instead of passing it on. ";
+    if (copy_input)
+      detail += rejected_by_guard
+                    ? "RunOptions.advanced.copy_input=true does not transfer a CPU Tensor to "
+                      "device memory. "
+                    : "RunOptions.advanced.copy_input is on: turn it off, or the input copies this "
+                      "Tensor instead of passing it on. ";
   } else {
     detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
               "input with tensor.dsp(). ";
@@ -276,19 +294,35 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
             "OutputOptions.placement to DSP before building it to pass its output directly.";
 }
 
-// Shared fail-fast guard. Throws the actionable message when the route demands
-// device-visible input, the compat-copy escape is off, and any tensor in the
-// pushed sample is CPU-backed.
-void enforce_device_visible_push_or_throw(const InputStreamOptions& options,
-                                          const simaai::neat::Sample& sample, const char* where) {
-  if (!options.require_device_visible_input || allow_inputstream_cpu_to_device_copy()) {
+// Shared refusal of a device-only input, for the caller thread and the stream. Nothing is
+// refused while the compat-copy escape is on.
+void enforce_device_visible_push_or_throw(bool cpu_backed, bool envelope,
+                                          const InputOptions* source,
+                                          pipeline_internal::InputMemoryTarget target,
+                                          bool copy_input, const char* where) {
+  if ((!cpu_backed && !(envelope && copy_input)) || allow_inputstream_cpu_to_device_copy()) {
     return;
   }
-  if (sample_has_cpu_backed_tensor_for_device_push(sample)) {
-    std::string detail = std::string(where) + ": ";
-    append_device_visible_push_guidance(detail, options, /*rejected_by_guard=*/true);
-    throw std::runtime_error(detail);
+  std::string detail = std::string(where) + ": ";
+  if (cpu_backed) {
+    append_device_visible_push_guidance(detail, source, target, copy_input,
+                                        /*rejected_by_guard=*/true);
+  } else {
+    // Envelope builders only guarantee device storage when they forward the source memory.
+    detail += "this input requires device-visible storage, but copying these Tensors would put "
+              "them in system memory. " +
+              explicit_policy_guidance(source, copy_input) +
+              "Set RunOptions.advanced.copy_input to false and keep pushing device-visible "
+              "Tensors.";
   }
+  pipeline_internal::error_util::throw_session_error(error_codes::kRuntimePush, detail);
+}
+
+bool sample_has_encoded_tensor(const Sample& sample) {
+  const auto encoded = [](const Tensor& tensor) { return tensor.semantic.encoded.has_value(); };
+  return std::any_of(sample.tensors.begin(), sample.tensors.end(), encoded) ||
+         (sample.tensor.has_value() && encoded(*sample.tensor)) ||
+         std::any_of(sample.fields.begin(), sample.fields.end(), sample_has_encoded_tensor);
 }
 
 bool allow_cross_run_gstsample_push() {
@@ -1932,6 +1966,18 @@ CpuZeroCopyFastPathResult try_push_message_cpu_owned_zero_copy_fastpath(
 
 } // namespace
 
+void validate_public_device_input(const Sample& input, const InputOptions* source,
+                                  pipeline_internal::InputMemoryTarget target, bool copy_input,
+                                  const char* where) {
+  // The stream exempts encoded payloads by the spec it derives for the whole Sample.
+  if (sample_has_encoded_tensor(input)) {
+    return;
+  }
+  enforce_device_visible_push_or_throw(sample_has_cpu_backed_tensor_for_device_push(input),
+                                       sample_requires_tensor_envelope(input), source, target,
+                                       copy_input, where);
+}
+
 void InputStream::push(const cv::Mat& input) {
   if (!try_push(input)) {
     throw_push_failed_with_last_error("InputStream::push", state_);
@@ -2058,8 +2104,11 @@ bool InputStream::try_push_message(const Sample& msg) {
   const bool use_tensor_envelope_transport = spec.tensor_envelope_transport;
   // Compressed ingress is CPU-supported; only decoded/raw tensors need device visibility.
   // The set-complete guard still covers every field of a tensor envelope.
-  if (spec.kind != SampleMediaKind::Encoded) {
-    enforce_device_visible_push_or_throw(st->opt, transport_msg, "InputStream::try_push_message");
+  if (st->opt.require_device_visible_input && spec.kind != SampleMediaKind::Encoded) {
+    enforce_device_visible_push_or_throw(
+        sample_has_cpu_backed_tensor_for_device_push(transport_msg), use_tensor_envelope_transport,
+        &st->src_opt, st->opt.input_memory_target, st->opt.copy_input,
+        "InputStream::try_push_message");
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
@@ -2122,7 +2171,11 @@ bool InputStream::try_push_message(const Sample& msg) {
       // offer memory guidance without attributing the failure to a CPU-backed field.
       if (sample_has_cpu_backed_tensor_for_device_push(transport_msg)) {
         detail += " [";
-        append_device_visible_push_guidance(detail, st->opt, /*rejected_by_guard=*/false);
+        append_device_visible_push_guidance(detail, &st->src_opt,
+                                            st->opt.require_device_visible_input
+                                                ? st->opt.input_memory_target
+                                                : pipeline_internal::InputMemoryTarget::Unspecified,
+                                            st->opt.copy_input, /*rejected_by_guard=*/false);
         detail += "]";
       }
       throw std::runtime_error(detail);

@@ -291,7 +291,7 @@ When you combine streams, preserve the matching key that the graph expects. `Com
 | App consumes outputs without a transport copy | `OutputMemory::Auto` | Retains standard DMA-BUF outputs in sync and async runs; other storage follows the preset/mode policy. |
 | Default wait time should be explicit | `input_timeout_ms` | Bounds input-mode `Graph::run()` and supported seeded build preflight. `Run::run()`, `Model::run()` and `pull()` use their per-call timeouts (`-1`: unlimited). |
 | Seeded build should catch first-sample errors early | `startup_preflight = true` | Keeps seeded build honest. Disable only when first-sample failures can surface later through `pull(...)` or `last_error()`. |
-| Source buffer lifetime is short | `advanced.copy_input = true` | Protects input memory that may disappear after `push(...)`. |
+| Source buffer lifetime is short | `advanced.copy_input = true` | Protects input memory that may disappear after `push(...)`. An input that requires device memory has [its own copy rules](#device-only-inputs). |
 | Input size needs a guardrail | `advanced.max_input_bytes` | Rejects oversized input before it enters the graph. |
 | Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops. The callback reports frames discarded during input format changes. |
 | You need build-time evidence | `run_export` | Writes a run snapshot when the run is built. |
@@ -375,6 +375,36 @@ run = graph.build(options)
 </CodeTabs>
 
 Do not set every knob because it exists. The fastest way to get lost is to tune before you have a baseline.
+
+### Device-only inputs {#device-only-inputs}
+
+Some inputs accept only device memory: an `Input` with an explicit
+`InputMemoryPolicy::Ev74` or `InputMemoryPolicy::Dms0`, and an `Input` whose first
+stage reads only device memory. These inputs do not copy a CPU tensor to the device.
+An explicit policy on an `Input` that feeds more than one branch does not reach the
+branches, so CPU data is accepted unless a branch's own first stage needs device memory.
+
+When an input with an explicit policy feeds a single branch, `push(...)` refuses a
+CPU tensor immediately. It raises a `NeatError` with code `runtime.push`, queues
+nothing, and leaves the `Run` usable.
+Transfer the tensor and push it again:
+
+```python
+run.push([tensor.dsp()])
+```
+
+When only the first stage requires device memory, a graph with named endpoints can
+accept the push, then stop and report the same error from a later `push(...)` or
+`pull(...)`.
+
+`advanced.copy_input` changes what happens to a device tensor on such an input:
+
+- Off: the input forwards your buffer without a copy. Do not change its contents until
+  the graph has consumed it.
+- On, raw image: the input copies the frame into its own device buffer. `push(...)` does
+  not wait for that copy, so do not change the buffer until the graph has consumed it.
+- On, tensor input: `push(...)` raises the same `runtime.push` error, because the copy
+  would be in system memory. Turn `advanced.copy_input` off.
 
 ### Runtime option recipes
 

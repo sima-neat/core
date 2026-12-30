@@ -104,8 +104,9 @@ enum class OutputMemory {
 
 /// Advanced runtime tuning knobs (most users never set these).
 struct RunAdvancedOptions {
-  bool copy_input =
-      false; ///< Force a copy of every pushed input (useful when the source buffer is short-lived).
+  /// Force a copy of every pushed input, for short-lived source buffers. A device-only input copies
+  /// a raw device image after `push()` returns: keep it unchanged until the graph has consumed it.
+  bool copy_input = false;
   std::size_t max_input_bytes = 0; ///< Reject pushes larger than this many bytes (0 = no cap).
   int sync_num_buffers_override =
       -1; ///< Override the appsrc `num-buffers` for sync-mode runs (-1 = auto).

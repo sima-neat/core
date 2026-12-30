@@ -292,6 +292,9 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   st->pipeline.tensor_input_opt_for_cv = tensor_input_opt_for_cv;
   st->pipeline.input_route_processor = std::move(input_route_processor);
   st->pipeline.supports_push = st->pipeline.stream.can_push();
+  // The build resolves input memory after the caller's options are fixed.
+  if (st->pipeline.supports_push)
+    st->pipeline.stream.apply_effective_input_memory(st->pipeline.stream_opt);
   st->pipeline.supports_pull = st->pipeline.stream.can_pull();
   st->pipeline.copy_output_latched.store(stream_opt.copy_output, std::memory_order_relaxed);
   // The Balanced fallback is a public-output reliability valve. Graph-internal

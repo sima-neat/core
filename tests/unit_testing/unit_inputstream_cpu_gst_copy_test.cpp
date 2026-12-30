@@ -1,10 +1,14 @@
 #include "gst/GstSampleAttributes.h"
 #include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "dmabuf_test_utils.h"
 #include "test_main.h"
+#include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include <gstsimaaitensorbuffer_meta.h>
@@ -184,12 +188,17 @@ InputFrame make_frame(const Layout& layout, bool source_roi, bool with_preproces
   return frame;
 }
 
+InputMemoryPolicy allocator_policy(bool device_allocator) {
+  return device_allocator ? sima_test::legacy_input_policy::Cma
+                          : sima_test::legacy_input_policy::SystemMemory;
+}
+
 // This exercises the real InputStream dispatcher, allocator and copier, without a worker
 // consuming appsink. SystemMemory is an explicit synthetic destination for the host-only
 // routing test; only --device requests Ev74 and proves actual DMA-backed publication.
 class StreamFixture {
 public:
-  StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
+  StreamFixture(const Sample& sample, bool require_device, InputMemoryPolicy policy,
                 std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt,
                 InputMemoryTarget input_memory_target = InputMemoryTarget::Unspecified,
                 bool copy_input = false) {
@@ -211,8 +220,7 @@ public:
     gst_app_src_set_caps(GST_APP_SRC(source), caps);
     gst_caps_unref(caps);
     InputOptions input;
-    input.memory_policy = device_allocator ? sima_test::legacy_input_policy::Cma
-                                           : sima_test::legacy_input_policy::SystemMemory;
+    input.memory_policy = policy;
     input.do_timestamp = false;
     input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
@@ -340,13 +348,15 @@ constexpr const char* kCopyInputAdvice = "RunOptions.advanced.copy_input is on: 
 void check_target_specific_refusals(const Layout& layout) {
   InputFrame frame = make_frame(layout, false);
   CopyPermission disabled(false);
-  auto refusal = [&](InputMemoryTarget target, bool copy_input = false) {
-    StreamFixture fixture(frame.sample, true, false, std::nullopt, target, copy_input);
+  auto refusal = [&](InputMemoryTarget target, bool copy_input = false,
+                     InputMemoryPolicy policy = InputMemoryPolicy::Auto) {
+    StreamFixture fixture(frame.sample, true, policy, std::nullopt, target, copy_input);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(frame.sample);
-    } catch (const std::runtime_error& error) {
-      message = error.what();
+    } catch (const NeatError& error) {
+      require(error.report().error_code == error_codes::kRuntimePush, "wrong refusal code");
+      message = error.report().repro_note;
     }
     require(!fixture.pull(0), "rejected CPU input must not reach appsink");
     require_contains(message, "CPU-backed Tensor", "flag-off device ingress must reject CPU");
@@ -379,13 +389,100 @@ void check_target_specific_refusals(const Layout& layout) {
                    "If it runs on EV74, leave the InputOptions memory settings at their "
                    "defaults.",
                    "DMS0 refusal must tell EV74 users to drop the MLA override");
-  // A forced copy does not pass a device Tensor on; only then does the advice say so.
-  for (const auto& [target, plain] :
-       {std::pair{InputMemoryTarget::Cma, cma}, std::pair{InputMemoryTarget::Dms0, dms0}}) {
+  for (const auto& [target, policy, name, plain] :
+       {std::tuple{InputMemoryTarget::Cma, sima_test::legacy_input_policy::Cma, "Ev74", cma},
+        std::tuple{InputMemoryTarget::Dms0, sima_test::legacy_input_policy::Dms0, "Dms0", dms0}}) {
+    require(plain.find("copy_input") == std::string::npos &&
+                plain.find("InputMemoryPolicy") == std::string::npos,
+            "the advice must not name a policy or setting that the caller did not choose");
+    for (const bool copy_input : {false, true}) {
+      const auto declared = refusal(target, copy_input, policy);
+      require_contains(declared, std::string("InputMemoryPolicy::") + name,
+                       "an explicit policy must be named for C++ callers");
+      require_contains(declared, std::string("InputMemoryPolicy.") + name,
+                       "an explicit policy must be named for Python callers");
+      require_contains(declared,
+                       std::string("RunOptions.advanced.copy_input=") +
+                           (copy_input ? "true" : "false"),
+                       "an explicit-policy refusal must name the copy setting");
+    }
     const auto forced = refusal(target, true);
-    require_contains(forced, kCopyInputAdvice, "a forced copy must be named in the advice");
-    require(plain.find("copy_input") == std::string::npos,
-            "the advice must not name copy_input when it is off");
+    require_contains(forced, "copy_input=true does not",
+                     "a refusal must say that copy_input does not admit CPU storage");
+    require(forced.find(kCopyInputAdvice) == std::string::npos,
+            "turning copy_input off does not admit a CPU Tensor");
+  }
+}
+
+// A forced copy of a tensor envelope lands in system memory, so a device-only input refuses it.
+void check_forced_envelope_copy_refusal() {
+  const std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
+      sima_test::make_bookkeeping_dmabuf(8), gst_buffer_unref);
+  const SamplePtr source(gst_sample_new(buffer.get(), nullptr, nullptr, nullptr));
+  Tensor tensor;
+  tensor.storage = pipeline_internal::make_gst_sample_storage(source.get());
+  tensor.dtype = TensorDType::UInt8;
+  tensor.shape = {8};
+  const Sample envelope = sample_from_tensors({tensor});
+  CopyPermission disabled(false);
+  StreamFixture copying(envelope, true, sima_test::legacy_input_policy::Cma, std::nullopt,
+                        InputMemoryTarget::Cma, true);
+  std::string message;
+  try {
+    (void)copying.stream.try_push_message(envelope);
+  } catch (const NeatError& error) {
+    require(error.report().error_code == error_codes::kRuntimePush, "wrong refusal code");
+    message = error.report().repro_note;
+  }
+  require_contains(message, "system memory", "refusal must explain where the copy lands");
+  require_contains(message, "RunOptions.advanced.copy_input", "refusal must name the setting");
+  require_contains(message, "InputMemoryPolicy::Ev74", "refusal must name the policy");
+  require(message.find("CPU-backed") == std::string::npos,
+          "a device Tensor must not be reported as CPU-backed");
+  require(!copying.pull(0), "refused envelope must not reach appsink");
+
+  StreamFixture forwarding(envelope, true, sima_test::legacy_input_policy::Cma, std::nullopt,
+                           InputMemoryTarget::Cma, false);
+  require(forwarding.stream.try_push_message(envelope), "device envelope push failed");
+  const SamplePtr output = forwarding.pull();
+  require(output && gst_buffer_peek_memory(gst_sample_get_buffer(output.get()), 0) ==
+                        gst_buffer_peek_memory(buffer.get(), 0),
+          "a device envelope must stay zero-copy without copy_input");
+}
+
+// Public admission leaves an envelope with an encoded member to the stream, which checks it all.
+void check_mixed_encoded_envelope_refusal() {
+  const auto cpu = Tensor::from_vector(std::vector<std::uint8_t>(4, 1), {4}, TensorMemory::CPU);
+  auto encoded = cpu;
+  encoded.semantic.encoded = EncodedSpec{EncodedSpec::Codec::H264};
+  const Sample envelope = sample_from_tensors({cpu, encoded});
+  CopyPermission disabled(false);
+  StreamFixture fixture(envelope, true, sima_test::legacy_input_policy::Cma, std::nullopt,
+                        InputMemoryTarget::Cma);
+  require_neat_error([&] { (void)fixture.stream.try_push_message(envelope); },
+                     error_codes::kRuntimePush, "CPU-backed Tensor");
+  require(!fixture.pull(0), "refused envelope must not reach appsink");
+}
+
+// Compressed input is exempt from the device-memory requirement, with either copy setting.
+void check_encoded_cpu_input_accepted() {
+  const std::vector<std::uint8_t> bytes{0, 0, 1, 0x67};
+  auto tensor = Tensor::from_vector(bytes, {4}, TensorMemory::CPU);
+  tensor.semantic.encoded = EncodedSpec{EncodedSpec::Codec::H264};
+  Sample sample = make_tensor_sample("in", tensor);
+  sample.caps_string = "video/x-h264,stream-format=byte-stream,alignment=au";
+  CopyPermission disabled(false);
+  for (const bool copy_input : {false, true}) {
+    StreamFixture fixture(sample, true, allocator_policy(false), std::nullopt,
+                          InputMemoryTarget::Cma, copy_input);
+    require(fixture.stream.try_push_message(sample), "encoded CPU push failed");
+    const SamplePtr output = fixture.pull();
+    require(output != nullptr, "encoded pull timed out");
+    std::vector<std::uint8_t> delivered(bytes.size());
+    require(gst_buffer_extract(gst_sample_get_buffer(output.get()), 0, delivered.data(),
+                               delivered.size()) == bytes.size() &&
+                delivered == bytes,
+            "encoded payload changed");
   }
 }
 
@@ -401,7 +498,8 @@ void check_envelope_failure_guidance() {
   for (const auto& [require_device, target, copy_input] : cases) {
     // Exercise envelope conversion, not the guard, when compatibility copies are allowed.
     CopyPermission permission(require_device);
-    StreamFixture fixture(envelope, require_device, false, std::nullopt, target, copy_input);
+    StreamFixture fixture(envelope, require_device, allocator_policy(false), std::nullopt, target,
+                          copy_input);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(envelope);
@@ -438,8 +536,8 @@ void run_case(const Layout& layout, bool device_allocator, bool require_device,
             << " preprocess=" << static_cast<int>(preprocess) << '\n';
   InputFrame frame = make_frame(layout, preprocess == PreprocessCase::EmptyRoiOverride);
   apply_override(frame.sample, preprocess, layout);
-  StreamFixture fixture(frame.sample, require_device, device_allocator, std::nullopt,
-                        input_memory_target);
+  StreamFixture fixture(frame.sample, require_device, allocator_policy(device_allocator),
+                        std::nullopt, input_memory_target);
   if (require_device) {
     CopyPermission disabled(false);
     bool rejected = false;
@@ -465,22 +563,33 @@ void run_case(const Layout& layout, bool device_allocator, bool require_device,
           "destination memory domain does not match the selected allocator");
   check_metadata(buffer, frame.sample);
   check_preprocess(buffer, preprocess);
+  Sample device_sample = frame.sample;
+  device_sample.tensors.clear();
   frame.sample = {};
   require(frame.released->load() == require_device,
           "copy should release source; zero-copy should retain its source holder");
   check_payload(output.get(), layout, frame.bytes, require_device);
 
   if (device_allocator && require_device && !layout.video_meta) {
-    // A valid device holder must still forward the exact memory with copy permission OFF.
+    // Without copy permission, a device frame is still forwarded, or copied from its own memory
+    // into the input's device buffer when copy_input asks for it.
     CopyPermission disabled(false);
-    Sample device_sample = sample_from_tensors({from_gst_sample(output.get())});
-    StreamFixture device_fixture(device_sample, true, true);
-    require(device_fixture.stream.try_push_message(device_sample), "DMA holder push failed");
-    SamplePtr forwarded = device_fixture.pull();
-    require(forwarded &&
-                gst_buffer_peek_memory(gst_sample_get_buffer(forwarded.get()), 0) == memory,
-            "valid DMA holder must remain zero-copy");
-    check_payload(forwarded.get(), layout, frame.bytes, false);
+    device_sample.tensors = {from_gst_sample(output.get())};
+    for (const bool copy_input : {false, true}) {
+      StreamFixture device_fixture(device_sample, true, allocator_policy(true), std::nullopt,
+                                   InputMemoryTarget::Cma, copy_input);
+      require(device_fixture.stream.try_push_message(device_sample), "device frame push failed");
+      const SamplePtr delivered = device_fixture.pull();
+      require(delivered != nullptr, "device frame pull timed out");
+      GstBuffer* delivered_buffer = gst_sample_get_buffer(delivered.get());
+      GstMemory* delivered_memory = gst_buffer_peek_memory(delivered_buffer, 0);
+      require(gst_is_dmabuf_memory(delivered_memory), "device frame left device memory");
+      require((sima_test::dmabuf_identity(delivered_memory) ==
+               sima_test::dmabuf_identity(memory)) == !copy_input,
+              "copy_input alone must select a new device buffer");
+      check_metadata(delivered_buffer, device_sample);
+      check_payload(delivered.get(), layout, frame.bytes, copy_input);
+    }
   }
 }
 
@@ -494,7 +603,7 @@ void check_holder_template_is_prospective(const Layout& layout, bool device_allo
   if (device_allocator) {
     // Copy the frame into Ev74 memory first, so the templated push forwards a DMA holder.
     CopyPermission allowed(true);
-    StreamFixture upload(sample, true, true);
+    StreamFixture upload(sample, true, allocator_policy(true));
     require(upload.stream.try_push_message(sample), "upload to Ev74 failed");
     uploaded = upload.pull();
     require(uploaded != nullptr, "upload to Ev74 timed out");
@@ -508,7 +617,7 @@ void check_holder_template_is_prospective(const Layout& layout, bool device_allo
   crop.scaled_width = crop.scaled_height = kHeight;
   crop.resize_mode = "crop";
   CopyPermission disabled(false);
-  StreamFixture fixture(sample, device_allocator, device_allocator, crop);
+  StreamFixture fixture(sample, device_allocator, allocator_policy(device_allocator), crop);
   require(fixture.stream.try_push_message(sample), "templated holder push failed");
   SamplePtr output = fixture.pull();
   require(output != nullptr, "templated holder pull timed out");
@@ -539,6 +648,9 @@ int main(int argc, char** argv) {
     const Layout bgr{"BGR-tight", GST_VIDEO_FORMAT_BGR, 24, 0, false, false};
     const Layout nv12{"NV12-tight", GST_VIDEO_FORMAT_NV12, 8, 32, false, false};
     check_target_specific_refusals(bgr);
+    check_forced_envelope_copy_refusal();
+    check_mixed_encoded_envelope_refusal();
+    check_encoded_cpu_input_accepted();
     check_envelope_failure_guidance();
     run_case(bgr, false, false, PreprocessCase::Source, InputMemoryTarget::Cma);
     for (const auto& layout : {bgr, nv12}) {

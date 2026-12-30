@@ -449,6 +449,27 @@ RUN_TEST(
                          "connected describe_backend should expose the selected ingress");
       }
 
+      // Direct NV12 ingress prefers CMA for Auto, which still admits CPU frames. Only an explicit
+      // device policy makes the compiled input device-only.
+      for (const auto& [policy, device_only] :
+           {std::pair{sima_test::legacy_input_policy::Cma, true},
+            std::pair{InputMemoryPolicy::Auto, false}}) {
+        simaai::neat::Graph connected("connected_device_sender");
+        connected.connect(make_explicit_push_source(FormatTag::NV12, policy), make_raw_sender());
+        auto plan = compile_with_context(connected, layout_aware_context);
+        for (int pass = 0; pass < 2; ++pass) {
+          require(plan.input_endpoints.size() == 1U, "sender must expose one public input");
+          const auto& input = plan.pipeline_segments.at(plan.input_endpoints.front().segment);
+          require(input.boundary.needs_input && input.input_allocation == InputMemoryTarget::Cma &&
+                      input.stream_options.input_memory_target == InputMemoryTarget::Unspecified,
+                  "resolved allocation must not replace the planned target");
+          require(input.stream_options.require_device_visible_input == device_only,
+                  "only an explicit device policy must require device storage at admission");
+          simaai::neat::runtime::session_test::specialize_input_specs_for_test(
+              &plan, layout_aware_context);
+        }
+      }
+
       {
         // FanOut is spec-preserving. Adding a preview branch must not discard
         // the format evidence on the sender branch.

@@ -223,6 +223,8 @@ struct PipelineSegmentPlan {
   std::optional<CombineKernelInputs> combine_kernel_inputs;
 
   BoundaryPolicy boundary;
+  // Resolved from all inputs, including the downstream nodes, which can still change at build
+  // time. stream_options holds the planned target and only a node-independent requirement.
   pipeline_internal::InputMemoryTarget input_allocation =
       pipeline_internal::InputMemoryTarget::Unspecified;
   std::optional<pipeline_internal::OrderedPublicInputContract> public_input_contract;

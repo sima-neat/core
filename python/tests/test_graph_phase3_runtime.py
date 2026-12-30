@@ -152,6 +152,51 @@ def test_graph_named_input_rejects_frame_over_seed_capacity():
         run.close()
 
 
+@pytest.mark.parametrize("copy_input", [False, True])
+@pytest.mark.parametrize("as_sample", [False, True])
+def test_graph_ev74_input_admission(copy_input, as_sample):
+    _require_phase3_runtime()
+
+    pixels = np.arange(240 * 320 * 3, dtype=np.uint32).astype(np.uint8).reshape(240, 320, 3)
+    frame = pyneat.Tensor.from_numpy(
+        pixels,
+        copy=True,
+        memory=pyneat.TensorMemory.CPU,
+        image_format=pyneat.PixelFormat.RGB,
+    )
+
+    def inputs(tensor):
+        return [pyneat.make_tensor_sample("in", tensor)] if as_sample else [tensor]
+
+    options = pyneat.InputOptions()
+    options.payload_type = pyneat.PayloadType.Image
+    options.format = pyneat.Format.RGB
+    with pytest.warns(DeprecationWarning):
+        options.memory_policy = pyneat.InputMemoryPolicy.Ev74
+    graph = pyneat.Graph("ev74_admission")
+    graph.add(pyneat.nodes.input("in", options))
+    graph.add(pyneat.nodes.output())
+    run_options = pyneat.RunOptions()
+    run_options.advanced.copy_input = copy_input
+    run = graph.build(run_options)
+    try:
+        with pytest.raises(pyneat.NeatError) as excinfo:
+            run.push(inputs(frame))
+        assert excinfo.value.error_code == "runtime.push"
+        note = excinfo.value.repro_note
+        assert "InputMemoryPolicy.Ev74" in note
+        assert "CPU-backed Tensor" in note
+        assert f"copy_input={str(copy_input).lower()}" in note
+        assert not run.last_error()
+
+        assert run.push(inputs(frame.dsp()))
+        out = run.pull_tensors(5000)
+        assert len(out) == 1
+        assert np.array_equal(out[0].to_numpy(), pixels)
+    finally:
+        run.close()
+
+
 def test_run_export_runtime_smoke(tmp_path):
     _require_phase3_runtime()
 

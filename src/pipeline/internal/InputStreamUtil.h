@@ -230,6 +230,13 @@ void validate_public_input(const Tensor&, const InputOptions&, const InputStream
                            const char*);
 void validate_public_input(const Sample&, const InputOptions&, const InputStreamOptions&,
                            const char*);
+// Refuse on the caller thread what a device-only stream certainly refuses; leave doubtful cases to
+// the stream. `source` is the caller's Input declaration, or null when unknown.
+void validate_public_device_input(const Sample&, const InputOptions* source,
+                                  pipeline_internal::InputMemoryTarget, bool copy_input,
+                                  const char* where);
+// True when the Sample's structure alone selects tensor-envelope transport.
+bool sample_requires_tensor_envelope(const Sample&);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
 // fps_n/fps_d: stream framerate to describe in raw-video caps; 0/1 leaves it out.
