@@ -57,6 +57,30 @@ int main() {
     auto rep = reg.validate(empty, ctx);
     require(rep.has_errors(), "Empty pipeline should fail");
 
+    class ThrowingContract final : public simaai::neat::Contract {
+    public:
+      std::string id() const override {
+        return "Throwing";
+      }
+      void validate(std::span<const std::shared_ptr<simaai::neat::Node>>, const ValidationContext&,
+                    simaai::neat::ValidationReport&) const override {
+        throw std::runtime_error("boom");
+      }
+    };
+    ContractRegistry throwing_first;
+    throwing_first.emplace<ThrowingContract>();
+    throwing_first.add(simaai::neat::validators::NonEmptyPipeline());
+    const auto threw = throwing_first.validate(empty, ctx);
+    require(threw.issues().size() == 2 && threw.issues()[1].code == "EMPTY_PIPELINE",
+            "Contracts after a throwing one should still run");
+    const auto& issue = threw.issues()[0];
+    require(issue.severity == simaai::neat::ValidationSeverity::Error &&
+                issue.contract_id == "Throwing" && issue.code == "CONTRACT_THREW" &&
+                issue.node_index == -1,
+            "A contract that throws should become an error issue");
+    require(issue.message == "Contract threw exception: boom",
+            "The issue should carry the exception message");
+
     auto sink = std::make_shared<FakeNode>("Output", "");
     auto other = std::make_shared<FakeNode>("Other", "");
 

@@ -110,6 +110,9 @@ def test_decode_segmentation_reads_full_size_masks():
   np.testing.assert_array_equal(boxes[0], [320, 144, 746, 504, 0.8125, 2])
   assert masks.shape == (1, 72, 128) and masks.dtype == np.uint8
   assert (masks == 40).all()
+  clamped = pyneat.decode_segmentation([_tensor(payload)], clamp_to=(640, 480))[0]
+  np.testing.assert_array_equal(clamped.boxes.to_numpy()[0], [320, 144, 640, 480, 0.8125, 2])
+  np.testing.assert_array_equal(clamped.masks.to_numpy(), masks)
 
 
 def test_empty_mask_keeps_score_and_index():

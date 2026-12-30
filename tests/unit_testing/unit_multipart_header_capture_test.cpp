@@ -48,6 +48,11 @@ void test_allowlist_normalization() {
   }
   require(threw, "over-long configured name must throw");
 
+  MultipartHeaderCaptureOptions longest;
+  longest.headers = {std::string(simaai::neat::kMultipartHeaderCaptureMaxNameBytes, 'a')};
+  require(normalize_multipart_header_capture(longest) == longest.headers,
+          "a name of exactly the byte limit must be kept whole");
+
   threw = false;
   try {
     MultipartHeaderCaptureOptions bad;
@@ -59,6 +64,15 @@ void test_allowlist_normalization() {
     threw = true;
   }
   require(threw, "too many configured names must throw");
+
+  MultipartHeaderCaptureOptions at_limit;
+  for (std::size_t i = 0; i < simaai::neat::kMultipartHeaderCaptureMaxHeaders; ++i) {
+    at_limit.headers.push_back("h" + std::to_string(i));
+  }
+  at_limit.headers.push_back("H0");
+  require(normalize_multipart_header_capture(at_limit).size() ==
+              simaai::neat::kMultipartHeaderCaptureMaxHeaders,
+          "the name limit must count a duplicate once");
 }
 
 } // namespace
