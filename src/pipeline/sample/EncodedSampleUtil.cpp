@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
+#include <string_view>
 
 namespace simaai::neat {
 using pipeline_internal::lower_copy;
@@ -30,15 +31,61 @@ const char* short_tag_for_codec(simaai::neat::EncodedSpec::Codec codec) {
   }
 }
 
+// True when lower-cased caps have the field `encoding-name` with exactly this value, typed or
+// quoted as gst_caps_to_string() writes it. x-encoding-name and H264-SVC do not count.
+bool rtp_encoding_is(const std::string& caps, std::string_view name) {
+  constexpr std::string_view field = "encoding-name";
+  const auto skip_spaces = [&](std::size_t at) {
+    while (at < caps.size() && std::isspace(static_cast<unsigned char>(caps[at]))) {
+      ++at;
+    }
+    return at;
+  };
+  bool quoted = false;
+  for (std::size_t i = 0; i < caps.size(); ++i) {
+    if (caps[i] == '\\') {
+      ++i;
+    } else if (caps[i] == '"') {
+      quoted = !quoted;
+    } else if (!quoted && caps.compare(i, field.size(), field) == 0) {
+      std::size_t start = i;
+      while (start > 0 && std::isspace(static_cast<unsigned char>(caps[start - 1]))) {
+        --start;
+      }
+      std::size_t at = skip_spaces(i + field.size());
+      if ((start > 0 && caps[start - 1] != ',' && caps[start - 1] != ';') || at >= caps.size() ||
+          caps[at] != '=') {
+        continue;
+      }
+      at = skip_spaces(at + 1);
+      if (caps.compare(at, 8, "(string)") == 0) {
+        at = skip_spaces(at + 8);
+      }
+      const bool value_quoted = at < caps.size() && caps[at] == '"';
+      at += value_quoted ? 1 : 0;
+      if (caps.compare(at, name.size(), name) != 0) {
+        return false;
+      }
+      at += name.size();
+      if (value_quoted && (at >= caps.size() || caps[at++] != '"')) {
+        return false;
+      }
+      at = skip_spaces(at);
+      return at == caps.size() || caps[at] == ',' || caps[at] == ';';
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 simaai::neat::EncodedSpec::Codec caps_to_codec(const std::string& caps_string) {
   const std::string caps = lower_copy(caps_string);
   const bool is_rtp = (caps.find("application/x-rtp") != std::string::npos);
-  if (is_rtp && caps.find("encoding-name=h264") != std::string::npos) {
+  if (is_rtp && rtp_encoding_is(caps, "h264")) {
     return simaai::neat::EncodedSpec::Codec::RTP_H264;
   }
-  if (is_rtp && caps.find("encoding-name=h265") != std::string::npos) {
+  if (is_rtp && rtp_encoding_is(caps, "h265")) {
     return simaai::neat::EncodedSpec::Codec::RTP_H265;
   }
   if (caps.find("video/x-h264") != std::string::npos) {
