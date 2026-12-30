@@ -955,6 +955,16 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
     start_opt.push_sample_policy = PushSamplePolicy::PreserveSample;
     const auto segment_start = pipeline_internal::build_timing_now();
     auto run_core = RunCore::start_pipeline_segment(pipe.seg, std::move(start_opt));
+    // Departures in a child that takes the graph's default input or ends at its default Output are
+    // departures of the graph's default route; written before the child is published, so before
+    // any input can reach it.
+    const auto& default_output = execution.plan.default_output;
+    const auto& default_input = execution.plan.default_input;
+    if (run_core && !pipe.seg.node_ids.empty() &&
+        ((default_output.has_value() && pipe.seg.node_ids.back() == default_output->node) ||
+         (default_input.has_value() && pipe.seg.node_ids.front() == default_input->node))) {
+      run_core->default_output_owner = weak_from_this();
+    }
     const auto segment_us = pipeline_internal::build_timing_us(segment_start);
     tel.ensure_build_segment_ns.fetch_add(static_cast<std::uint64_t>(segment_us) * 1000ULL,
                                           std::memory_order_relaxed);
@@ -1036,6 +1046,7 @@ static bool enqueue_graph_input(RunCore& core, graph::runtime::BlockingQueue<Mes
   if (result == QueueOffer::ReplacedOldest) {
     pipeline_internal::release_realtime_frame_credits_for_sample(evicted->sample,
                                                                  "async-input-drop-oldest");
+    core.settle_departed_item(&evicted->sample, false);
   }
   if (result == QueueOffer::ReplacedOldest ||
       (result == QueueOffer::Full && policy == OverflowPolicy::DropIncoming)) {
@@ -1707,6 +1718,16 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
   build_stream_opt.copy_encoded_input = segment_copies_encoded_input(segment);
   session_build_tune_internal_zero_copy_holder_window(
       build_stream_opt, opt.graph_options.edge_queue, segment.boundary.graph_internal_output);
+  // A frame InputStream drops while the input changes format is a Core drop of a pushed input.
+  // The slot is bound to the core below, before any input can reach the stream.
+  auto drop_target = std::make_shared<std::weak_ptr<RunCore>>();
+  build_stream_opt.on_input_drop = [app = std::move(build_stream_opt.on_input_drop),
+                                    drop_target](const InputDropInfo& info) {
+    if (auto owner = drop_target->lock())
+      owner->settle_departed_item(nullptr, false);
+    if (app)
+      app(info);
+  };
   InputStream stream;
   const auto input_stream_start = pipeline_internal::build_timing_now();
   if (opt.image_seed) {
@@ -1725,6 +1746,7 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
   auto core = RunCore::start_single_pipeline(
       std::move(stream), ctx.merged_opt, build_stream_opt, ctx.mode, opt.tensor_input_opt_for_cv,
       std::move(opt.input_route_processor), std::move(opt.after_pipeline_start_for_test));
+  *drop_target = core;
   core->push_sample_policy = opt.push_sample_policy;
   core->pipeline.public_input_contract = public_contract;
   core->pipeline.loan_stall_label = "graph segment " + std::to_string(segment.id);

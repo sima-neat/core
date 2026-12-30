@@ -275,7 +275,7 @@ public:
 
   /// Non-blocking copy push; returns false if closed or full.
   bool try_push(const T& item) {
-    return offer_impl(item, nullptr) == QueueOffer::Enqueued;
+    return offer_impl(item, nullptr, [](const T&) {}) == QueueOffer::Enqueued;
   }
 
   /// Non-blocking move push; returns false if closed or full.
@@ -285,7 +285,14 @@ public:
 
   /// Offer without waiting. If full, move the oldest queued item into `evicted` when supplied.
   QueueOffer offer(T&& item, std::optional<T>* evicted) {
-    return offer_impl(std::move(item), evicted);
+    return offer_impl(std::move(item), evicted, [](const T&) {});
+  }
+
+  /// As `offer()`. `on_evict` sees the evicted item before a consumer can pop the item that
+  /// replaced it. It runs with the queue locked and must not use the queue.
+  template <class OnEvict>
+  QueueOffer offer(T&& item, std::optional<T>* evicted, OnEvict&& on_evict) {
+    return offer_impl(std::move(item), evicted, std::forward<OnEvict>(on_evict));
   }
 
   /// Keep the slot and its original timestamp until the consumer commits or restores the item.
@@ -416,7 +423,8 @@ private:
     return queue_.size() + restore_reservations_;
   }
 
-  template <class U> QueueOffer offer_impl(U&& item, std::optional<T>* evicted) {
+  template <class U, class OnEvict>
+  QueueOffer offer_impl(U&& item, std::optional<T>* evicted, OnEvict&& on_evict) {
     std::lock_guard<std::mutex> lock(mu_);
     if (closed_) {
       push_closed_count_.fetch_add(1, std::memory_order_relaxed);
@@ -435,6 +443,7 @@ private:
       // Only the move overload requests eviction. The copy overload also supports copy-only T.
       evicted->emplace(std::forward<U>(queue_.front().value));
       queue_.pop_front();
+      on_evict(**evicted);
       latest_drop_count_.fetch_add(1, std::memory_order_relaxed);
     }
     push_count_.fetch_add(1, std::memory_order_relaxed);

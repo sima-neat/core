@@ -366,9 +366,23 @@ case simaai::neat::PullStatus::Error:
 `resolved_preprocess_plan().effective.normalize`를 읽고 모델 학습 시의 전처리와 비교하십시오. `0–255` 원시 픽셀로 학습된 모델에서는 `preprocess.normalize.enable`을 `Off`로 설정하십시오. `preprocess.transforms`를 사용하면 `Normalize` 변환의 `enable`을 `Off`로 설정하고, 고정 소스 연산에서는 `preprocess.rescale_factor`를 `1`로 설정하십시오. 다른 통계값이 필요하면 `normalize.mean`과 `normalize.stddev` 또는 프리셋을 설정하십시오.
 :::
 
+### 24. `Run::run: outputs of earlier push() calls have not been pulled`
+
+:::info 원인
+`run(...)`은 입력 하나를 푸시하고 순서상 다음 출력을 반환합니다. 같은 `Run` 또는 러너에 대한 이전 `push(...)`의 출력이 아직 pull되지 않았으므로 `run(...)`은 자신의 출력이 아닌 그 출력을 반환하게 됩니다. 그래서 아무것도 제출하지 않고 거부합니다.
+:::
+
+:::tip 수정
+대기 중인 출력을 pull한 다음 `run(...)`을 다시 호출하십시오. 또는 입력을 `push(...)`로 제출하고 그 출력을 직접 `pull(...)`하십시오.
+
+출력을 생성하지 않은 입력(예: 필터링 노드가 버린 입력)은 그 이후에 푸시한 입력의 출력을 pull할 때까지 `run(...)`을 계속 거부하게 합니다. 푸시하는 Sample에 자체 `input_seq`(그래프에서는 `orig_input_seq`도)가 있거나, 출력에 입력 시퀀스가 없거나, 그래프 스테이지가 여러 인스턴스로 실행되면 `Run`은 대신 푸시한 입력을 셉니다. 각 입력은 해당 출력을 pull하거나, `Run`이 자체 큐에서 그 입력 또는 출력을 버릴 때(예: `KeepLatest` 입력 큐나 `Latest()` 출력 큐) 처리된 것으로 계산됩니다. 파이프라인 요소 내부에서 버려지는 경우(예: `Latest()` 출력의 appsink)와 `RealtimeLatestByStream` 링크에서의 교체는 감지되지 않습니다. 이런 경우나 출력을 생성하지 않은 입력이 있은 후에는 `Run`을 다시 빌드하십시오. 다른 `Run`에서 전달하는 Sample의 경우 카운팅을 피하려면 첫 푸시 전에 `input_seq`와 `orig_input_seq`를 지우십시오.
+
+`run(...)`은 입력 하나를 출력 하나와 짝짓습니다. 입력 하나마다 기본 `Output`에 출력을 둘 이상 내는 그래프(예: 분기가 `RoundRobin` `Combine`에서 다시 만나는 `Branch`)에서는 그 출력 중 첫 번째를 pull하면 `run(...)`이 더 이상 거부되지 않고 다음 출력을 반환합니다. 이런 그래프에서는 이후의 `run(...)`도 이전 `run(...)`이 남긴 출력을 반환합니다. 이 경우 `push(...)`와 `pull(...)`을 사용하십시오.
+:::
+
 ## 펌웨어 및 패키지 버전
 
-### 24. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
+### 25. `The EV74 firmware does not match the Neat Library that this application uses.` {#firmware-mismatch}
 
 :::info 원인
 EV74 펌웨어와 Neat Library 패키지가 서로 다른 릴리스에서 온 것입니다. 예를 들어 둘 중 하나만 업데이트한 경우입니다. 애플리케이션이 실행되는 동안 펌웨어를 교체한 경우에도 이 오류가 발생할 수 있습니다. 자세한 내용은 `Reason` 줄에 표시됩니다. 릴리스 0.6의 패키지에서는 여전히 `runtime-field: firmware`와 함께 `The kernel execution failed.` 메시지가 표시될 수 있습니다.
