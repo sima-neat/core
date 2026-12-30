@@ -47,10 +47,9 @@ struct ResolvedCamera {
 /// renumbered since it was resolved (its metadata node can take the old device number).
 void require_still_connected(const ResolvedCamera& camera);
 
-/// The camera that `info` (from usb_camera_info) describes, checked against sysfs only: no
-/// device is opened. Throws std::runtime_error naming usb_camera_info when `info.device` no
-/// longer belongs to `camera_id` or is no longer the node at `info.node_index`.
-ResolvedCamera camera_from_info(const std::string& camera_id, const UsbCameraInfo& info,
+/// `info`'s camera, checked in sysfs without opening it; throws naming usb_camera_info if
+/// `info.device` left `opt.camera_name` or `info.node_index`. Sampling is Auto if modes differ.
+ResolvedCamera camera_from_info(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
                                 const std::string& sysfs_root = "/sys");
 
 /// Find the camera by ID, require the exact MJPEG mode, and read one frame to

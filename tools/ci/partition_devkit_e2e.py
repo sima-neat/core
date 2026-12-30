@@ -40,6 +40,7 @@ YOLOV8S_TESTS = {
     'seedless_yolov8_preproc_input_max_smoke_test',
     'stage_chain_cache_admission_test',
     'sync_yolov8_test',
+    'usb_camera_input_e2e_test',
     'yolov8_boxdecode_model_benchmark_test',
     'yolov8_dynamic_boxdecode_geometry_async_test',
     'yolov8_dynamic_boxdecode_geometry_sync_test',
