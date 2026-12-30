@@ -379,7 +379,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 - 請勿在項目中設定 `quantize`、`tessellate`、`layout_convert` 或 `transforms`。模型會為每個輸入設定這些項目。
 - 請將輸入推送至模型的執行器。其他 `Graph` 節點無法供應這些輸入，此模型不能是含有分支的 `Graph` 的一部分，且此模型的 `model.preprocess()` 沒有單一片段。
 - `push()`、`try_push()` 和 `run()` 會在返回前準備輸入；若單一準備步驟超過 10 秒，就會擲出例外。`timeout_ms` 不會改變此上限。`model.benchmark()` 的延遲包含此準備時間，`runner.start_measurement()` 則不包含。
-- `decode_type` 方框解碼僅接受一個列出的影像輸入。當 `output_width` 和 `output_height` 為影格大小，且影像採用 letterbox 縮放時，`semantic_segmentation` 也是如此；若有多個影像，請將兩者保留為 0。
+- `decode_type` 方框解碼僅接受一個列出的影像輸入。當 `output_width` 和 `output_height` 為影格大小，且影像採用 letterbox 縮放時，`semantic_segmentation` 也是如此；若有多個影像，請將兩者設為類別圖所屬影像的模型輸入大小。
 
 ## 檢查路由計畫
 

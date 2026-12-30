@@ -4226,17 +4226,15 @@ private:
         prepared[i] = true;
       }
     }
-    // The MLA session reads the frame geometry from its first tensor. Only a listed image has one;
-    // a tensor input can still carry that of the frame it was made from.
-    for (std::size_t i = 0; i < outputs.size(); ++i) {
-      if (!image_source_options_[i])
-        outputs[i].semantic.preprocess.reset();
-    }
+    // The frame has the geometry of the listed image that the MLA takes first. A tensor input can
+    // still carry that of the frame it was made from.
     const auto image = std::find_if(mla_slots_.begin(), mla_slots_.end(), [&](const auto& slot) {
       return image_source_options_[slot.input].has_value();
     });
-    outputs[mla_slots_.front().input].semantic.preprocess =
-        outputs[image->input].semantic.preprocess;
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+      if (!image_source_options_[i])
+        outputs[i].semantic.preprocess = outputs[image->input].semantic.preprocess;
+    }
     const Sample placed = place_mla_inputs(outputs, prepared, where);
     Sample joined = join_branch_outputs(placed, where);
     // These two select the memory of a direct input in its own buffer, not in the joined frame.
@@ -4268,14 +4266,15 @@ private:
     for (const auto& slot : mla_slots_) {
       Tensor tensor = tensors[slot.input];
       const std::string at = input_where(where, slot.input);
-      if (!prepared[slot.input]) {
-        // The MLA reads whole blocks, so a small input needs a tail.
+      if (!prepared[slot.input]) // The MLA reads whole blocks, so a small input needs a tail.
         tensor = internal::materialize_dense_ingress_tail(std::move(tensor), slot.mla_input_bytes,
                                                           model_.compiled_batch_size());
-        // The geometry of a direct input's own buffer must not replace that of the frame.
-        if (const auto& frame = tensors[mla_slots_.front().input].semantic.preprocess)
-          tensor = stages::internal::with_frame_geometry(std::move(tensor), *frame);
-      }
+      // The buffer of a tensor input can have the geometry of another frame too. The copy of a
+      // prepared input overwrites it, unless the frame has none.
+      const auto& frame = tensor.semantic.preprocess;
+      if (!image_source_options_[slot.input] && (!prepared[slot.input] || !frame))
+        tensor =
+            stages::internal::with_frame_geometry(tensor, frame.value_or(PreprocessRuntimeMeta{}));
       const auto payload = tensor.has_tiled_storage() ? tensor.semantic.tess->storage_bytes
                                                       : tensor.dense_bytes_tight();
       if (prepared[slot.input] && payload != slot.bytes)

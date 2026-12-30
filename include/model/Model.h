@@ -495,8 +495,8 @@ public:
      * frame. They throw if one input, or the group of tensor inputs, takes longer than 10 seconds;
      * `timeout_ms` does not change that limit. Empty (default): `preprocess` applies to the whole
      * model. The constructor throws `NeatError` for an unknown name, an input that cannot take an
-     * image, image settings in `preprocess` as well, or BoxDecode with more than one image input,
-     * or a letterboxed class map of the frame size with more than one.
+     * image, image settings in `preprocess` as well, BoxDecode with more than one image input, or a
+     * letterboxed class map of the frame size with more than one.
      */
     using PreprocessByInput = std::map<std::string, PreprocessOptions>;
     PreprocessByInput preprocess_by_input;

@@ -379,7 +379,7 @@ outputs = model.run([image_tensor, tokens], timeout_ms=2000)
 - エントリに `quantize`、`tessellate`、`layout_convert`、`transforms` を設定しないでください。これらは入力ごとにモデルが設定します。
 - 入力はモデルのランナーにプッシュしてください。別の `Graph` ノードからは入力を供給できません。このモデルを、分岐のある `Graph` の一部にすることもできません。また、このモデルの `model.preprocess()` には単一のフラグメントがありません。
 - `push()`、`try_push()`、`run()` は、戻る前に入力を準備します。1つの準備ステップに10秒を超える時間がかかると、例外をスローします。`timeout_ms` でこの上限は変わりません。`model.benchmark()` のレイテンシにはこの準備が含まれますが、`runner.start_measurement()` には含まれません。
-- `decode_type` のボックスデコードは、指定した画像入力が1つの場合にのみ使用できます。`semantic_segmentation` も、`output_width` と `output_height` がフレームサイズで、画像をレターボックス処理する場合は同様です。画像が複数ある場合は、両方を0のままにしてください。
+- `decode_type` のボックスデコードは、指定した画像入力が1つの場合にのみ使用できます。`semantic_segmentation` も、`output_width` と `output_height` がフレームサイズで、画像をレターボックス処理する場合は同様です。画像が複数ある場合は、クラスマップが対応する画像のモデル入力サイズを両方に設定してください。
 
 ## ルート計画を確認してください。
 

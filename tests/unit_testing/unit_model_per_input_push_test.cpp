@@ -152,6 +152,7 @@ int closed_branches = 0;
 int closed_before_failure = 0;
 std::size_t output_padding = 0U;
 bool bf16_outputs = false;
+bool images_have_geometry = true;
 bool fail_next_close = false;
 std::atomic<int> running_branches = 0;
 std::atomic<bool> branches_overlapped = false;
@@ -170,6 +171,16 @@ Tensor bf16(std::size_t count, const std::vector<std::int64_t>& shape) {
   out.shape = shape;
   out.strides_bytes = pipeline_internal::contiguous_strides_bytes(shape, 2);
   return out;
+}
+
+GstBuffer* buffer_of(const Tensor& tensor) {
+  return gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
+}
+
+std::optional<PreprocessRuntimeMeta> buffer_geometry(const Tensor& tensor) {
+  return tensor.storage->kind == StorageKind::GstSample
+             ? read_simaai_preprocess_meta(buffer_of(tensor))
+             : std::nullopt;
 }
 
 void require_zeros(const Tensor& tensor) {
@@ -194,8 +205,9 @@ Tensor preprocessed(const Tensor& image, const Input& source, const Preproc& pre
   Tensor out = Tensor::from_vector(std::vector<std::int8_t>(size, first), dims, TensorMemory::CPU);
   if (bf16_outputs)
     out = bf16(size, dims);
-  out.semantic.preprocess = make_simaai_preprocess_meta_from_template(
-      source.options(), static_cast<int>(image.shape[1]), static_cast<int>(image.shape[0]));
+  if (images_have_geometry)
+    out.semantic.preprocess = make_simaai_preprocess_meta_from_template(
+        source.options(), static_cast<int>(image.shape[1]), static_cast<int>(image.shape[0]));
   return out;
 }
 
@@ -313,9 +325,23 @@ Sample Run::run(const Sample& inputs, int) {
     outputs.push_back(preprocessed(tensors.at(0), *find_node<Input>(branch.nodes), *preproc));
   } else {
     outputs = run_compiled_stages(branch, tensors);
-    // The input stream gives the geometry of the first pushed tensor to every output.
-    for (auto& output : outputs)
-      output.semantic.preprocess = tensors.front().semantic.preprocess;
+    // The input stream gives the geometry of the first pushed tensor to every output, and writes
+    // it to the output's buffer.
+    auto geometry = buffer_geometry(tensors.front());
+    if (!geometry)
+      geometry = tensors.front().semantic.preprocess;
+    for (auto& output : outputs) {
+      output.semantic.preprocess = geometry;
+      if (!geometry)
+        continue;
+      std::string error;
+      const auto holder =
+          pipeline_internal::make_sample_holder_from_bundle(sample_from_tensors({output}), &error);
+      require(holder != nullptr, "cannot make the buffer of a branch output: " + error);
+      output.storage =
+          pipeline_internal::make_gst_sample_storage(static_cast<GstSample*>(holder.get()));
+      require(buffer_geometry(output).has_value(), "the buffer has no geometry");
+    }
     ++prepared_frames;
   }
   lent.push_back(outputs.front().storage);
@@ -377,6 +403,8 @@ Tensor pipeline_internal::transfer_to_device(const Tensor& src, const Device& ta
   if (segments && !segments->empty())
     size = std::max(size, segments->front().size_bytes);
   GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(size);
+  if (const auto geometry = buffer_geometry(src))
+    require(write_simaai_preprocess_meta(buffer, *geometry), "cannot copy the metadata");
   auto* sample = gst_sample_new(buffer, nullptr, nullptr, nullptr);
   const int fd = gst_dmabuf_memory_get_fd(gst_buffer_peek_memory(buffer, 0U));
   void* data = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -499,8 +527,10 @@ void test_letterboxed_image_and_tensors() {
               to_frame(0, 140) == std::pair{0.0, 0.0} &&
               to_frame(640, 500) == std::pair{1280.0, 720.0},
           "boxes must map back to the 1280x720 frame");
-  require(!joined.tensors[1].semantic.preprocess && !joined.tensors[2].semantic.preprocess,
-          "a tensor input has no image geometry");
+  for (const auto& tensor : joined.tensors)
+    require(tensor.semantic.preprocess && tensor.semantic.preprocess->original_width == 1280 &&
+                tensor.semantic.preprocess->pad_top == 140,
+            "every tensor of the frame has the geometry of the image");
   require(image_branches.size() == 1U, "only the listed input is preprocessed");
   require_same_request(*image_branches[0], 0U, letterbox());
 
@@ -882,10 +912,6 @@ void test_tensor_input_order() {
           "a branch output that names no input of its own must be refused: " + message);
 }
 
-GstBuffer* buffer_of(const Tensor& tensor) {
-  return gst_sample_get_buffer(static_cast<GstSample*>(tensor.storage->holder.get()));
-}
-
 PreprocessRuntimeMeta geometry_of_another_frame() {
   PreprocessRuntimeMeta out;
   out.original_width = out.original_height = 640;
@@ -1001,6 +1027,16 @@ void test_tensor_geometry_does_not_describe_the_frame() {
     for (const auto& tensor : joined.tensors)
       require(!tensor.semantic.preprocess || tensor.semantic.preprocess->original_width != 640,
               at + "a tensor of the frame keeps the geometry of another frame");
+    // Without a geometry from the image, the frame has none.
+    images_have_geometry = false;
+    const Sample plain = sima_test::input_route(model)->process_tensors(inputs, "test");
+    images_have_geometry = true;
+    require(
+        !read_simaai_preprocess_meta(
+            gst_sample_get_buffer(static_cast<GstSample*>(device_buffer(plain).get()))) &&
+            std::none_of(plain.tensors.begin(), plain.tensors.end(),
+                         [](const auto& tensor) { return tensor.semantic.preprocess.has_value(); }),
+        at + "the frame has the geometry of a tensor input although the image has none");
     for (std::size_t k = 0; k < order.size(); ++k) {
       if (order[k] < 2U || !inputs[k].semantic.preprocess)
         continue;
