@@ -1,5 +1,6 @@
 #include "pipeline/internal/sima/CanonicalKernelLowering.h"
 #include "pipeline/internal/sima/CanonicalStageIdentity.h"
+#include "pipeline/internal/sima/TensorSemanticsUtil.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -220,9 +221,33 @@ Result<std::shared_ptr<KernelStageRecipe>> check_transform_stage(const StageStat
       if (legacy_input.shape.sizes[axis] != legacy_output.shape.sizes[axis] ||
           legacy_input.shape.axis_semantics[axis] != legacy_output.shape.axis_semantics[axis])
         return invalid("shape", "transform input/output logical axes differ");
-    auto in = tensor(cfg.input_tensors[i], cfg.input_tensors[i].scalar(),
-                     family->canonical == "detesscast" && (cfg.opt_flags & (1U << 6)) != 0);
-    auto out = tensor(cfg.output_tensors[i], cfg.output_tensors[i].scalar());
+    const auto operation = family->canonical;
+    const bool complete_hwc = (operation == "detessdequant" || operation == "detesscast") &&
+                              tensorsemantics::is_short_cblock16_frame(legacy_input) &&
+                              legacy_output.layout_kind == SIMA_EV_LAYOUT_STRIDED;
+    const auto lower_port = [complete_hwc](const AuthoredTensorDescriptor& port,
+                                           bool blocked_bf16 = false) {
+      const auto& src = port.descriptor();
+      if (!complete_hwc)
+        return tensor(src, port.scalar(), blocked_bf16);
+      // The blocked reader requires HWC. Missing spatial axes address one element.
+      auto desc = src;
+      constexpr std::array axes{SIMA_EV_AXIS_H, SIMA_EV_AXIS_W, SIMA_EV_AXIS_C};
+      desc.shape.rank = 3U;
+      for (std::size_t axis = 0; axis < axes.size(); ++axis) {
+        desc.shape.axis_semantics[axis] = axes[axis];
+        desc.shape.sizes[axis] = sima_ev_axis_size(&src.shape, axes[axis], 1);
+        if (src.layout_kind == SIMA_EV_LAYOUT_TILED)
+          desc.layout.tiled.tile_sizes[axis] = sima_ev_tensor_tile_axis_size(&src, axes[axis], 1);
+        else
+          desc.layout.strided.strides_bytes[axis] =
+              sima_ev_tensor_axis_stride_bytes(&src, axes[axis], 0);
+      }
+      return tensor(desc, port.scalar(), blocked_bf16);
+    };
+    auto in = lower_port(cfg.input_tensors[i],
+                         operation == "detesscast" && (cfg.opt_flags & (1U << 6)) != 0);
+    auto out = lower_port(cfg.output_tensors[i]);
     const auto at_port = [&](Error error, const char* port) {
       error.field = std::string(port) + "[" + std::to_string(i) + "]." + error.field;
       error.message = cfg.graph_name + ": " + error.message;

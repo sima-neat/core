@@ -1064,6 +1064,11 @@ std::optional<CompiledProcessCvuContract> build_dmabuf_plan_processcvu_command_c
         std::copy(std::begin(input_descriptor.shape.axis_semantics),
                   std::end(input_descriptor.shape.axis_semantics),
                   std::begin(output_descriptor.shape.axis_semantics));
+        // Kernel preparation completes a short blocked frame to H,W,C, so its
+        // checked output has unit axes that the public shape does not.
+        if (publication_relation == PublicationViewRelation::Identity &&
+            tensorsemantics::is_short_cblock16_frame(input_descriptor))
+          publication_relation = PublicationViewRelation::SingletonAxes;
       }
     }
     if (detess && first_op.batch_count > 1U && input->storage_binding &&

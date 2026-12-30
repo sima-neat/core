@@ -144,6 +144,191 @@ rt::Result<Prepared> prepare(const core::StageStaticSpec& stage, test::Options o
   result.members = std::move(recipe->members);
   return result;
 }
+// A short CBlock16 frame carries only its trailing W,C or C axes. Unspecified
+// output strides are dense FP32.
+core::StageStaticSpec short_cblock(const Recipe& recipe, const std::vector<std::int64_t>& shape,
+                                   const std::vector<std::int64_t>& tile, std::uint64_t input_bytes,
+                                   std::uint64_t output_bytes,
+                                   std::vector<std::int64_t> output_strides = {}) {
+  if (output_strides.empty()) {
+    output_strides = {4};
+    if (shape.size() == 2U)
+      output_strides.insert(output_strides.begin(), shape[1] * 4);
+  }
+  constexpr std::array axes{SIMA_EV_AXIS_W, SIMA_EV_AXIS_C};
+  const auto set_frame = [&](auto& desc, std::uint64_t bytes) {
+    desc.shape.rank = static_cast<std::uint32_t>(shape.size());
+    desc.storage.nbytes = bytes;
+    for (std::size_t axis = 0; axis < shape.size(); ++axis) {
+      desc.shape.sizes[axis] = shape[axis];
+      desc.shape.axis_semantics[axis] = axes[axes.size() - shape.size() + axis];
+    }
+  };
+  auto c = config(recipe);
+  change_geometry(c.processcvu.input_tensors[0], [&](auto& desc) {
+    set_frame(desc, input_bytes);
+    desc.layout.tiled.flags = SIMA_EV_TILED_FLAG_CBLOCK16;
+    for (std::size_t axis = 0; axis < tile.size(); ++axis)
+      desc.layout.tiled.tile_sizes[axis] = tile[axis];
+  });
+  change_geometry(c.processcvu.output_tensors[0], [&](auto& desc) {
+    set_frame(desc, output_bytes);
+    for (std::size_t axis = 0; axis < output_strides.size(); ++axis)
+      desc.layout.strided.strides_bytes[axis] = output_strides[axis];
+  });
+  return c;
+}
+
+void short_cblock_contract() {
+  const auto& cast = recipes[4];
+  const auto& dequant = recipes[6];
+  const auto padded = [](std::array<std::int8_t, 4> axes, std::array<std::int64_t, 4> tile) {
+    return k::MlaTiled{axes, tile, k::MlaTiled::Channels::PadTo16};
+  };
+  const auto expect = [](core::StageStaticSpec c, const std::vector<std::int64_t>& shape,
+                         const k::Layout& input_layout, const k::Layout& output_layout) {
+    for (const char* backend : {"EV74", "A65"}) {
+      c.processcvu.resolved_exec_backend = backend;
+      const auto checked = take(lower::check_transform_stage(c));
+      check(checked->members.size() == 1U, "short frame must create one member");
+      const auto contract = take(k::inspect_kernel(checked->members.front().executable));
+      const auto& input = contract.inputs().front();
+      const auto& output = contract.outputs().front();
+      check(input.shape == shape && output.shape == shape,
+            "both ports must use the same execution shape");
+      check(input.layout == input_layout, "short frame selected the wrong input reader");
+      check(output.layout == output_layout, "short frame changed the output addressing");
+      check(contract.input_requirements().front().storage_bytes ==
+                    c.processcvu.input_tensors[0].descriptor().storage.nbytes &&
+                contract.output_requirements().front().storage_bytes ==
+                    c.processcvu.output_tensors[0].descriptor().storage.nbytes,
+            "short frame changed its packed or dense byte span");
+    }
+  };
+  const k::Contiguous dense;
+  expect(short_cblock(dequant, {5, 33}, {3, 17}, 240, 660), {1, 5, 33}, k::MlaCBlocked{{1, 3, 17}},
+         dense);
+  expect(short_cblock(dequant, {5, 33}, {3, 17}, 240, 708, {144, 4}), {1, 5, 33},
+         k::MlaCBlocked{{1, 3, 17}}, k::Strided{{0, 144, 4}});
+  expect(short_cblock(cast, {213}, {64}, 448, 852), {1, 1, 213}, k::MlaCBlocked{{1, 1, 64}}, dense);
+  // One channel block or one pixel per tile stores INT8 in pixel-major order.
+  expect(short_cblock(dequant, {213}, {64}, 224, 852), {1, 1, 213},
+         padded({-1, 0, 1, 2}, {1, 1, 1, 64}), dense);
+  expect(short_cblock(dequant, {5, 33}, {3, 16}, 240, 660), {1, 5, 33},
+         padded({-1, 0, 1, 2}, {1, 1, 3, 16}), dense);
+  expect(short_cblock(dequant, {5, 33}, {1, 33}, 240, 660), {1, 5, 33},
+         padded({-1, 0, 1, 2}, {1, 1, 1, 33}), dense);
+  auto blocked_bf16 = short_cblock(cast, {6, 33}, {6, 33}, 576, 792);
+  expect(blocked_bf16, {1, 6, 33}, k::MlaCBlocked{{1, 6, 33}}, dense);
+  blocked_bf16.processcvu.opt_flags |= 1U << 6;
+  expect(blocked_bf16, {1, 6, 33}, k::MlaCBlocked{{1, 6, 33}}, dense);
+
+  const auto with_flags = [](core::StageStaticSpec c, std::uint32_t flags) {
+    change_geometry(c.processcvu.input_tensors[0],
+                    [&](auto& desc) { desc.layout.tiled.flags = flags; });
+    return c;
+  };
+  // Pixel-major frames already carry an axis map and keep their authored rank.
+  expect(with_flags(short_cblock(dequant, {5, 33}, {3, 17}, 240, 660),
+                    SIMA_EV_TILED_FLAG_PADDED_HWC_C16),
+         {5, 33}, padded({-1, -1, 0, 1}, {1, 1, 3, 17}), dense);
+  expect(with_flags(short_cblock(dequant, {5, 33}, {3, 17}, 192, 660),
+                    SIMA_EV_TILED_FLAG_COMPACT_CHANNELS),
+         {5, 33}, k::MlaTiled{{-1, -1, 0, 1}, {1, 1, 3, 17}, k::MlaTiled::Channels::Compact},
+         dense);
+
+  const auto reject_at = [](const core::StageStaticSpec& c, const std::string& field) {
+    const auto checked = lower::check_transform_stage(c);
+    const auto* error = std::get_if<rt::Error>(&checked);
+    if (!error || error->field != field)
+      throw std::runtime_error("expected rejection at " + field + ", got " +
+                               (error ? error->field + ": " + error->message : "admission"));
+  };
+  const auto valid = short_cblock(dequant, {5, 33}, {3, 17}, 240, 660);
+  struct AxisCase {
+    std::uint8_t first, second;
+    const char* field;
+  };
+  for (const auto& axes : {AxisCase{SIMA_EV_AXIS_H, SIMA_EV_AXIS_C, "inputs[0].layout.axes"},
+                           AxisCase{SIMA_EV_AXIS_C, SIMA_EV_AXIS_W, "inputs[0].layout.axes"},
+                           AxisCase{SIMA_EV_AXIS_N, SIMA_EV_AXIS_C, "inputs[0].layout.tile"},
+                           AxisCase{SIMA_EV_AXIS_UNKNOWN, SIMA_EV_AXIS_C, "inputs[0].layout.tile"},
+                           AxisCase{SIMA_EV_AXIS_W, SIMA_EV_AXIS_UNKNOWN, "inputs[0].layout.tile"},
+                           AxisCase{SIMA_EV_AXIS_C, SIMA_EV_AXIS_C, "inputs[0].shape.axis"}}) {
+    auto c = valid;
+    for (auto* port : {&c.processcvu.input_tensors[0], &c.processcvu.output_tensors[0]})
+      change_geometry(*port, [&](auto& desc) {
+        desc.shape.axis_semantics[0] = axes.first;
+        desc.shape.axis_semantics[1] = axes.second;
+      });
+    reject_at(c, axes.field);
+  }
+
+  const auto edited = [&](bool input, auto edit) {
+    auto c = valid;
+    change_geometry(input ? c.processcvu.input_tensors[0] : c.processcvu.output_tensors[0], edit);
+    return c;
+  };
+  reject_at(edited(false, [](auto& desc) { desc.shape.rank = 1; }), "shape");
+  reject_at(edited(false, [](auto& desc) { desc.shape.sizes[0] = 6; }), "shape");
+  reject_at(edited(false, [](auto& desc) { desc.shape.axis_semantics[0] = SIMA_EV_AXIS_H; }),
+            "shape");
+  reject_at(edited(true, [](auto& desc) { desc.layout.tiled.tile_align_bytes = 0; }),
+            "inputs[0].tile_align_bytes");
+  // Kernels rejects a zero tile extent, so its error carries no port prefix.
+  reject_at(edited(true, [](auto& desc) { desc.layout.tiled.tile_sizes[0] = 0; }),
+            "layout.tile_shape");
+  reject_at(with_flags(valid, SIMA_EV_TILED_FLAG_NONE), "inputs[0].layout.flags");
+  reject_at(with_flags(valid, SIMA_EV_TILED_FLAG_CBLOCK16 | SIMA_EV_TILED_FLAG_PADDED_HWC_C16),
+            "inputs[0].layout.flags");
+  // The older bit 6 marker names the block encoding, not the missing axes.
+  for (const auto flags : {SIMA_EV_TILED_FLAG_NONE, SIMA_EV_TILED_FLAG_PADDED_HWC_C16})
+    reject_at(with_flags(blocked_bf16, flags), "inputs[0].layout.axes");
+  reject_at(edited(true, [](auto& desc) { ++desc.storage.nbytes; }), "storage");
+  reject_at(edited(false, [](auto& desc) { ++desc.storage.nbytes; }), "storage");
+  auto unspecified = edited(true, [](auto& desc) { desc.storage.nbytes = 0; });
+  take(lower::check_transform_stage(unspecified));
+
+  auto batched = valid;
+  batched.processcvu.batch_size = 2;
+  const auto members = take(lower::check_transform_stage(batched))->members;
+  check(members.size() == 2U && members[0].executable == members[1].executable &&
+            members[1].inputs[0].byte_offset == 240U && members[1].outputs[0].byte_offset == 660U,
+        "short frame batch must reuse one executable at exact span offsets");
+
+  // Standalone descriptors have no paired port to share the added axes with.
+  for (const auto& c : {valid, short_cblock(cast, {213}, {64}, 448, 852)}) {
+    const auto& authored = c.processcvu.input_tensors[0];
+    const auto& meaning = c.processcvu.input_dtype;
+    for (const auto& standalone :
+         {lower::tensor_spec_from_model_descriptor(authored),
+          lower::tensor_spec_from_model_descriptor(authored.descriptor(), meaning)}) {
+      const auto* error = std::get_if<rt::Error>(&standalone);
+      check(error && error->field == "layout.axes",
+            "standalone short blocked descriptor must stay rejected");
+    }
+  }
+
+  auto detess = short_cblock(recipes[8], {6, 33}, {6, 33}, 576, 396, {66, 2});
+  reject_at(detess, "inputs[0].layout.axes");
+  for (const auto index : {3U, 5U, 7U}) {
+    auto c = config(recipes[index]);
+    const auto tiled = valid.processcvu.input_tensors[0].descriptor();
+    for (auto* port : {&c.processcvu.input_tensors[0], &c.processcvu.output_tensors[0]})
+      change_geometry(*port, [&](auto& desc) {
+        desc.shape = tiled.shape;
+        if (desc.layout_kind == SIMA_EV_LAYOUT_TILED)
+          desc.layout.tiled = tiled.layout.tiled;
+      });
+    reject_at(c, "outputs[0].layout.axes");
+  }
+  auto tiled_output = valid;
+  change_geometry(tiled_output.processcvu.output_tensors[0], [&](auto& desc) {
+    desc.layout_kind = SIMA_EV_LAYOUT_TILED;
+    desc.layout.tiled = valid.processcvu.input_tensors[0].descriptor().layout.tiled;
+  });
+  reject_at(tiled_output, "inputs[0].layout.axes");
+}
 void contract() {
   auto transport = std::make_shared<test::Capture>();
   test::Options options{transport, std::make_shared<test::Domain>(transport)};
@@ -420,6 +605,7 @@ void contract() {
 int main() {
   try {
     contract();
+    short_cblock_contract();
     std::cout << "Core canonical transform lowering: PASS\n";
     return 0;
   } catch (const std::exception& e) {

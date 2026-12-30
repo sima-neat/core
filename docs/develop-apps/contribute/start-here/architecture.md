@@ -404,7 +404,7 @@ between implementation options.
 - **The MPK contract is the model source of truth.** Core routing, dtype, shape, quantization, and
   stage decisions must come from `mpk.json` / `*_mpk.json`. Per-stage JSON files are
   plugin-private.
-- **Detess logical rank and runtime geometry are separate.** Preserve the MPK-authored `frame_shape`; accept rank-2 NC/HW interpretations only when byte spans identify one unambiguous geometry. Fused DetessDequant carries both descriptors through one per-frame contract: tile rank determines kernel rank, leading batch dimensions stay separate, and semantic axes, byte spans, strides and explicit tiled-storage encoding remain authoritative. Core forwards these canonical typed contracts through Scheduler; Kernels validates the selected operation and encoding. Do not reconstruct a ProcessCVU prepared request across the DSO boundary.
+- **Detess logical rank and runtime geometry are separate.** Preserve the MPK-authored `frame_shape`; accept rank-2 NC/HW interpretations only when byte spans identify one unambiguous geometry. Fused DetessDequant carries both descriptors through one per-frame contract: tile rank determines kernel rank, leading batch dimensions stay separate, and semantic axes, byte spans, strides and explicit tiled-storage encoding remain authoritative. The exception is a typed `[C]` or `[W,C]` frame with explicit CBlock16 encoding: for fused DetessDequant and DetessCast, Core prepends the missing spatial axes with extent one, so Kernels receives an H,W,C view of the same packed bytes. The authored descriptors, active strides and public shape do not change. Core forwards these canonical typed contracts through Scheduler; Kernels validates the selected operation and encoding. Do not reconstruct a ProcessCVU prepared request across the DSO boundary.
 - **Numerical backend policy has one authority.** The checked capability owns supported targets and AUTO preference. Explicit stage or session targets either run on the requested supported backend or fail; later role-based overrides must not contradict that decision.
 - **Public APIs stay stable.** Public headers under `include/*` are installed and supported.
   Prefer additive changes and deprecation paths over breaking signatures. Internal visibility defines must not change public object layouts; keep opaque implementation handles unconditional.
@@ -612,7 +612,8 @@ bindings and publish one complete tensor per head, preserving ordered singleton-
 views. Batch size alone does not disable
 DetessCast or DetessDequant fusion. These fused stages retain
 an explicitly proved private singleton-axis view when their published rank differs
-from their execution geometry.
+from their execution geometry. This includes a short CBlock16 frame published
+directly as `[C]` or `[W,C]`. Rank-two MPK frames keep their separate NC/HW byte proof.
 
 This singleton handoff rule does not replace deliberately filtered output views,
 such as KLT status publication. Changes happen during preparation, not frame
