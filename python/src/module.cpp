@@ -1946,6 +1946,20 @@ void close_run(Run& run) {
   run.close();
 }
 
+// With LTTng tracing on, starting runs several lttng commands. The core and the options are
+// copied under the GIL, as other Python threads may close the Run or change the options.
+MeasureScope start_measurement_without_gil(Run& run, MeasureOptions options) {
+  auto core = simaai::neat::run_internal::core(run);
+  nb::gil_scoped_release release;
+  return simaai::neat::run_internal::start_measurement_on_core(std::move(core), options);
+}
+
+MeasureScope start_plugin_measurement_without_gil(Run& run, bool include_plugin_latency) {
+  MeasureOptions options;
+  options.include_plugin_latency = include_plugin_latency;
+  return start_measurement_without_gil(run, std::move(options));
+}
+
 template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
   Sample sample;
   PullError error;
@@ -3549,7 +3563,7 @@ NB_MODULE(_pyneat_core, m) {
       .def("to_json", &MeasureReport::to_json, "indent"_a = 2);
 
   nb::class_<MeasureScope>(m, "MeasureScope")
-      .def("stop", &MeasureScope::stop)
+      .def("stop", &MeasureScope::stop, nb::call_guard<nb::gil_scoped_release>())
       .def("stopped", &MeasureScope::stopped);
 
   nb::class_<simaai::neat::ExecutionPlan>(m, "ExecutionPlan")
@@ -3557,12 +3571,6 @@ NB_MODULE(_pyneat_core, m) {
       .def("to_json", &simaai::neat::ExecutionPlan::to_json, "indent"_a = 2)
       .def_prop_ro("schema_version", &simaai::neat::ExecutionPlan::schema_version);
 
-  // The plugin-latency overload stays bound until removal.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  const auto run_start_measurement_bool =
-      static_cast<MeasureScope (Run::*)(bool)>(&Run::start_measurement);
-#pragma GCC diagnostic pop
   nb::class_<Run>(m, "Run")
       .def(nb::init<>())
       .def("__bool__", [](const Run& run) { return static_cast<bool>(run); })
@@ -3694,12 +3702,10 @@ NB_MODULE(_pyneat_core, m) {
           },
           "input"_a, "timeout_ms"_a = -1, "copy"_a = false, "layout"_a = nb::none(),
           "image_format"_a = nb::none())
-      .def("start_measurement", run_start_measurement_bool, "include_plugin_latency"_a,
+      .def("start_measurement", &start_plugin_measurement_without_gil, "include_plugin_latency"_a,
            "Deprecated: use start_measurement(). True also collects plugin latency, which will be "
            "removed.")
-      .def("start_measurement",
-           static_cast<MeasureScope (Run::*)(const MeasureOptions&)>(&Run::start_measurement),
-           "options"_a = MeasureOptions{})
+      .def("start_measurement", &start_measurement_without_gil, "options"_a = MeasureOptions{})
       .def("last_error", &Run::last_error)
       .def(
           "json",
@@ -5697,13 +5703,6 @@ NB_MODULE(_pyneat_core, m) {
       .value("Postprocess", simaai::neat::Model::Stage::Postprocess)
       .value("Full", simaai::neat::Model::Stage::Full);
 
-  // The plugin-latency overload stays bound until removal.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  const auto runner_start_measurement_bool =
-      static_cast<MeasureScope (simaai::neat::Model::Runner::*)(bool)>(
-          &simaai::neat::Model::Runner::start_measurement);
-#pragma GCC diagnostic pop
   nb::class_<simaai::neat::Model::Runner>(m, "ModelRunner")
       .def(nb::init<>())
       .def("__bool__", [](const simaai::neat::Model::Runner& r) { return static_cast<bool>(r); })
@@ -5779,13 +5778,22 @@ NB_MODULE(_pyneat_core, m) {
           },
           "input"_a, "timeout_ms"_a = -1, "copy"_a = false, "layout"_a = nb::none(),
           "image_format"_a = nb::none())
-      .def("start_measurement", runner_start_measurement_bool, "include_plugin_latency"_a,
-           "Deprecated: use start_measurement(). True also collects plugin latency, which will be "
-           "removed.")
-      .def("start_measurement",
-           static_cast<MeasureScope (simaai::neat::Model::Runner::*)(const MeasureOptions&)>(
-               &simaai::neat::Model::Runner::start_measurement),
-           "options"_a = MeasureOptions{})
+      .def(
+          "start_measurement",
+          [](simaai::neat::Model::Runner& runner, bool include_plugin_latency) {
+            return start_plugin_measurement_without_gil(
+                simaai::neat::internal::ModelAccess::run(runner), include_plugin_latency);
+          },
+          "include_plugin_latency"_a,
+          "Deprecated: use start_measurement(). True also collects plugin latency, which will be "
+          "removed.")
+      .def(
+          "start_measurement",
+          [](simaai::neat::Model::Runner& runner, MeasureOptions options) {
+            return start_measurement_without_gil(simaai::neat::internal::ModelAccess::run(runner),
+                                                 std::move(options));
+          },
+          "options"_a = MeasureOptions{})
       .def("close_input", &simaai::neat::Model::Runner::close_input)
       .def("close", [](simaai::neat::Model::Runner& runner) {
         close_run(simaai::neat::internal::ModelAccess::run(runner));

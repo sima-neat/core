@@ -46,7 +46,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Python threads {#v070-python-threads}
 
-- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, the `Graph`, `groups`, `nodes` and options calls that take a `Model`, `ModelRunner.close()`, `Run.stop()` and `Run.close()` now release the GIL, so other Python threads keep running during these calls. Code that relied on them to block other Python threads now needs its own lock.
+- `Model(...)`, `Model.build()`, `Model.preprocess()`, `Model.inference()`, `Model.postprocess()`, `Model.graph()`, `Model.fragment()`, the `Graph`, `groups`, `nodes` and options calls that take a `Model`, `ModelRunner.close()`, `Run.stop()`, `Run.close()`, `Run.start_measurement()`, `ModelRunner.start_measurement()` and `MeasureScope.stop()` now release the GIL, so other Python threads keep running during these calls. Code that relied on them to block other Python threads now needs its own lock.
 
 ### Deprecations {#v070-deprecations}
 

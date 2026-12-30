@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import socket
 import sys
 import tarfile
@@ -31,13 +32,17 @@ def _ticks_during(call: Callable[[], object]) -> int:
       started.set()
       time.sleep(0.001)
 
-  ticker = threading.Thread(target=tick)
+  ticker = threading.Thread(target=tick, daemon=True)
   switch_interval = sys.getswitchinterval()
   ticker.start()
-  assert started.wait(5)
-  # The ticker can now only run when the main thread gives up the GIL itself.
-  sys.setswitchinterval(60)
   try:
+    assert started.wait(5)
+    # The ticker can now only run when the main thread gives up the GIL itself.
+    sys.setswitchinterval(60)
+    # A ticker already waiting for the GIL still uses the old interval, so wait until it has run.
+    seen = ticks
+    while ticks == seen:
+      time.sleep(0.001)
     before = ticks
     call()
     return ticks - before
@@ -123,6 +128,35 @@ def test_run_teardown_releases_gil(method: str) -> None:
     assert run.pull(5000) is not None
     assert _ticks_during(getattr(run, method)) > 0
   finally:
+    run.close()
+
+
+@pytest.mark.parametrize("owner", ["Run", "ModelRunner"])
+@pytest.mark.parametrize("form", ["options", "include_plugin_latency"])
+def test_lttng_measurement_releases_gil(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str, owner: str
+) -> None:
+  # Slow stand-ins for the lttng and babeltrace2 commands that LTTng tracing runs.
+  for name in ("lttng", "babeltrace2"):
+    tool = tmp_path / name
+    tool.write_text("#!/bin/sh\nsleep 0.05\n")
+    tool.chmod(0o755)
+  monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+  options = pyneat.MeasureOptions()
+  options.include_message_latency = True
+  run = _source_run() if owner == "Run" else _resnet()[0].build()
+  start = {
+      "options": lambda: run.start_measurement(options),
+      "include_plugin_latency": lambda: run.start_measurement(True),
+  }[form]
+  scopes: list[pyneat.MeasureScope] = []
+  try:
+    assert _ticks_during(lambda: scopes.append(start())) > 0
+    assert _ticks_during(scopes[0].stop) > 0
+  finally:
+    for scope in scopes:
+      if not scope.stopped():
+        scope.stop()
     run.close()
 
 

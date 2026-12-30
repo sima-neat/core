@@ -411,7 +411,8 @@ struct MeasureScope::Impl {
   std::vector<std::string> warnings;
   bool trace_plugins = false;
   bool trace_messages = false;
-  bool stopped = false;
+  // MeasureScope.stopped() reads it while another Python thread is in stop().
+  std::atomic<bool> stopped{false};
   MeasureReport cached{};
   std::vector<MeasurePluginLatencyPercentiles> cached_plugin_percentiles;
   std::vector<MeasurePluginLatencyPercentiles> cached_plugin_percentiles_unattributed;

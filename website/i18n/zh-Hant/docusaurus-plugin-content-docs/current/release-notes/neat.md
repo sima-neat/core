@@ -46,7 +46,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### Python 執行緒 {#v070-python-threads}
 
-- `Model(...)`、`Model.build()`、`Model.preprocess()`、`Model.inference()`、`Model.postprocess()`、`Model.graph()`、`Model.fragment()`、接受 `Model` 的 `Graph`、`groups`、`nodes` 與選項呼叫、`ModelRunner.close()`、`Run.stop()` 和 `Run.close()` 現在會釋放 GIL，因此呼叫期間其他 Python 執行緒會繼續執行。若程式碼依賴這些呼叫來阻擋其他 Python 執行緒，現在需要自行加鎖。
+- `Model(...)`、`Model.build()`、`Model.preprocess()`、`Model.inference()`、`Model.postprocess()`、`Model.graph()`、`Model.fragment()`、接受 `Model` 的 `Graph`、`groups`、`nodes` 與選項呼叫、`ModelRunner.close()`、`Run.stop()`、`Run.close()`、`Run.start_measurement()`、`ModelRunner.start_measurement()` 和 `MeasureScope.stop()` 現在會釋放 GIL，因此呼叫期間其他 Python 執行緒會繼續執行。若程式碼依賴這些呼叫來阻擋其他 Python 執行緒，現在需要自行加鎖。
 
 ### 棄用項目 {#v070-deprecations}
 
