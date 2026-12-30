@@ -212,6 +212,10 @@ public:
     return options_;
   }
 
+  /// Admitted frames one stream key can hold: the smallest enabled credit lane (per-stream,
+  /// global), as resolved from every edge registered so far. Empty when neither lane is enabled.
+  std::optional<std::size_t> admitted_frames_per_stream() const;
+
 private:
   struct Pending {
     simaai::neat::Sample sample;

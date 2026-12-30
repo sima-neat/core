@@ -23,9 +23,8 @@ rt::Result<std::size_t> kernel_runner_output_pool_capacity(std::size_t execution
                                                            std::size_t retained_sample_window) {
   // Runtime permits 4096 execution slots and its existing extra carrier. Core
   // limits active execution to 64 slots per stage.
-  constexpr std::size_t max_output_carriers = 4097;
-  if (execution_capacity == 0 || execution_capacity > 64 ||
-      retained_sample_window > max_output_carriers - execution_capacity - 1) {
+  if (execution_capacity == 0 || execution_capacity > kKernelRunnerMaxExecutionCapacity ||
+      retained_sample_window > kKernelRunnerMaxOutputCarriers - execution_capacity - 1) {
     return invalid("kernel-runner.output-pool",
                    "execution and retained-output budgets exceed the bounded pool");
   }
@@ -42,7 +41,7 @@ kernel_runner_stage_budget(std::optional<std::size_t> authored_capacity, std::si
     return *failure;
   const auto graph_pool =
       graph_output_pool_capacity ? graph_output_pool_capacity : std::get<std::size_t>(minimum);
-  if (graph_pool < std::get<std::size_t>(minimum) || graph_pool > 4097)
+  if (graph_pool < std::get<std::size_t>(minimum) || graph_pool > kKernelRunnerMaxOutputCarriers)
     return invalid("kernel-runner.output-pool", "invalid graph output carrier budget");
   const auto execution = authored_capacity.value_or(graph_capacity);
   // Validation above makes this subtraction safe. The surplus may include a

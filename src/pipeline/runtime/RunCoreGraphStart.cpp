@@ -16,6 +16,7 @@
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
+#include "pipeline/internal/sima/SchedulerStageIntegration.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -725,6 +727,76 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
   if (loan_options.holder_loan_credits > 0) {
     core->holder_loan_gate =
         std::make_shared<pipeline_internal::HolderLoanGate>(loan_options.holder_loan_credits);
+  }
+}
+
+// Frames a producer's internal outputs can hold up to their first realtime links, for one credited
+// stream key per edge. 0: no realtime link; SIZE_MAX: a link admits without a limit.
+std::size_t realtime_producer_retention(const ExecutionGraphRuntime& execution,
+                                        const PipelineSegmentPlan& seg, std::size_t edge_queue) {
+  const ExecutionGraphPlan& plan = execution.plan;
+  std::size_t realtime = 0;
+  std::size_t transit = 0;
+  bool default_consumer = false;
+  std::unordered_set<std::size_t> seen_edges;
+  std::unordered_set<NodeId> seen_stages;
+  std::vector<std::size_t> pending(seg.output_edges.begin(), seg.output_edges.end());
+  while (!pending.empty()) {
+    const std::size_t index = pending.back();
+    pending.pop_back();
+    if (!seen_edges.insert(index).second)
+      continue;
+    const EdgePlan& edge = plan.edges.at(index);
+    if (realtime_by_stream_policy(edge.link_options.policy)) {
+      const auto targets = execution.adjacency.find(edge_port_key(edge.from, edge.from_port));
+      if (targets == execution.adjacency.end())
+        continue;
+      for (const auto& target : targets->second) {
+        if (target.kind != DownstreamTarget::Kind::RealtimeLatestLink || target.edge_index != index)
+          continue;
+        const auto admitted =
+            execution.realtime_links.at(target.index)->admitted_frames_per_stream();
+        if (!admitted)
+          return std::numeric_limits<std::size_t>::max(); // Unbounded admission: caller keeps the
+                                                          // window.
+        realtime += *admitted + 1;
+      }
+    } else if (const auto group = execution.node_to_stage_group.find(edge.to);
+               group != execution.node_to_stage_group.end() &&
+               stage_forwards_payload(plan, edge.to)) {
+      if (!seen_stages.insert(edge.to).second)
+        continue;
+      const StageGroup& stage = execution.stage_groups.at(group->second);
+      const std::size_t queue =
+          stage.options.max_inflight > 0 ? stage.options.max_inflight : edge_queue;
+      transit += stage.instances.size() * (queue + 1);
+      for (std::size_t next = 0; next < plan.edges.size(); ++next)
+        if (plan.edges[next].from == edge.to)
+          pending.push_back(next);
+    } else {
+      default_consumer = true;
+    }
+  }
+  return realtime == 0 ? 0 : 1 + realtime + transit + (default_consumer ? edge_queue : 0);
+}
+
+// Raises each producer's loan window to its retention when the kernel-runner pool holds that at
+// full execution capacity; otherwise the tune's window stays.
+void size_realtime_producer_loan_windows(const std::shared_ptr<RunCore>& core) {
+  const std::size_t edge_queue = core->graph_options.edge_queue;
+  if (edge_queue == 0)
+    return; // Unbounded edges keep the tune's 256 window.
+  ExecutionGraphRuntime& execution = core->graph_execution();
+  if (execution.realtime_links.empty())
+    return;
+  constexpr std::size_t kMaxWindow = pipeline_internal::sima::kKernelRunnerMaxOutputCarriers -
+                                     pipeline_internal::sima::kKernelRunnerMaxExecutionCapacity - 1;
+  for (auto& pipe : execution.pipelines) {
+    if (!pipe || !pipe->seg.boundary.graph_internal_output)
+      continue;
+    const std::size_t retention = realtime_producer_retention(execution, pipe->seg, edge_queue);
+    if (retention != 0 && retention <= kMaxWindow)
+      pipe->seg.stream_options.holder_loan_sample_window = static_cast<int>(retention);
   }
 }
 
@@ -1699,6 +1771,7 @@ std::shared_ptr<RunCore> start_graph_plan(ExecutionGraphPlan plan, RunCoreStartO
     const auto materialize_stages_us = pipeline_internal::build_timing_us(step_start);
     step_start = pipeline_internal::build_timing_now();
     build_adjacency_and_sinks(core);
+    size_realtime_producer_loan_windows(core);
     const auto adjacency_us = pipeline_internal::build_timing_us(step_start);
     initialize_completion_tracking(core);
     step_start = pipeline_internal::build_timing_now();

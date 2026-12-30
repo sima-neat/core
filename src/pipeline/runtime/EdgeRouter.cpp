@@ -737,6 +737,18 @@ void RealtimeLatestLink::configure_global_credit_limit_locked_() {
   }
 }
 
+std::optional<std::size_t> RealtimeLatestLink::admitted_frames_per_stream() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  // A limit <= 0 disables that lane, as in credit_lane_for_key_locked_() and
+  // configure_global_credit_limit_locked_().
+  if (credit_limit_per_stream_ > 0 && credit_limit_global_ > 0)
+    return static_cast<std::size_t>(std::min(credit_limit_per_stream_, credit_limit_global_));
+  const int enabled = std::max(credit_limit_per_stream_, credit_limit_global_);
+  if (enabled > 0)
+    return static_cast<std::size_t>(enabled);
+  return std::nullopt;
+}
+
 void RealtimeLatestLink::run_() {
   while (true) {
     Sample sample;
