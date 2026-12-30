@@ -53,19 +53,28 @@ struct RtspDecodedInputOptions {
   int fallback_h264_width = -1;  ///< Fallback width used if auto-caps fails.
   int fallback_h264_height = -1; ///< Fallback height used if auto-caps fails.
 
-  int sima_allocator_type = 2;             ///< SiMa allocator type for decoder output buffers.
-  FormatSpec out_format = FormatTag::NV12; ///< Pixel format produced by the decoder.
-  std::string decoder_name;                ///< Optional element instance name for the decoder.
-  bool decoder_raw_output = true;          ///< Request raw (non-encoded) output from the decoder.
+  int sima_allocator_type = 2; ///< SiMa allocator type for decoder output buffers.
+  /// Pixel format of the decoded frames. The decoder writes NV12, I420, and NV16 for 4:2:2 MJPEG;
+  /// another raw video format needs `decoder_raw_output = false`.
+  FormatSpec out_format = FormatTag::NV12;
+  std::string decoder_name; ///< Optional element instance name for the decoder.
+  /// Deliver the decoder's own output. Set to false to convert to `out_format` on the CPU, in
+  /// system memory; for MJPEG this needs a 4:2:0 source. If true and the decoder cannot write
+  /// `out_format`, the group raises `misconfig.option_out_of_range`.
+  bool decoder_raw_output = true;
   std::string
       decoder_next_element; ///< Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
 
   bool use_videoconvert = false; ///< Insert `videoconvert` after decode for format adaptation.
   bool use_videoscale = false;   ///< Insert `videoscale` after decode for resolution adaptation.
 
-  /// Optional explicit output caps applied at the group's tail.
+  /// Optional explicit output caps applied at the group's tail, only when `enable` is true. With
+  /// `enable` false, the group prints a warning for a positive width, height or fps that it does
+  /// not use. RTSP MJPEG uses width and height as the decoder size unless `use_videoscale` or the
+  /// matching `dec_width` / `dec_height` is set, and fps as the decoder rate unless `source_fps`
+  /// or `dec_fps` is set.
   struct OutputCaps {
-    bool enable = false;                 ///< If false, no caps filter is inserted.
+    bool enable = false; ///< If false, only `use_videorate` adds caps (the rate alone).
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
     int width = -1;                      ///< Output width (-1 = leave unspecified).
     int height = -1;                     ///< Output height (-1 = leave unspecified).

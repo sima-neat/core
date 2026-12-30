@@ -41,10 +41,15 @@ struct HttpMjpegDecodedInputOptions {
   bool insert_queue = true;             ///< Insert queues around source/framing and decode.
   bool sync_mode = false;               ///< If true, sink elements run in sync mode.
 
-  int sima_allocator_type = 2;             ///< SiMa allocator type for decoder output buffers.
-  FormatSpec out_format = FormatTag::NV12; ///< Pixel format produced by the decoder.
-  std::string decoder_name;                ///< Optional element instance name for the decoder.
-  bool decoder_raw_output = true;          ///< Request decoder-native raw output.
+  int sima_allocator_type = 2; ///< SiMa allocator type for decoder output buffers.
+  /// Pixel format of the decoded frames. The decoder writes NV12, I420, and NV16 for 4:2:2 MJPEG;
+  /// another raw video format needs `decoder_raw_output = false`.
+  FormatSpec out_format = FormatTag::NV12;
+  std::string decoder_name; ///< Optional element instance name for the decoder.
+  /// Deliver the decoder's own output. Set to false to convert to `out_format` on the CPU, in
+  /// system memory; for MJPEG this needs a 4:2:0 source. If true and the decoder cannot write
+  /// `out_format`, the group raises `misconfig.option_out_of_range`.
+  bool decoder_raw_output = true;
   std::string
       decoder_next_element; ///< Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
@@ -55,9 +60,10 @@ struct HttpMjpegDecodedInputOptions {
   bool use_videoconvert = false; ///< Insert `videoconvert` after decode for format adaptation.
   bool use_videoscale = false;   ///< Insert `videoscale` after decode for resolution adaptation.
 
-  /// Optional explicit output caps applied at the group's tail.
+  /// Optional explicit output caps applied at the group's tail, only when `enable` is true. With
+  /// `enable` false, the group prints a warning for a positive width, height or fps.
   struct OutputCaps {
-    bool enable = false;                 ///< If false, no caps filter is inserted.
+    bool enable = false; ///< If false, only `use_videorate` adds caps (the rate alone).
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
     int width = -1;                      ///< Output width (-1 = leave unspecified).
     int height = -1;                     ///< Output height (-1 = leave unspecified).

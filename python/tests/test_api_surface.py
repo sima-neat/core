@@ -1421,6 +1421,125 @@ def test_http_mjpeg_decoded_input_group_is_exposed():
   assert system_caps_spec.memory == "SystemMemory"
 
 
+def _live_group(kind):
+  """Options, factory, projection and group name of a decoded live group."""
+  if kind == "http":
+    opt = pyneat.HttpMjpegDecodedInputOptions()
+    opt.url = "http://example.local/mjpeg"
+    opt.source_fps = 30
+    return (opt, pyneat.groups.http_mjpeg_decoded_input,
+            pyneat.groups.http_mjpeg_decoded_output_spec, "HttpMjpegDecodedInput")
+  opt = pyneat.RtspDecodedInputOptions()
+  opt.url = "rtsp://example.local/video"
+  opt.codec = getattr(pyneat.RtspCodec, kind)
+  return (opt, pyneat.groups.rtsp_decoded_input, pyneat.groups.rtsp_decoded_output_spec,
+          "RtspDecodedInput")
+
+
+def _set_options(opt, settings):
+  for path, value in settings.items():
+    *owners, field = path.split(".")
+    target = opt
+    for owner in owners:
+      target = getattr(target, owner)
+    setattr(target, field, value)
+
+
+def _unused_caps_warnings(text):
+  return [line for line in text.splitlines() if "output_caps.enable=false" in line]
+
+
+SIZE = {"output_caps.width": 320, "output_caps.height": 240}
+
+
+@pytest.mark.parametrize("kind,settings,unused", [
+    *[(kind, settings, unused) for kind in ("H264", "H265", "http") for settings, unused in [
+        ({"output_caps.width": 320}, ["width"]),
+        ({"output_caps.height": 240}, ["height"]),
+        ({"output_caps.fps": 15}, ["fps"]),
+        ({**SIZE, "output_caps.fps": 15}, ["width", "height", "fps"]),
+        ({**SIZE, "use_videoscale": True}, ["width", "height"]),
+        # The rate converter adds rate caps of its own; output_caps stays unused.
+        ({**SIZE, "output_caps.fps": 30, "source_fps": 30, "use_videorate": True,
+          "video_rate_fps": 15}, ["width", "height", "fps"]),
+    ]],
+    # RTSP MJPEG decodes at a size or rate given in output_caps unless a decoder option or the
+    # scaler takes its place.
+    ("MJPEG", {**SIZE, "use_videoscale": True}, ["width", "height"]),
+    ("MJPEG", {**SIZE, "dec_width": 640}, ["width"]),
+    ("MJPEG", {**SIZE, "dec_height": 480}, ["height"]),
+    ("MJPEG", {**SIZE, "output_caps.fps": 15, "dec_fps": 15}, ["fps"]),
+    ("MJPEG", {"output_caps.fps": 15, "source_fps": 15}, ["fps"]),
+])
+def test_live_group_warns_about_unused_output_caps(capfd, kind, settings, unused):
+  opt, build, project, group = _live_group(kind)
+  _set_options(opt, settings)
+  capfd.readouterr()
+  project(opt)
+  assert _unused_caps_warnings(capfd.readouterr().err) == []
+  build(opt)
+  build(opt)
+  names = ", ".join(f"output_caps.{name}" for name in unused)
+  assert _unused_caps_warnings(capfd.readouterr().err) == [
+      f"[WARN] {group}: output_caps.enable=false, so these fields are not applied as output "
+      f"constraints: {names}. Set output_caps.enable=true to apply them or clear the unused fields."
+  ] * 2
+
+
+@pytest.mark.parametrize("kind", ["H264", "H265", "MJPEG", "http"])
+@pytest.mark.parametrize("settings", [
+    {},
+    {"output_caps.width": 0, "output_caps.height": -1, "output_caps.fps": 0},
+    {"output_caps.format": pyneat.Format.RGB, "output_caps.memory": pyneat.CapsMemory.SystemMemory},
+    {**SIZE, "output_caps.enable": True, "output_caps.fps": 30, "source_fps": 30},
+])
+def test_live_group_does_not_warn_about_used_output_caps(capfd, kind, settings):
+  opt, build, _, _ = _live_group(kind)
+  _set_options(opt, settings)
+  capfd.readouterr()
+  build(opt)
+  assert _unused_caps_warnings(capfd.readouterr().err) == []
+
+
+def test_rtsp_mjpeg_does_not_warn_about_decoder_fallbacks(capfd):
+  opt, build, _, _ = _live_group("MJPEG")
+  _set_options(opt, {**SIZE, "output_caps.fps": 15})
+  capfd.readouterr()
+  build(opt)
+  assert _unused_caps_warnings(capfd.readouterr().err) == []
+
+
+def test_live_group_does_not_warn_when_refused(capfd):
+  opt, build, _, _ = _live_group("H264")
+  _set_options(opt, {**SIZE, "output_caps.fps": 15, "source_fps": 30})
+  capfd.readouterr()
+  with pytest.raises(pyneat.NeatError, match="output_caps.fps conflicts with source_fps") as error:
+    build(opt)
+  assert error.value.error_code == "misconfig.caps"
+  assert _unused_caps_warnings(capfd.readouterr().err) == []
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("out_format,name,remedy", [
+    (pyneat.Format.RGB, "RGB", "decoder_raw_output=false"),
+    (pyneat.Format.BGR, "BGR", "decoder_raw_output=false"),
+    (pyneat.Format.ByteStream, "BYTESTREAM", "out_format=NV12 (the default) or I420"),
+])
+@pytest.mark.parametrize("kind", ["H264", "H265", "MJPEG", "http"])
+def test_live_group_refuses_unsupported_raw_format(kind, out_format, name, remedy, explicit):
+  opt, build, project, group = _live_group(kind)
+  opt.out_format = out_format
+  if explicit:
+    opt.decoder_raw_output = True
+  for call, entry in ((build, group), (project, f"{group}OutputSpec")):
+    with pytest.raises(pyneat.NeatError) as error:
+      call(opt)
+    _assert_option_error(
+        error.value, "misconfig.option_out_of_range",
+        f"{entry}: out_format={name} is incompatible with decoder_raw_output=true. "
+        f"Set {remedy}")
+
+
 def test_mla_group_helper_present_and_accepts_model():
   model_path = _strict_resnet50_model_path()
   assert model_path.exists(), f"missing fixture: {model_path}"

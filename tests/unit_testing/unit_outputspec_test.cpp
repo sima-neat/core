@@ -6,6 +6,7 @@
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/groups/GroupOutputSpec.h"
+#include "pipeline/ErrorCodes.h"
 #include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
@@ -171,12 +172,79 @@ void check_group_byte_estimates() {
   check(nodes::groups::RtspDecodedInputOptions{}, nodes::groups::RtspDecodedInputOutputSpec);
 }
 
+// The live groups refuse a format the decoder cannot write, by the name of their own option, both
+// when they are built and when their output is projected. No decoder element is needed.
+template <class Options, class Build, class Project>
+void check_raw_format_refusals(Options options, const std::string& group, bool mjpeg, Build build,
+                               Project project) {
+  using namespace simaai::neat;
+  const auto refuses = [&](FormatTag format, const std::string& remedy) {
+    options.out_format = format;
+    const std::string reason = "out_format=" + options.out_format.str() +
+                               " is incompatible with decoder_raw_output=true. ";
+    require_neat_error([&] { (void)build(options); }, error_codes::kOptionOutOfRange,
+                       group + ": " + reason + remedy, group + ": " + reason + remedy);
+    require_neat_error([&] { (void)project(options); }, error_codes::kOptionOutOfRange,
+                       group + "OutputSpec: " + reason + remedy,
+                       group + "OutputSpec: " + reason + remedy);
+  };
+  const auto accepts = [&](FormatTag format, bool raw_output) {
+    options.out_format = format;
+    options.decoder_raw_output = raw_output;
+    (void)build(options);
+    const OutputSpec spec = project(options);
+    const std::string expected = options.out_format.empty() ? "NV12" : options.out_format.str();
+    require(spec.format == expected && spec.memory == (raw_output ? "SimaAI" : "SystemMemory"),
+            group + " projects " + spec.format + " in " + spec.memory +
+                " for out_format=" + expected);
+  };
+
+  const std::string convert =
+      "Set decoder_raw_output=false to request CPU conversion to system memory.";
+  const std::string sampling = " This conversion requires a 4:2:0 MJPEG source.";
+  for (const FormatTag format :
+       {FormatTag::RGB, FormatTag::BGR, FormatTag::GRAY8, FormatTag::YUYV}) {
+    refuses(format, mjpeg ? convert + sampling : convert);
+  }
+  if (!mjpeg)
+    refuses(FormatTag::NV16, convert);
+  for (const FormatTag format : {FormatTag::ByteStream, FormatTag::H264, FormatTag::UINT8})
+    refuses(format, "Set out_format=NV12 (the default) or I420 to request decoded video.");
+
+  for (const FormatTag format : {FormatTag::Auto, FormatTag::NV12, FormatTag::I420})
+    accepts(format, true);
+  if (mjpeg)
+    accepts(FormatTag::NV16, true);
+  for (const FormatTag format : {FormatTag::NV12, FormatTag::RGB, FormatTag::BGR, FormatTag::GRAY8})
+    accepts(format, false);
+}
+
+void check_live_group_raw_format_refusals() {
+  using namespace simaai::neat;
+  nodes::groups::HttpMjpegDecodedInputOptions http;
+  http.url = "http://example.local/mjpeg";
+  http.source_fps = 30;
+  check_raw_format_refusals(http, "HttpMjpegDecodedInput", true,
+                            nodes::groups::HttpMjpegDecodedInput,
+                            nodes::groups::HttpMjpegDecodedInputOutputSpec);
+  for (const auto codec : {nodes::groups::RtspCodec::H264, nodes::groups::RtspCodec::H265,
+                           nodes::groups::RtspCodec::MJPEG}) {
+    nodes::groups::RtspDecodedInputOptions rtsp;
+    rtsp.url = "rtsp://example.local/video";
+    rtsp.codec = codec;
+    check_raw_format_refusals(rtsp, "RtspDecodedInput", codec == nodes::groups::RtspCodec::MJPEG,
+                              nodes::groups::RtspDecodedInput,
+                              nodes::groups::RtspDecodedInputOutputSpec);
+  }
+}
+
 } // namespace
 
 int main() {
   try {
     check_raw_image_layouts();
     check_group_byte_estimates();
+    check_live_group_raw_format_refusals();
     simaai::neat::OutputSpec nv12;
     nv12.media_type = "video/x-raw";
     nv12.format = "NV12";

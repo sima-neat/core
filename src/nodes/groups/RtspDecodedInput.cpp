@@ -5,6 +5,7 @@
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/DecodedInputChecks.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 
@@ -146,6 +147,7 @@ simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
 
   simaai::neat::Graph graph;
   graph.add(RtspEncodedInput(encoded_options_from_decoded(opt, source_fps)));
+  internal::require_decoder_output_format(dec, "RtspDecodedInput");
   graph.add(nodes::SimaDecode(dec));
 
   if (opt.use_videoconvert)
@@ -166,6 +168,17 @@ simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
 
   if (!opt.extra_fragment.empty()) {
     graph.add(nodes::Custom(opt.extra_fragment));
+  }
+
+  if (!tail_caps) {
+    // MJPEG takes each field without a decoder override as a decoder setting; see
+    // mjpeg_dec_width(), mjpeg_dec_height() and resolve_mjpeg_source_fps().
+    const auto& c = opt.output_caps;
+    const bool mjpeg = opt.codec == RtspCodec::MJPEG;
+    internal::warn_disabled_output_caps(
+        "RtspDecodedInput", c.width > 0 && (!mjpeg || opt.use_videoscale || opt.dec_width > 0),
+        c.height > 0 && (!mjpeg || opt.use_videoscale || opt.dec_height > 0),
+        c.fps > 0 && (!mjpeg || opt.source_fps > 0 || opt.dec_fps > 0));
   }
 
   return graph;

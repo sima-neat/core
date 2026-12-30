@@ -1,5 +1,6 @@
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/DecoderNextElement.h"
+#include "nodes/sima/internal/DecoderOutputFormat.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
 
 #include "gst/GstHelpers.h"
@@ -59,7 +60,7 @@ std::string native_decoder_output_format(const SimaDecodeOptions& opt) {
 }
 
 void require_raw_output_format_supported(const SimaDecodeOptions& opt) {
-  if (!opt.raw_output || !native_decoder_output_format(opt).empty()) {
+  if (internal::raw_output_format_supported(opt)) {
     return;
   }
   throw std::invalid_argument(
@@ -146,6 +147,10 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
 }
 
 } // namespace
+
+bool internal::raw_output_format_supported(const SimaDecodeOptions& opt) {
+  return !opt.raw_output || !native_decoder_output_format(opt).empty();
+}
 
 FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
   if (jpeg.size() < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8) {

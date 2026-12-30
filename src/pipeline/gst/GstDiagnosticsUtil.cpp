@@ -22,8 +22,10 @@
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -735,13 +737,66 @@ GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
   return msg;
 }
 
+// When the node after a VideoTrackSelect refuses the selected track, only a stage before the
+// demuxer reports it, as a not-linked flow. The unlinked pad still has the track's format.
+std::optional<NormalizedDiagnostic> video_track_link_failure(GstElement* pipeline,
+                                                             const std::shared_ptr<DiagCtx>& diag,
+                                                             const RawGstError& failure) {
+  // Teardown unlinks and removes pads, so only a pipeline still asked to run counts.
+  if (!diag || !GST_IS_BIN(pipeline) || !pipeline_target_at_least_paused(pipeline))
+    return std::nullopt;
+  const auto flow = failure.details.find("flow-return");
+  if (flow == failure.details.end() || flow->second != std::to_string(GST_FLOW_NOT_LINKED))
+    return std::nullopt;
+
+  const std::vector<NodeReport>& nodes = diag->node_reports;
+  for (auto node = nodes.begin(); node != nodes.end(); ++node) {
+    if (node->kind != "VideoTrackSelect" || node->elements.empty())
+      continue;
+    const std::string& name = node->elements.front();
+    const std::size_t ref = node->backend_fragment.rfind(name + ".video_");
+    g_autoptr(GstElement) demux = gst_bin_get_by_name(GST_BIN(pipeline), name.c_str());
+    if (ref == std::string::npos || !demux)
+      continue;
+
+    const std::string selected = node->backend_fragment.substr(ref + name.size() + 1);
+    g_autoptr(GstPad) pad = gst_element_get_static_pad(demux, selected.c_str());
+    if (!pad || gst_pad_is_linked(pad))
+      continue;
+    g_autoptr(GstCaps) caps = gst_pad_get_current_caps(pad);
+    if (!caps || !gst_caps_is_fixed(caps))
+      continue;
+
+    NormalizedDiagnostic out;
+    out.error_code = error_codes::kMediaFormat;
+    out.diagnostic_id = "videotrackselect.track_format";
+    out.title = "The selected MP4/MOV video track could not link to the next stage.";
+    out.stage = failure.source_name;
+    out.facts = {{"Selected pad", selected},
+                 {"Track format", gst_structure_get_name(gst_caps_get_structure(caps, 0))}};
+    const auto next = std::find_if(std::next(node), nodes.end(),
+                                   [](const NodeReport& n) { return n.kind != "Queue"; });
+    if (next != nodes.end())
+      out.facts.push_back({"Next node", next->kind});
+    out.actions = {"Select a track in a format the next node accepts or convert the file.",
+                   "VideoInputGroup requires H.264. Set demux_video_pad_index to an H.264 track."};
+    return out;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 namespace {
 
-// Takes ownership of the messages. `pipeline` only feeds the optional dot dump.
+// Takes ownership of the messages. `pipeline` may be null; without it there is no dot dump and no
+// look at the demuxer pads.
 [[noreturn]] void throw_error_messages(std::vector<GstMessage*> messages, GstElement* pipeline,
                                        const std::shared_ptr<DiagCtx>& diag, const char* where) {
+  // drain_bus() can move an error behind later ones; sequence numbers keep the order of creation.
+  std::stable_sort(messages.begin(), messages.end(), [](GstMessage* a, GstMessage* b) {
+    return gst_util_seqnum_compare(GST_MESSAGE_SEQNUM(a), GST_MESSAGE_SEQNUM(b)) < 0;
+  });
   std::optional<NormalizedDiagnostic> primary;
   int primary_priority = -1;
   for (GstMessage* msg : messages) {
@@ -758,7 +813,10 @@ namespace {
     }
     gst_message_unref(msg);
 
-    const int priority = diagnostic_priority(candidate);
+    // A bad file fails the demuxer first; after another failure its error is only a result.
+    const bool result_only =
+        primary.has_value() && candidate.diagnostic_id == "qtdemux.container_unreadable";
+    const int priority = result_only ? 0 : diagnostic_priority(candidate);
     if (!primary.has_value() || priority > primary_priority) {
       primary = std::move(candidate);
       primary_priority = priority;
@@ -768,6 +826,12 @@ namespace {
   maybe_dump_dot(pipeline, std::string(where) + "_error");
 
   NormalizedDiagnostic diagnostic = std::move(*primary);
+  if (diagnostic.diagnostic_id == "gstreamer.unclassified_element_failure") {
+    if (auto track = video_track_link_failure(pipeline, diag, diagnostic.raw)) {
+      track->raw = std::move(diagnostic.raw);
+      diagnostic = std::move(*track);
+    }
+  }
   GraphReport rep = diag ? diag->snapshot_basic() : GraphReport{};
   rep.error_code = diagnostic.error_code;
   rep.repro_note =

@@ -1069,6 +1069,10 @@ foreach(test ${E2E_TESTS})
   endif()
 endforeach()
 
+if (TARGET video_input_source_fps_test)
+  add_dependencies(video_input_source_fps_test prepare_perf_codec_fixtures)
+endif()
+
 # Public EV correctness: one complete scenario matrix per affected kernel.
 foreach(visual_kernel grider_fast track_descriptor track_klt)
   set(visual_test "${visual_kernel}_ev_test")

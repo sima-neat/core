@@ -9,6 +9,7 @@
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/DecodedInputChecks.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/internal/SyncBuild.h"
@@ -152,6 +153,7 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   dec.dec_height = opt.dec_height;
   dec.dec_fps = source_fps;
   dec.num_buffers = opt.num_buffers;
+  internal::require_decoder_output_format(dec, "HttpMjpegDecodedInput");
   nodes.push_back(nodes::SimaDecode(dec));
 
   if (opt.use_videoconvert)
@@ -178,6 +180,12 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   simaai::neat::Graph graph;
   for (auto& node : nodes) {
     graph.add(std::move(node));
+  }
+
+  if (!caps_enabled(opt.output_caps)) {
+    const auto& c = opt.output_caps;
+    internal::warn_disabled_output_caps("HttpMjpegDecodedInput", c.width > 0, c.height > 0,
+                                        c.fps > 0);
   }
   return graph;
 }

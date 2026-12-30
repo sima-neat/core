@@ -30,6 +30,8 @@ namespace simaai::neat::nodes::groups {
  * advertise.
  * @param opt HTTP MJPEG group options (url, framing, decoder, output caps).
  * @return Negotiated downstream caps for this configuration.
+ * @throws NeatError `misconfig.option_out_of_range` when `decoder_raw_output` is true and the
+ * decoder cannot write `out_format`, as the group itself does.
  * @ingroup nodes_groups
  */
 OutputSpec HttpMjpegDecodedInputOutputSpec(const HttpMjpegDecodedInputOptions& opt);
@@ -54,6 +56,8 @@ OutputSpec RtspEncodedInputOutputSpec(const RtspEncodedInputOptions& opt);
  * @brief Project an `RtspDecodedInputOptions` into the `OutputSpec` the fragment will advertise.
  * @param opt RTSP-input group options (url, latency, decoder, output caps).
  * @return Negotiated downstream caps for this configuration.
+ * @throws NeatError `misconfig.option_out_of_range` when `decoder_raw_output` is true and the
+ * decoder cannot write `out_format`, as the group itself does.
  * @ingroup nodes_groups
  */
 OutputSpec RtspDecodedInputOutputSpec(const RtspDecodedInputOptions& opt);

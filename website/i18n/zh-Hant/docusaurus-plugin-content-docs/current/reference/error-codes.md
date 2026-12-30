@@ -19,6 +19,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.caps` 會導致在執行階段發生的 GStreamer 協商錯誤 | `misconfig.media_caps`，或者僅當格式不相容時，會發生 `misconfig.media_format` | 處理媒體程式碼。僅將 `misconfig.caps` 保留用於框架驗證，以驗證 caps 覆寫和相鄰節點合約。|
 | 每個 `gst_parse_launch` 失敗都匹配 `build.parse_launch` | `build.plugin_missing`、`build.property_invalid` 或 `build.pipeline_syntax` | 處理特定的建構錯誤碼。將 `build.parse_launch` 作為未分類的解析器失敗的後備方案。 |
 | 對於傳播的匯流排故障，執行 `runtime.pull` |。根本原因代碼，例如 `misconfig.media_caps`、`io.rtsp_connection_failed` 或 `resource.output_pool_exhausted` |。處理這些根本原因代碼，並保留一個預設分支。`runtime.pull` 仍然是針對沒有特定原因的本地拉取失敗的後備方案。|
+| 建置含有 `RtspDecodedInput` 或 `HttpMjpegDecodedInput` 的圖形，而其 `out_format` 是解碼器無法寫入的格式時的 `misconfig.pipeline_shape` | 建立群組或要求其輸出規格時的 `misconfig.option_out_of_range` | 請在建立群組的位置處理新的代碼。若要在 CPU 上轉換，請設定 `decoder_raw_output=false`。 |
+| 影片檔案不是可讀取的 MP4 或 MOV，或所選的軌不適用於下一個節點時的 `runtime.element_failed` | `misconfig.media_format` | 請針對不支援的檔案處理媒體代碼。保留 `runtime.element_failed`，作為沒有更具體原因之失敗的後備代碼。 |
 
 `Run::push` 和 `Run::try_push` 明確拒絕提交時，現在會擲出 `NeatError`。
 輸入缺失或數量錯誤時使用 `misconfig.input_shape`，輸入端點缺失或不明確時使用
@@ -108,7 +110,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.runtime_abi_mismatch` | Neat 和已安裝的執行階段外掛程式使用不相容的 ABI。| 請安裝相符的 Neat Library 和執行階段外掛程式版本。|
 | `misconfig.graph_element_name` | 自訂片段包含一個無法指定穩定節點名稱的元素。| 請為自訂元素指定穩定且獨一無二的名稱。|
 | `misconfig.media_caps` | 已連接的 GStreamer 階段需要不相容的媒體參數。| 請調整這些階段，或插入所需的轉換、縮放或幀率轉換節點。|
-| `misconfig.media_format` | 連接的階段需要不相容的媒體格式。| 請設定一個通用的格式，或新增明確的格式轉換。|
+| `misconfig.media_format` | 連接的階段需要不相容的媒體格式，或影片檔案的容器或視訊軌不受支援。| 請設定一個通用的格式、新增明確的格式轉換，或使用受支援的檔案。|
 | `misconfig.input_capacity` | 來源影像超過已設定的預處理輸入容量。| 請增加 `input_max_width` 和 `input_max_height`，或在模型階段之前縮放來源影像。|
 | `misconfig.tensor_dtype_missing` | 張量合約缺少其資料類型或格式。| 在上游張量合約中宣告一個受支援的資料類型。|
 | `misconfig.option_out_of_range` | 模型、前處理或節點選項值不受支援。 | 使用診斷訊息指出的支援值或範圍。 |

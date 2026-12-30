@@ -19,6 +19,8 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 런타임 GStreamer 협상 오류, 또는 `misconfig.caps` 또는 `misconfig.media_format` (형식만 호환되지 않는 경우)에 대한 미디어 코드 처리 | `misconfig.media_caps` | 캡 오버라이드 및 인접 노드 계약의 프레임워크 검증에 대해서만 `misconfig.caps`를 유지합니다. |
 | 모든 `gst_parse_launch` 실패, 즉 `build.plugin_missing`, `build.property_invalid` 또는 `build.pipeline_syntax` 오류에 대해 `build.parse_launch`를 사용합니다. | 특정 빌드 코드를 처리합니다. 분류되지 않은 파서 오류의 경우 `build.parse_launch`를 기본값으로 사용합니다. | |
 | 전파된 버스 오류에 대한 `runtime.pull` | 근본 원인 코드(예: `misconfig.media_caps`, `io.rtsp_connection_failed` 또는 `resource.output_pool_exhausted`) | 근본 원인 코드를 처리하고 기본 분기를 유지합니다. `runtime.pull`은 특정 원인이 없는 로컬 풀 오류에 대한 대체 방법으로 유지됩니다. |
+| 디코더가 기록할 수 없는 `out_format`을 지정한 `RtspDecodedInput` 또는 `HttpMjpegDecodedInput`이 있는 그래프를 빌드할 때의 `misconfig.pipeline_shape` | 그룹을 생성하거나 출력 사양을 요청할 때의 `misconfig.option_out_of_range` | 그룹을 생성하는 위치에서 새 코드를 처리하세요. CPU에서 변환하려면 `decoder_raw_output=false`로 설정하세요. |
+| 읽을 수 있는 MP4 또는 MOV가 아니거나 선택한 트랙이 다음 노드에 맞지 않는 비디오 파일에 대한 `runtime.element_failed` | `misconfig.media_format` | 지원되지 않는 파일에 대해서는 미디어 코드를 처리하세요. 더 구체적인 원인이 없는 실패를 위한 대체 코드로 `runtime.element_failed`를 유지하세요. |
 
 `Run::push`와 `Run::try_push`에서 입력 제출을 명시적으로 거부하면 이제 `NeatError`가 발생합니다.
 입력이 없거나 개수가 잘못된 경우 `misconfig.input_shape`를, 입력 경계가 없거나 모호한 경우
@@ -110,7 +112,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 | `misconfig.runtime_abi_mismatch` | Neat과 설치된 런타임 플러그인이 호환되지 않는 ABI를 사용합니다. | 호환되는 Neat Library 및 런타임 플러그인 버전을 설치하십시오. |
 | `misconfig.graph_element_name` | 사용자 정의 조각에 안정적인 노드 이름을 할당할 수 없는 요소가 포함되어 있습니다. | 사용자 정의 요소에 안정적이고 고유한 이름을 지정하십시오. |
 | `misconfig.media_caps` | 연결된 GStreamer 단계는 호환되지 않는 미디어 캡을 요구합니다. | 단계를 조정하거나 필요한 변환, 크기 조정 또는 비율 변환 노드를 삽입하십시오. |
-| `misconfig.media_format` | 연결된 스테이지에서 호환되지 않는 미디어 형식이 필요합니다. | 공통 형식을 구성하거나 명시적인 형식 변환을 추가하십시오. |
+| `misconfig.media_format` | 연결된 스테이지에서 호환되지 않는 미디어 형식이 필요하거나, 비디오 파일의 컨테이너 또는 트랙이 지원되지 않습니다. | 공통 형식을 구성하거나, 명시적인 형식 변환을 추가하거나, 지원되는 파일을 사용하십시오. |
 | `misconfig.input_capacity` | 원본 이미지가 구성된 전처리 입력 용량을 초과합니다. | `input_max_width` 및 `input_max_height` 값을 늘리거나, 모델 단계 전에 원본 이미지의 크기를 조정하십시오. |
 | `misconfig.tensor_dtype_missing` | 텐서 계약에서 데이터 유형 또는 형식이 누락되었습니다. | 상위 텐서 계약에서 지원되는 데이터 유형을 선언하십시오. |
 | `misconfig.option_out_of_range` | 모델, 전처리 또는 노드 옵션 값이 지원되지 않습니다. | 진단에서 안내하는 지원 값 또는 범위를 사용하십시오. |

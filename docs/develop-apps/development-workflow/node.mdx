@@ -38,7 +38,7 @@ Think of a group as a reusable mini-graph: a named bundle of nodes with a clear 
 
 Examples:
 
-- `VideoInputGroup(...)`: file/video source + decode path.
+- `VideoInputGroup(...)`: MP4/MOV file with an H.264 video track + decode path.
 - `RtspDecodedInput(...)`: RTSP source + decode path.
 - model route fragments: preprocess + inference + decode/postprocess around a compiled model.
 
@@ -82,7 +82,7 @@ Use this map before you open the full API reference.
 | --- | --- | --- |
 | App pushes tensors, images, or samples | `nodes::Input("name", options)` | `pyneat.nodes.input("name", options)` |
 | App pulls a full sample | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
-| Read frames from a file | `nodes::FileInput(...)` plus decode nodes, or `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` plus decode nodes, or `pyneat.groups.video_input(...)` |
+| Read frames from a file (`VideoInputGroup`: H.264 in MP4 or MOV) | `nodes::FileInput(...)` plus decode nodes, or `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` plus decode nodes, or `pyneat.groups.video_input(...)` |
 | Stream a still image with `run_rtsp()` | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
 | Read a MIPI/libcamera camera | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
 | Read a USB (UVC) MJPEG camera | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
@@ -94,7 +94,7 @@ Use this map before you open the full API reference.
 | Decode MJPEG camera frames (4:2:0 or 4:2:2) | `usb_camera_info(...).decoded_format` as the `nodes::SimaDecode(...)` `out_format`, model input format to match | `pyneat.usb_camera_info(...).decoded_format` as the `pyneat.nodes.sima_decode(...)` `out_format`, model input format to match |
 | Scale or rate-limit video | `nodes::VideoScale()`, `VideoRate()`, `ImageFreeze()` | `pyneat.nodes.video_scale()`, `video_rate()`, `image_freeze()` |
 | Build a reusable image input path | `nodes::groups::ImageInputGroup(...)` | `pyneat.groups.image_input(...)` |
-| Build a reusable video input path | `nodes::groups::VideoInputGroup(...)` | `pyneat.groups.video_input(...)` |
+| Build a reusable video file input path (H.264 in MP4 or MOV) | `nodes::groups::VideoInputGroup(...)` | `pyneat.groups.video_input(...)` |
 | Send video out | `nodes::groups::VideoSender(...)` or H.264/UDP output helpers | `pyneat.groups.video_sender(...)` or H.264/UDP output helpers |
 | Send metadata out | `MetadataSender` | `pyneat.MetadataSender` |
 | Render detections | `nodes::SimaRender(...)` | `pyneat.nodes.sima_render(...)` |
@@ -264,7 +264,8 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTabs>
 
 For `HttpMjpegDecodedInput(...)` and `RtspDecodedInput(...)` with MJPEG, keep
-`decoder_raw_output` enabled (the default). Set `out_format` to `NV12` (default) for 4:2:0
+`decoder_raw_output` enabled (the default) unless you want RGB or BGR frames
+from a 4:2:0 source; then set it to `false`. Otherwise, set `out_format` to `NV12` (default) for 4:2:0
 or `NV16` for 4:2:2. `I420` uses conversion and works with either.
 For 4:2:2, both `NV16` and `I420` require the sampling factors Y=2x1, Cb=1x1 and Cr=1x1.
 The native decoder does not support other 4:2:2 layouts or 4:4:4; configure the source to send
@@ -367,7 +368,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Need | Group | Key fields to set first | Common follow-up fields |
 | --- | --- | --- | --- |
 | Still image fixture | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` with `fps`, `imagefreeze_num_buffers`, `output_caps` |
-| Video file | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
+| Video file (H.264 in MP4 or MOV) | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode`, `source_fps` |
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |
@@ -378,6 +379,14 @@ Use source-owned groups when the graph should read media by itself. Build those 
 :::note
 A still image keeps the chroma grid of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even width, and RGB, BGR and GRAY8 keep any size. When `output_caps` leaves a needed dimension unset, sets the format to `Auto` or is off, `ImageInputGroup` resizes the decoded image once, before repeating it, so a 640x427 photo can arrive as 640x426. Use the size of the delivered frame for coordinates and saved frames. A positive odd `output_caps.width` or `output_caps.height` that the format does not allow raises `misconfig.caps` when the group is built. When `use_videoconvert` is on and no format is fixed, the group delivers only NV12, I420, NV16, YUYV, RGB, BGR or GRAY8. For another format, such as RGBA from a PNG, set `use_videoconvert` to `false` and convert after the group, for example with `videoconvert` in a custom node.
 :::
+
+:::note
+`RtspDecodedInput` and `HttpMjpegDecodedInput` apply `output_caps` only when `output_caps.enable` is `true`. When it is `false`, the group prints a warning for a width, height or frame rate that is set but not used. RTSP MJPEG can still use these values as decoder settings. `ImageInputGroup` and `VideoInputGroup` also apply `output_caps` when its width, height or frame rate is positive.
+
+These two live groups deliver the formats that the decoder writes: `NV12`, `I420`, and `NV16` for 4:2:2 MJPEG. To receive `RGB` or `BGR`, set `out_format` to that format and `decoder_raw_output` to `false`. The CPU then converts the frames into system memory. With `decoder_raw_output` left at `true`, creating the group raises `misconfig.option_out_of_range`. `VideoInputGroup` needs no such setting: it converts when `out_format` asks for it.
+:::
+
+`VideoInputGroup` reads MP4 and MOV files and decodes the selected video track, which must be H.264. Convert other containers and codecs first.
 
 An MP4 can declare no frame rate (`framerate=0/1`), for example a variable-rate recording, and the decoder refuses it. Set `source_fps` on `VideoInputGroupOptions` to the file's nominal rate, for example `30` for a recording made at 30 fps. A rate declared in the file wins, and frame timestamps are kept. `output_caps.fps` does not help here: it applies after the decoder, which has already refused the stream. A saved graph keeps neither this setting nor the file source role, so after loading, rebuild the group from its options, as for the RTSP groups.
 

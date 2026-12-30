@@ -1631,6 +1631,14 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
         "for automatic detection or set it to the server's boundary."};
     return out;
   }
+  if (raw.factory_name == "qtdemux" && raw.domain_name == "gst-stream-error-quark" &&
+      raw.code == GST_STREAM_ERROR_DEMUX) {
+    auto out = base(std::move(raw), error_codes::kMediaFormat, "qtdemux.container_unreadable",
+                    "The MP4/MOV demuxer could not read the input.");
+    out.actions = {"Use an intact MP4 or MOV file. The container may be unsupported or damaged.",
+                   "VideoInputGroup reads H.264 from MP4 and MOV files."};
+    return out;
+  }
   if (raw.factory_name == "rtspsrc" &&
       (contains_ci(text, "failed to connect") || contains_ci(text, "could not open resource"))) {
     return rtsp_connection_failed(std::move(raw));

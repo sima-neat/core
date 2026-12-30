@@ -3,10 +3,10 @@
  * @ingroup nodes_groups
  * @brief `VideoInputGroup` — file source plus demux plus H.264 parse plus hardware decode.
  *
- * The "feed me a video file" preset: opens a media file, demuxes it, picks the video
+ * The "feed me a video file" preset: opens an MP4 or MOV file, demuxes it, picks the video
  * pad, runs the H.264 parser, and decodes the bitstream with the SiMa hardware
  * decoder. Typical placement: very first Graph in a Graph that should run
- * against a recorded `.mp4` (or similar) video file.
+ * against a recorded video file. The selected track must be H.264.
  *
  * @see RtspDecodedInput
  * @see ImageInputGroup
@@ -32,7 +32,7 @@ namespace simaai::neat::nodes::groups {
  * @ingroup nodes_groups
  */
 struct VideoInputGroupOptions {
-  std::string path;              ///< Filesystem path to the video file to read.
+  std::string path;              ///< Filesystem path to the MP4 or MOV file to read.
   int demux_video_pad_index = 0; ///< Index of the demuxed video pad to follow.
   bool insert_queue = true;      ///< Insert a queue between demux and the parser.
   /// If true, omit the group's queues. It does not pace output in real time; use
@@ -42,15 +42,18 @@ struct VideoInputGroupOptions {
   int parse_config_interval = 1; ///< H.264 parser SPS/PPS repeat interval (seconds).
   bool parse_enforce_au = true;  ///< Have the parser align output on access-unit boundaries.
 
-  int sima_allocator_type = 2;             ///< SiMa allocator type for decoder output buffers.
-  FormatSpec out_format = FormatTag::NV12; ///< Pixel format produced by the decoder.
+  int sima_allocator_type = 2; ///< SiMa allocator type for decoder output buffers.
+  /// Pixel format of the decoded frames. The decoder writes NV12 and I420; for another raw video
+  /// format the group converts on the CPU, in system memory.
+  FormatSpec out_format = FormatTag::NV12;
 
   bool use_videoconvert = false; ///< Insert `videoconvert` after decode for format adaptation.
   bool use_videoscale = false;   ///< Insert `videoscale` after decode for resolution adaptation.
 
-  /// Optional explicit output caps applied at the group's tail.
+  /// Optional explicit output caps applied at the group's tail when `enable` is true or when
+  /// `width`, `height` or `fps` is positive.
   struct OutputCaps {
-    bool enable = false;                 ///< If false, no caps filter is inserted.
+    bool enable = false;                 ///< Apply the caps even if no size or rate is set.
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
     int width = -1;                      ///< Output width (-1 = leave unspecified).
     int height = -1;                     ///< Output height (-1 = leave unspecified).
@@ -72,7 +75,7 @@ struct VideoInputGroupOptions {
 /**
  * @brief Build the video-file input Graph: file source, demux, H.264 parse, hardware decode.
  *
- * Typical chain: `FileInput` -> `decodebin`/demuxer -> `H264Parse` -> SiMa hardware
+ * Typical chain: `FileInput` -> `VideoTrackSelect` -> `H264Parse` -> SiMa hardware
  * H.264 decoder -> optional `videoconvert` / `videoscale`. Use this as the head of
  * a Graph that runs against a recorded video file.
  *

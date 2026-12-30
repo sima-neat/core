@@ -631,6 +631,43 @@ void check_decoded_source_fps_and_videorate() {
                      "RtspDecodedInput: output_caps.fps conflicts with video_rate_fps");
 }
 
+// A native request keeps the decoder's own output; decoder_raw_output=false converts it on the CPU.
+void check_decoded_output_formats() {
+  using namespace simaai::neat;
+  if (!element_exists("neatdecoder")) {
+    std::cout << "[INFO] decoded output formats: neatdecoder not available\n";
+    return;
+  }
+  struct Request {
+    nodes::groups::RtspCodec codec;
+    FormatTag format;
+    bool raw;
+    const char* decoder;
+  };
+  using nodes::groups::RtspCodec;
+  for (const auto& request : {
+           Request{RtspCodec::H264, FormatTag::NV12, true, "dec-fmt=NV12"},
+           Request{RtspCodec::H264, FormatTag::I420, true, "zero-copy-output=false"},
+           Request{RtspCodec::MJPEG, FormatTag::NV16, true, "dec-fmt=NV16"},
+           Request{RtspCodec::H264, FormatTag::NV12, false, "dec-fmt=NV12"},
+           Request{RtspCodec::H265, FormatTag::RGB, false, "zero-copy-output=true"},
+           Request{RtspCodec::MJPEG, FormatTag::BGR, false, "zero-copy-output=true"},
+       }) {
+    nodes::groups::RtspDecodedInputOptions opt;
+    opt.url = "rtsp://example.local/video";
+    opt.codec = request.codec;
+    opt.out_format = request.format;
+    opt.decoder_raw_output = request.raw;
+    const std::string backend = nodes::groups::RtspDecodedInput(opt).describe_backend(false);
+    require_contains(backend, request.decoder, "decoder properties for the requested format");
+    const std::string converted = "video/x-raw(memory:SystemMemory),format=" + opt.out_format.str();
+    if (request.raw)
+      require_not_contains(backend, "videoconvert", "a native request must not convert");
+    else
+      require_contains(backend, converted, "decoder_raw_output=false must convert on the CPU");
+  }
+}
+
 void check_decoded_mjpeg_output_caps_decoder_fallback() {
   simaai::neat::nodes::groups::RtspDecodedInputOptions opt;
   opt.url = "rtsp://example.local/mjpeg";
@@ -1050,6 +1087,7 @@ int main() {
     check_decoded_h265_group();
     check_decoded_mjpeg_group();
     check_decoded_source_fps_and_videorate();
+    check_decoded_output_formats();
     check_decoded_mjpeg_output_caps_decoder_fallback();
     check_mjpeg_sdp_fps_matches_selected_payload();
     check_sdp_handler_outlives_fixup();
