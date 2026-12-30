@@ -2622,7 +2622,10 @@ NB_MODULE(_pyneat_core, m) {
       "  list[Tensor] - one [num_detections, 6] float32 tensor per input.\n\n"
       "Raises:\n"
       "  TypeError: an input tensor is not BBOX-format.\n"
-      "  RuntimeError: strict=True and a payload is malformed.",
+      "  RuntimeError: strict=True and a payload is malformed.\n"
+      "  ValueError: a masks V1 or masks-pose V1 payload has an invalid header or size, or a\n"
+      "    BBOX_OBB_V1 payload is untagged or tagged BBOX (use decode_obb); with or without\n"
+      "    strict.",
       "bbox_tensors"_a, nb::kw_only(), "clamp_to"_a = nb::none(), "top_k"_a = nb::none(),
       "strict"_a = false);
 
@@ -2733,7 +2736,8 @@ NB_MODULE(_pyneat_core, m) {
       "  list[SegmentationDecodeTensors] - one result per input tensor.\n\n"
       "Raises:\n"
       "  TypeError: an input tensor is not segmentation/BBOX-compatible.\n"
-      "  RuntimeError: strict=True and a payload is malformed.",
+      "  RuntimeError: strict=True and a payload is malformed.\n"
+      "  ValueError: a masks V1 payload has an invalid header or size, with or without strict.",
       "segmentation_tensors"_a, nb::kw_only(), "clamp_to"_a = nb::none(), "top_k"_a = nb::none(),
       "strict"_a = false);
 
@@ -2781,7 +2785,9 @@ NB_MODULE(_pyneat_core, m) {
       "  list[SegmentationPoseDecodeTensors] - one result per input tensor.\n\n"
       "Raises:\n"
       "  TypeError: an input tensor is not segmentation-pose/BBOX-compatible.\n"
-      "  RuntimeError: strict=True and a payload is malformed.",
+      "  RuntimeError: strict=True and a payload is malformed.\n"
+      "  ValueError: a masks-pose V1 payload has an invalid header or size, with or without\n"
+      "    strict.",
       "tensors"_a, nb::kw_only(), "clamp_to"_a = nb::none(), "top_k"_a = nb::none(),
       "strict"_a = false);
 
