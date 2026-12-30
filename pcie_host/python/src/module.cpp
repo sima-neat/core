@@ -10,6 +10,8 @@
 #include <simaai/neat/pcie/genai/GenAIModel.h>
 #include <nanobind/stl/filesystem.h>
 
+#include "Gil.h"
+
 #include <Python.h>
 
 #include <cstdint>
@@ -22,26 +24,11 @@
 
 namespace nb = nanobind;
 using namespace nb::literals;
+using simaai::neat::python_internal::PythonObjectHolder;
+using simaai::neat::python_internal::ReleaseGil;
 namespace pcie = simaai::neat::pcie;
 
 namespace {
-
-struct PythonObjectHolder {
-  explicit PythonObjectHolder(PyObject* object) : object(object) {
-    Py_XINCREF(object);
-  }
-
-  ~PythonObjectHolder() {
-    if (!object) {
-      return;
-    }
-    PyGILState_STATE state = PyGILState_Ensure();
-    Py_DECREF(object);
-    PyGILState_Release(state);
-  }
-
-  PyObject* object = nullptr;
-};
 
 std::size_t dtype_bytes(const pcie::TensorDType dtype) {
   switch (dtype) {
@@ -478,7 +465,7 @@ void bind_genai(nb::module_& parent) {
       .def_ro("avg_logprob", &g::TokenSample::avg_logprob)
       .def_prop_ro("tool_calls", [](const g::TokenSample& r) { return genai_json(r.tool_calls); });
   nb::class_<g::GenerationStream>(m, "GenerationStream")
-      .def("next", &g::GenerationStream::next, nb::call_guard<nb::gil_scoped_release>())
+      .def("next", &g::GenerationStream::next, nb::call_guard<ReleaseGil>())
       .def("cancel", &g::GenerationStream::cancel)
       .def(
           "__iter__", [](g::GenerationStream& s) -> g::GenerationStream& { return s; },
@@ -486,7 +473,7 @@ void bind_genai(nb::module_& parent) {
       .def("__next__", [](g::GenerationStream& s) {
         std::optional<g::TokenSample> sample;
         {
-          nb::gil_scoped_release release;
+          ReleaseGil release;
           sample = s.next();
         }
         if (!sample)
@@ -495,22 +482,22 @@ void bind_genai(nb::module_& parent) {
       });
   nb::class_<g::GenAIModel>(m, "GenAIModel")
       .def(nb::init<std::string, g::ConnectionOptions>(), "model"_a,
-           "connection"_a = g::ConnectionOptions{}, nb::call_guard<nb::gil_scoped_release>())
+           "connection"_a = g::ConnectionOptions{}, nb::call_guard<ReleaseGil>())
       .def("task", &g::GenAIModel::task)
       .def("accepts_text", &g::GenAIModel::accepts_text)
       .def("accepts_image", &g::GenAIModel::accepts_image)
       .def("accepts_audio", &g::GenAIModel::accepts_audio)
       .def("model_id", &g::GenAIModel::model_id)
-      .def("run", &g::GenAIModel::run, nb::call_guard<nb::gil_scoped_release>())
-      .def("stream", &g::GenAIModel::stream, nb::call_guard<nb::gil_scoped_release>())
-      .def("close", &g::GenAIModel::close, nb::call_guard<nb::gil_scoped_release>())
+      .def("run", &g::GenAIModel::run, nb::call_guard<ReleaseGil>())
+      .def("stream", &g::GenAIModel::stream, nb::call_guard<ReleaseGil>())
+      .def("close", &g::GenAIModel::close, nb::call_guard<ReleaseGil>())
       .def(
           "__enter__", [](g::GenAIModel& m) -> g::GenAIModel& { return m; },
           nb::rv_policy::reference_internal)
       .def(
           "__exit__",
           [](g::GenAIModel& m, nb::handle, nb::handle, nb::handle) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             m.close();
             return false;
           },
@@ -728,34 +715,34 @@ NB_MODULE(_pyneatpcie_core, m) {
            "options"_a = pcie::ModelOptions{}, "connection"_a = pcie::ConnectionOptions{})
       .def("info",
            [](pcie::Model& model) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              return model.info();
            })
       .def("input_specs",
            [](pcie::Model& model) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              return model.input_specs();
            })
       .def("output_specs",
            [](pcie::Model& model) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              return model.output_specs();
            })
       .def(
           "build",
           [](pcie::Model& model, const int readiness_timeout_ms) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             model.build(readiness_timeout_ms);
           },
           "readiness_timeout_ms"_a = 180000)
       .def("running",
            [](pcie::Model& model) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              return model.running();
            })
       .def("close",
            [](pcie::Model& model) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              model.close();
            })
       .def(
@@ -764,7 +751,7 @@ NB_MODULE(_pyneatpcie_core, m) {
       .def(
           "__exit__",
           [](pcie::Model& model, nb::handle, nb::handle, nb::handle) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             model.close();
             return false;
           },
@@ -773,7 +760,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           "push",
           [](pcie::Model& model, nb::object tensors) {
             pcie::TensorList list = tensor_list_from_python(tensors);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return model.push(list);
           },
           "tensors"_a)
@@ -781,7 +768,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           "push_numpy",
           [](pcie::Model& model, nb::object arrays) {
             pcie::TensorList list = tensor_list_from_python(arrays);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return model.push(list);
           },
           "arrays"_a)
@@ -790,7 +777,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           [](pcie::Model& model, const int timeout_ms) {
             std::optional<pcie::TensorList> result;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               result = model.pull(timeout_ms);
             }
             return optional_tensors_to_python(std::move(result));
@@ -800,7 +787,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           "run",
           [](pcie::Model& model, nb::object tensors, const int timeout_ms) {
             pcie::TensorList list = tensor_list_from_python(tensors);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return model.run(list, timeout_ms);
           },
           "tensors"_a, "timeout_ms"_a = -1)
@@ -810,7 +797,7 @@ NB_MODULE(_pyneatpcie_core, m) {
             pcie::TensorList list = tensor_list_from_python(arrays);
             pcie::TensorList result;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               result = model.run(list, timeout_ms);
             }
             return tensors_to_numpy_list(result);
@@ -823,7 +810,7 @@ NB_MODULE(_pyneatpcie_core, m) {
             pcie::TensorList list = tensor_list_from_python(image, format, "input_image");
             pcie::TensorList result;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               result = model.run(list, timeout_ms);
             }
             return result;
@@ -836,7 +823,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           "load",
           [](pcie::Runtime& runtime, std::string model_path, pcie::ModelOptions options,
              const int readiness_timeout_ms) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return runtime.load(std::move(model_path), std::move(options), readiness_timeout_ms);
           },
           "model_path"_a, "options"_a = pcie::ModelOptions{}, "readiness_timeout_ms"_a = 180000)
@@ -844,7 +831,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           "load_models",
           [](pcie::Runtime& runtime, const std::vector<pcie::ModelConfig>& models,
              const int readiness_timeout_ms) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return runtime.load_models(models, readiness_timeout_ms);
           },
           "models"_a, "readiness_timeout_ms"_a = 180000)
@@ -853,7 +840,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           [](pcie::Runtime& runtime, const pcie::ModelId model_id, const pcie::RequestId request_id,
              nb::object tensors) {
             pcie::TensorList list = tensor_list_from_python(tensors);
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             return runtime.try_enqueue(model_id, request_id, list);
           },
           "model_id"_a, "request_id"_a, "tensors"_a)
@@ -862,7 +849,7 @@ NB_MODULE(_pyneatpcie_core, m) {
           [](pcie::Runtime& runtime, const int timeout_ms) {
             std::optional<pcie::Completion> result;
             {
-              nb::gil_scoped_release release;
+              ReleaseGil release;
               result = runtime.retrieve(timeout_ms);
             }
             return result;
@@ -871,13 +858,13 @@ NB_MODULE(_pyneatpcie_core, m) {
       .def(
           "unload",
           [](pcie::Runtime& runtime, const pcie::ModelId model_id, const int drain_timeout_ms) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             runtime.unload(model_id, drain_timeout_ms);
           },
           "model_id"_a, "drain_timeout_ms"_a = 30000)
       .def("close",
            [](pcie::Runtime& runtime) {
-             nb::gil_scoped_release release;
+             ReleaseGil release;
              runtime.close();
            })
       .def(
@@ -886,7 +873,7 @@ NB_MODULE(_pyneatpcie_core, m) {
       .def(
           "__exit__",
           [](pcie::Runtime& runtime, nb::handle, nb::handle, nb::handle) {
-            nb::gil_scoped_release release;
+            ReleaseGil release;
             runtime.close();
             return false;
           },

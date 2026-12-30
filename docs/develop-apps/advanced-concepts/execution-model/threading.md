@@ -68,6 +68,8 @@ Use the shutdown primitive that matches intent:
 
 `stop()` is the cancellation path. After cancellation, in-flight pulls unblock and pushes should stop. Do not keep pushing into a run that is closing.
 
+**When a Python program ends.** Stop your runs and join your threads before the program ends. A thread that is still inside a PyNeat call when Python exits stays blocked there until the process ends: the code after the call, including `finally` blocks, does not run. Anything that waits for that thread without a time limit while Python exits also waits forever, and the process does not end. This can be your own code, such as a `__del__` method that joins the thread, or, rarely, closing a run, or a PCIe host runtime or GenAI model, while Python exits. One case is not covered: if Python exits while PyNeat is running a method of an object you passed in, such as `__dlpack__` in `Tensor.from_dlpack()`, the program can still crash.
+
 ## Throughput thread shape
 
 For app-pushed live or high-throughput graphs, start with two application threads:

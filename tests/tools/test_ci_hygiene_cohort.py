@@ -190,6 +190,9 @@ def test_hygiene_checks_every_commit_of_a_topic_branch(tmp_path, ref_type, ref_n
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text((ROOT / name).read_text())
         (tmp_path / name).chmod(0o755)
+    for name in BINDINGS:
+        (tmp_path / name).parent.mkdir(parents=True)
+        (tmp_path / name).write_text('')
     for name in ('check_internal_headers.sh', 'check_format.sh', 'check_cmake_format.sh', 'run_cpp_tidy.sh'):
         (tmp_path / 'scripts' / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
         (tmp_path / 'scripts' / name).chmod(0o755)
@@ -219,6 +222,50 @@ def test_hygiene_checks_every_commit_of_a_topic_branch(tmp_path, ref_type, ref_n
         assert '[include-hygiene] OK (1 files)' in result.stdout
         checkers.append('run_cpp_tidy.sh --changed-only')
     assert calls.read_text().splitlines() == checkers
+
+
+BINDINGS = ('python/src/module.cpp', 'pcie_host/python/src/module.cpp')
+
+
+def run_gil_gate(tmp_path, sources):
+    """The real hygiene script, with its other checkers replaced."""
+    script = tmp_path / 'scripts/ci/run_code_hygiene.sh'
+    script.parent.mkdir(parents=True)
+    script.write_text((ROOT / 'scripts/ci/run_code_hygiene.sh').read_text())
+    for name in ('check_internal_headers.sh', 'check_format.sh', 'check_cmake_format.sh',
+                 'check_duplicate_includes.sh', 'run_cpp_tidy.sh'):
+        (tmp_path / 'scripts' / name).write_text('#!/bin/sh\n')
+        (tmp_path / 'scripts' / name).chmod(0o755)
+    for name, text in sources.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    return subprocess.run(['/bin/bash', str(script)], cwd=tmp_path, text=True, capture_output=True)
+
+
+@pytest.mark.parametrize('binding', (*BINDINGS, 'python/src/added.cpp'))
+@pytest.mark.parametrize(('line', 'allowed'), [
+    ('ReleaseGil release;', True), ('m.def("f", &f, nb::call_guard<ReleaseGil>());', True),
+    ('AcquireGil gil;', True), ('nb::gil_scoped_release release;', False),
+    ('m.def("f", &f, nb::call_guard<nb::gil_scoped_release>());', False),
+    ('nanobind::gil_scoped_acquire gil;', False), ('auto* state = PyEval_SaveThread();', False),
+    ('PyEval_RestoreThread(state);', False), ('PyEval_AcquireThread(state);', False),
+    ('auto state = PyGILState_Ensure();', False), ('PyGILState_Release(state);', False),
+    ('Py_BEGIN_ALLOW_THREADS', False),
+])
+def test_hygiene_keeps_binding_gil_use_in_gil_h(tmp_path, binding, line, allowed):
+    result = run_gil_gate(tmp_path, {**dict.fromkeys(BINDINGS, ''), binding: line + '\n'})
+    if allowed:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert f'{binding}:1:' in result.stdout
+        assert 'shared/python/Gil.h' in result.stderr
+
+
+def test_hygiene_fails_when_a_binding_directory_is_missing(tmp_path):
+    result = run_gil_gate(tmp_path, {BINDINGS[0]: ''})
+    assert result.returncode == 1
+    assert 'pcie_host/python/src' in result.stderr
 
 
 @pytest.mark.parametrize('profile', ['ready', 'broken-headers-root', 'missing-tool-unprivileged', 'missing-native-module-root', 'apt-failure', 'preinstalled-required'])

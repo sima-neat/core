@@ -52,6 +52,10 @@ SiMa.ai Neat Library 的版本資訊。
 - 每筆回報都帶有被丟棄輸入的種類、`frame_id`、`stream_id` 和 `port_name`。輸入格式變更期間丟棄的輸入，其回報不再將每個輸入標示為 `TensorSet`。張量清單沒有影格 ID，因此回報 `-1`；若要識別每個被丟棄的輸入，請推送具有不同 `frame_id` 值的樣本。
 - 回呼擲出的例外會記錄到日誌，不再停止 Run；在 PyNeat 中會交給 `sys.unraisablehook`。回呼的執行位置請參閱[執行緒模型](/develop-apps/advanced-concepts/threading)。
 
+### Python 程式結束 {#v070-python-exit}
+
+- 當另一個執行緒仍在 PyNeat 或 PyNeatPCIe 呼叫中時，Python 程式結束不再以 `terminate called without an active exception` 和結束狀態 134 異常終止。該執行緒會一直阻塞到行程結束，因此在 Python 結束期間等待它的程式碼會永遠等待。如果 Python 結束時 PyNeat 正在執行您傳入之物件的方法，例如 `__dlpack__`，程式仍可能當機。請參閱[執行緒模型](/develop-apps/advanced-concepts/threading)。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

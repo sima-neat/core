@@ -52,6 +52,10 @@ Release notes for the SiMa.ai Neat Library.
 - Each report carries the dropped input's kind, `frame_id`, `stream_id` and `port_name`. Reports for inputs discarded during an input-format change no longer label every input `TensorSet`. A tensor list has no frame ID and reports `-1`; to identify each dropped input, push samples with distinct `frame_id` values.
 - An exception from the callback is logged and no longer stops the run; in PyNeat it goes to `sys.unraisablehook`. See [Threading Model](/develop-apps/advanced-concepts/threading) for where the callback runs.
 
+### Python program exit {#v070-python-exit}
+
+- A Python program that ends while another thread is inside a PyNeat or PyNeatPCIe call no longer aborts with `terminate called without an active exception` and exit status 134. That thread stays blocked until the process ends, so code that waits for it while Python exits waits forever. The program can still crash if Python exits while PyNeat is running a method of an object you passed in, such as `__dlpack__`. See [Threading Model](/develop-apps/advanced-concepts/threading).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

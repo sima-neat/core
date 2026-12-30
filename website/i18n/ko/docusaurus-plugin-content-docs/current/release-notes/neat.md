@@ -52,6 +52,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - 각 보고에는 폐기된 입력의 종류, `frame_id`, `stream_id`, `port_name`이 포함됩니다. 입력 형식 변경 중 폐기된 입력에 대한 보고는 더 이상 모든 입력을 `TensorSet`으로 표시하지 않습니다. 텐서 목록에는 프레임 ID가 없으므로 `-1`을 보고합니다. 폐기된 각 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오.
 - 콜백에서 발생한 예외는 로그에 기록되며 더 이상 Run을 중지하지 않습니다. PyNeat에서는 `sys.unraisablehook`으로 전달됩니다. 콜백이 실행되는 위치는 [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
 
+### Python 프로그램 종료 {#v070-python-exit}
+
+- 다른 스레드가 PyNeat 또는 PyNeatPCIe 호출 안에 있는 동안 Python 프로그램이 종료되어도 더 이상 `terminate called without an active exception` 메시지와 종료 상태 134로 비정상 종료되지 않습니다. 해당 스레드는 프로세스가 끝날 때까지 차단된 상태로 남으므로, Python이 종료되는 동안 그 스레드를 기다리는 코드는 영원히 대기합니다. 다만 `__dlpack__`처럼 전달받은 객체의 메서드를 PyNeat가 실행하는 동안 Python이 종료되면 프로그램이 여전히 비정상 종료될 수 있습니다. [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

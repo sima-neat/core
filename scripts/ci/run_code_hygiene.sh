@@ -59,6 +59,17 @@ fi
 echo "[code-hygiene] checking internal header boundaries"
 ./scripts/check_internal_headers.sh
 
+echo "[code-hygiene] checking Python binding GIL guards"
+stock_gil_use='(nb|nanobind)::gil_scoped_(release|acquire)|Py_(BEGIN|END)_ALLOW_THREADS'
+stock_gil_use+='|PyEval_(Save|Restore|Acquire|Release)Thread|PyGILState_(Ensure|Release)'
+status=0
+grep -rnE "${stock_gil_use}" python/src pcie_host/python/src || status=$?
+# Only "no match" passes: a match and a grep error, such as a missing directory, both fail.
+if [[ "${status}" -ne 1 ]]; then
+  echo "[error] Python bindings must release and take the GIL with the guards of shared/python/Gil.h" >&2
+  exit 1
+fi
+
 echo "[code-hygiene] checking C/C++ formatting"
 ./scripts/check_format.sh "${format_args[@]}"
 
