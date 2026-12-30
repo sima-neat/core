@@ -110,8 +110,10 @@ void owned_materialization() {
     auto& tensor = copied.sample.tensors[i];
     tensor = tensor.clone();
     require(tensor.storage->kind == StorageKind::CpuOwned && tensor.byte_offset == 0 &&
-                tensor.route.physical_byte_offset == static_cast<std::int64_t>(copied.offset[i]),
+                tensor.route.physical_byte_offset == 0,
             "owned fixture must retain producer lineage but not producer storage offsets");
+    // The route keeps the producer offset on purpose; the binding must come from current storage.
+    tensor.route.physical_byte_offset = static_cast<std::int64_t>(copied.offset[i]);
     copied.memory[i] = i;
     copied.offset[i] = 0;
   }

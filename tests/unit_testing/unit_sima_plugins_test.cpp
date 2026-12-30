@@ -112,13 +112,16 @@ void check_argmax_ingress_projection() {
   source.route.segment_name = "carrier";
   Tensor cloned = source.clone();
   require(cloned.byte_offset == 0 && cloned.storage->size_bytes == 24 &&
-              cloned.route.physical_byte_offset == 64,
-          "clone fixture must retain provenance but replace current storage");
+              cloned.route.physical_byte_offset == 0,
+          "clone must re-base its route offset with its storage");
+  // A route can still carry a producer offset: admission must ignore it.
+  cloned.route.physical_byte_offset = 64;
   auto current = compile(sample_from_tensors({cloned}));
   require(current.kernel->runtime_contract.logical_inputs[0].byte_offset == 0,
           "cloned ingress reapplied the producer's offset");
 
   Tensor independent = cloned.clone();
+  independent.route.physical_byte_offset = 64;
   independent.route.logical_index = 1;
   independent.route.name = "other_scores";
   current = compile(sample_from_tensors({cloned, independent}));
@@ -190,9 +193,12 @@ void check_argmax_ingress_projection() {
             "ArgMax must preserve strided logical publication, not widen it to carrier capacity");
   }
 
-  // OutputMemory::Owned materializes each packed logical output independently,
-  // retaining its route provenance just as clone() does.
-  current = compile(sample_from_tensors({first.clone(), second.clone()}));
+  // Independent copies of packed outputs whose routes still carry the producer offsets.
+  Tensor first_copy = first.clone();
+  Tensor second_copy = second.clone();
+  first_copy.route.physical_byte_offset = 16;
+  second_copy.route.physical_byte_offset = 64;
+  current = compile(sample_from_tensors({first_copy, second_copy}));
   const auto& owned = current.kernel->runtime_contract.logical_inputs;
   require(owned[0].byte_offset == 0 &&
               (owned[1].physical_index != owned[0].physical_index || owned[1].byte_offset == 24),

@@ -268,6 +268,95 @@ void test_constraint_shape_requires_matching_rank() {
   require(constraint.matches(tensor), "an empty constraint shape must accept any rank");
 }
 
+void require_route_kept(const TensorRouteMeta& copy, const TensorRouteMeta& source) {
+  require(copy.stage_key == source.stage_key && copy.logical_index == source.logical_index &&
+              copy.backend_output_index == source.backend_output_index &&
+              copy.route_slot == source.route_slot &&
+              copy.physical_index == source.physical_index &&
+              copy.memory_index == source.memory_index && copy.name == source.name &&
+              copy.backend_name == source.backend_name && copy.segment_name == source.segment_name,
+          "clone changed route metadata other than the physical byte offset");
+}
+
+void test_clone_rebases_dense_physical_offset() {
+  Tensor source;
+  source.storage = make_cpu_owned_storage(8);
+  {
+    auto map = source.storage->map(MapMode::Write);
+    for (int i = 0; i < 8; ++i)
+      static_cast<std::uint8_t*>(map.data)[i] = static_cast<std::uint8_t>(i);
+  }
+  source.dtype = TensorDType::UInt8;
+  source.shape = {4};
+  source.strides_bytes = {1};
+  source.route.stage_key = "producer";
+  source.route.logical_index = 2;
+  source.route.backend_output_index = 3;
+  source.route.route_slot = 4;
+  source.route.physical_index = 5;
+  source.route.memory_index = 1;
+  source.route.name = "n";
+  source.route.backend_name = "b";
+  source.route.segment_name = "s";
+  for (const int offset : {0, 4}) {
+    const std::string where = "offset " + std::to_string(offset) + ": ";
+    source.byte_offset = source.route.physical_byte_offset = offset;
+    const Tensor copy = source.clone();
+    require(copy.byte_offset == 0, where + "clone byte_offset is not 0");
+    require(copy.route.physical_byte_offset == 0,
+            where + "clone route.physical_byte_offset is " +
+                std::to_string(copy.route.physical_byte_offset));
+    const auto first = static_cast<std::uint8_t>(offset);
+    require(copy.copy_dense_bytes_tight() ==
+                std::vector<std::uint8_t>{first, static_cast<std::uint8_t>(first + 1),
+                                          static_cast<std::uint8_t>(first + 2),
+                                          static_cast<std::uint8_t>(first + 3)},
+            where + "clone bytes differ");
+    require(source.byte_offset == offset && source.route.physical_byte_offset == offset,
+            where + "clone changed its source");
+    require_route_kept(copy.route, source.route);
+  }
+}
+
+void test_clone_rebases_composite_physical_offset() {
+  Tensor source;
+  source.storage = make_cpu_owned_storage(16);
+  {
+    auto map = source.storage->map(MapMode::Write);
+    for (int i = 0; i < 16; ++i)
+      static_cast<std::uint8_t*>(map.data)[i] = static_cast<std::uint8_t>(i);
+  }
+  source.dtype = TensorDType::UInt8;
+  source.layout = TensorLayout::HW;
+  source.shape = {2, 4};
+  source.semantic.image = ImageSpec{ImageSpec::PixelFormat::I420, ""};
+  const auto plane = [](PlaneRole role, std::vector<std::int64_t> shape, std::int64_t offset) {
+    Plane result;
+    result.role = role;
+    result.strides_bytes = {shape[1], 1};
+    result.shape = std::move(shape);
+    result.byte_offset = offset;
+    return result;
+  };
+  source.planes = {plane(PlaneRole::Y, {2, 4}, 4), plane(PlaneRole::U, {1, 2}, 12),
+                   plane(PlaneRole::V, {1, 2}, 14)};
+  source.route.name = "frame";
+  source.route.physical_byte_offset = 4;
+
+  const Tensor copy = source.clone();
+  require(copy.byte_offset == 0 && copy.planes.size() == 3 && copy.planes[0].byte_offset == 0 &&
+              copy.planes[1].byte_offset == 8 && copy.planes[2].byte_offset == 10,
+          "composite clone is not packed from byte zero");
+  require(copy.route.physical_byte_offset == 0,
+          "composite clone route.physical_byte_offset is " +
+              std::to_string(copy.route.physical_byte_offset));
+  require(copy.route.name == "frame", "composite clone lost its route name");
+  require(copy.copy_i420_contiguous() == source.copy_i420_contiguous(),
+          "composite clone bytes differ");
+  require(source.route.physical_byte_offset == 4 && source.planes[0].byte_offset == 4,
+          "composite clone changed its source");
+}
+
 } // namespace
 
 int main() {
@@ -277,6 +366,8 @@ int main() {
     test_scalar_callback_lifetime();
     test_scalar_selected_memory();
     test_scalar_sample_packing();
+    test_clone_rebases_dense_physical_offset();
+    test_clone_rebases_composite_physical_offset();
     auto storage = simaai::neat::make_cpu_owned_storage(16);
     require(storage && storage->size_bytes == 16, "storage size mismatch");
 

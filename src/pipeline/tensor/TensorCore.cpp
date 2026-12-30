@@ -465,6 +465,7 @@ Tensor Tensor::clone() const {
     out.semantic = semantic;
     out.read_only = false;
     out.route = route;
+    out.route.physical_byte_offset = 0;
     return out;
   }
 
@@ -589,6 +590,7 @@ Tensor Tensor::clone() const {
   out.planes = std::move(out_planes);
   out.read_only = false;
   out.route = route;
+  out.route.physical_byte_offset = 0;
   return out;
 }
 
