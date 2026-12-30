@@ -47,9 +47,15 @@ struct RtspDecodedInputOptions {
   int h264_height = -1;     ///< Expected height injected into the parser caps (-1 = unspecified).
   bool insert_queue = true; ///< Insert a queue between depayloader and parser.
   bool sync_mode = false;   ///< If true, sink elements run in sync (real-time) mode.
-  bool auto_caps_from_stream =
-      true; ///< Try to derive caps automatically from the live stream, including RTSP MJPEG FPS.
-  int fallback_h264_fps = -1;    ///< Fallback FPS used if H.264 auto-caps fails.
+  /// Try to derive caps automatically from the live stream, including RTSP MJPEG FPS. For H.264,
+  /// see `RtspEncodedInputOptions::auto_caps_from_stream`.
+  bool auto_caps_from_stream = true;
+  /// H.264 frame rate to use when neither the stream nor the SDP gives a usable one (see
+  /// `H264CapsFixup`); set it to the source's real rate. `source_fps` or `h264_fps`, when set,
+  /// takes its place. The one in use is also the decoder's rate: `dec_fps`, if set, must equal it,
+  /// and the decoder refuses a different rate taken from the stream or the SDP. If the source
+  /// declares no rate at all, one of these three options is required.
+  int fallback_h264_fps = -1;
   int fallback_h264_width = -1;  ///< Fallback width used if auto-caps fails.
   int fallback_h264_height = -1; ///< Fallback height used if auto-caps fails.
 

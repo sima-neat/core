@@ -1,12 +1,11 @@
 /**
  * @file
  * @ingroup nodes_rtp
- * @brief `H264CapsFixup` Node — normalizes ambiguous H.264 RTP caps before depayload.
+ * @brief `H264CapsFixup` Node — fills in a missing frame rate or frame size in H.264 caps.
  *
- * Some upstream RTP sources negotiate caps that omit framerate or frame size, which
- * trips up downstream stages that need them. This Node patches in fallback values
- * so the rest of the pipeline can negotiate cleanly. Insert between an RTP source
- * and `H264Depacketize` when caps from the source are unreliable.
+ * Some RTP sources produce H.264 caps without a frame rate or frame size, which downstream
+ * stages need. Insert this Node after `H264Depacketize`; in front of it there are no H.264
+ * caps yet and the Node does nothing.
  */
 #pragma once
 
@@ -19,11 +18,17 @@
 namespace simaai::neat {
 
 /**
- * @brief Helper Node that fills in missing H.264 RTP caps fields with fallbacks.
+ * @brief Helper Node that fills in missing H.264 caps fields.
  *
- * Place between an RTP source and `H264Depacketize` when the source emits caps
- * that lack framerate or geometry. The fallback values are only applied to fields
- * the upstream caps don't already specify.
+ * Place after `H264Depacketize`. Fallback width and height fill only undeclared fields. The frame
+ * rate is the first of these that exists:
+ * - the stream's, if it is a whole number (30000/1001 counts as missing);
+ * - the SDP's, rounded, unless it is more than 0.1 from a whole number;
+ * - the fallback (default 30), if positive;
+ * - the rate measured from buffer timestamps. It is written at about the sixth frame as a caps
+ *   change, which fixed caps filters and `matroskamux` refuse; set a fallback to avoid it.
+ *
+ * Without `H264Depacketize` in front, the measured rate also replaces the fallback.
  *
  * @ingroup nodes_rtp
  */
