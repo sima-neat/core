@@ -401,6 +401,43 @@ def test_graph_run_returns_output_for_named_endpoints(input_name, output_name):
     assert [output.to_numpy().shape for output in outputs] == [(24, 32, 3)]
 
 
+@pytest.mark.parametrize("expected", [[("left", 1.0), ("right", 2.0)], [("left", 1.0)]])
+def test_graph_run_keeps_bundle_fields(expected):
+  width, height = 64, 48
+  options = pn.InputOptions()
+  options.payload_type, options.format = pn.PayloadType.Tensor, pn.Format.FP32
+  options.width, options.height, options.depth = width, height, 3
+
+  def tensor(value):
+    return pn.Tensor.from_numpy(np.full((height, width, 3), value, np.float32), copy=True,
+                                memory=pn.TensorMemory.CPU)
+
+  def bundle():
+    item = pn.Sample()
+    for port, value in expected:
+      item.append(pn.make_tensor_sample(port, tensor(value)))
+    return item
+
+  def make_graph():
+    graph = pn.Graph()
+    graph.add(pn.nodes.input(options))
+    graph.add(pn.nodes.output())
+    return graph
+
+  def fields(sample):
+    return sample.kind, [(field.port_name, float(field.tensors[0].to_numpy(copy=True).flat[0]))
+                         for field in sample.fields]
+
+  run = make_graph().build([tensor(0.0)])
+  try:
+    assert fields(run.run([bundle()], timeout_ms=2000)) == (pn.SampleKind.Bundle, expected)
+  finally:
+    run.close()
+  graph = make_graph()
+  for _ in range(2):
+    assert fields(graph.run([bundle()])) == (pn.SampleKind.Bundle, expected)
+
+
 @pytest.mark.parametrize("named", [False, True])
 def test_graph_run_returns_sample_for_named_endpoints(named):
   options = pn.InputOptions()
