@@ -29,7 +29,8 @@ namespace simaai::neat {
  * @ingroup diagnostics
  */
 struct BusMessage {
-  std::string type;   ///< Message type: `"ERROR"`, `"WARNING"`, `"STATE_CHANGED"`, etc.
+  std::string type;   ///< GStreamer message type name (e.g., `"error"`, `"warning"`,
+                      ///< `"state-changed"`).
   std::string src;    ///< Source element/object name (typically a NEAT-deterministic name like
                       ///< `"n3_videoconvert"`).
   std::string detail; ///< Formatted message text, including GStreamer debug info when present.
@@ -96,14 +97,15 @@ struct BuildAdaptationAction {
  * @ingroup diagnostics
  */
 struct BuildAdaptationSummary {
-  std::string shape_policy;       ///< Resolved shape policy (e.g., `"static"`, `"dynamic"`).
+  std::string shape_policy;       ///< Resolved shape policy: `"BoundedDynamic"`,
+                                  ///< `"ElasticDynamic"` or `"LockedByCapsOverride"`.
   std::string dynamic_capability; ///< Which dynamic-shape capability the planner used.
 
   int seed_width = -1;            ///< Effective width seeded into the pipeline (-1 if not seeded).
   int seed_height = -1;           ///< Effective height seeded into the pipeline.
   int seed_depth = -1;            ///< Effective channel depth.
-  std::string seed_width_origin;  ///< Where the seed_width came from (e.g., `"input"`,
-                                  ///< `"manifest_default"`).
+  std::string seed_width_origin;  ///< Where the seed_width came from: `"unset"`,
+                                  ///< `"seed_input"` or `"user_seed"`.
   std::string seed_height_origin; ///< Source of the seed_height value.
   std::string seed_depth_origin;  ///< Source of the seed_depth value.
 
