@@ -78,6 +78,35 @@ std::shared_ptr<void> device_buffer(const Sample& sample) {
   return holder;
 }
 
+std::string caps_text(const GstCaps* caps) {
+  const std::unique_ptr<gchar, decltype(&g_free)> text(gst_caps_to_string(caps), g_free);
+  return text.get();
+}
+
+// The caps that Graph::build(input) gives the source for `seed` must fit the first stage's sink.
+void require_linked_caps(const Graph& graph, const Sample& seed,
+                         const CompiledPipelineContracts& contracts) {
+  namespace sima = pipeline_internal::sima;
+  auto spec =
+      derive_sample_spec_or_throw(pipeline_internal::canonicalize_tensor_transport_sample(seed));
+  const auto plan = runtime::compile_public_graph(graph, {}, std::nullopt);
+  project_model_input_spec(spec, plan.pipeline_segments.front().stream_options.model_input_shape);
+  const std::unique_ptr<GstCaps, decltype(&gst_caps_unref)> pushed(caps_from_spec(spec),
+                                                                   gst_caps_unref);
+  sima::ManifestBuildDiagnostics diagnostics;
+  auto manifest = render_manifest_from_compiled_contracts(contracts, {}, &diagnostics);
+  require(manifest && diagnostics.errors.empty(), "the branch has no manifest");
+  const auto failure = sima::prepare_kernel_stage_recipes(&*manifest, {}, {}, {}, {});
+  require(!failure, failure ? failure->message : "");
+  sima::finalize_pipeline_storage(*manifest);
+  require(!sima::finalize_stage_publications(&*manifest), "the branch has no publication");
+  const auto& publication = manifest->stages.front().tensor_publication;
+  require(publication && publication->input_caps, "the first stage has no sink caps");
+  require(gst_caps_can_intersect(pushed.get(), publication->input_caps.get()),
+          "the branch cannot link " + caps_text(pushed.get()) + " to " +
+              caps_text(publication->input_caps.get()));
+}
+
 template <class T> std::shared_ptr<T> find_node(const std::vector<std::shared_ptr<Node>>& nodes) {
   for (const auto& node : nodes) {
     if (auto found = std::dynamic_pointer_cast<T>(node))
@@ -87,9 +116,13 @@ template <class T> std::shared_ptr<T> find_node(const std::vector<std::shared_pt
 }
 
 const std::vector<sima_test::QuantizedInput> kInputs{
-    {"image", {1, 640, 640, 3}, 255.0, -128}, {"second", {1, 320, 320, 3}, 50.0, 5},
-    {"aux_a", {1, 4, 4, 1}, 4.0, -7},         {"aux_b", {1, 4, 4, 1}, 8.0, 1},
+    {"image", {1, 640, 640, 3}, 255.0, -128},
+    {"second", {1, 320, 320, 3}, 50.0, 5},
+    {"aux_a", {1, 4, 4, 1}, 4.0, -7},
+    {"aux_b", {1, 4, 4, 1}, 8.0, 1},
     {"narrow", {1, 5, 1, 1}, 2.0, 3},
+    {"row", {1, 16}, 2.0, 3},
+    {"table", {1, 8, 4}, 4.0, 1},
 };
 
 // What each input branch runs, in the order the frame reaches them.
@@ -163,8 +196,16 @@ TensorList run_compiled_stages(TensorList tensors) {
       continue;
     const auto& runtime = stage.processcvu->runtime_contract;
     TensorList members, outputs;
-    for (const auto& binding : runtime.input_bindings) {
+    for (std::size_t k = 0; k < runtime.input_bindings.size(); ++k) {
+      const auto& binding = runtime.input_bindings[k];
+      const auto& physical = runtime.physical_inputs.at(k);
       const auto index = static_cast<std::size_t>(binding.src_physical_output_index);
+      if (physical.address_source ==
+          pipeline_internal::sima::PhysicalAddressSource::RuntimePhysicalBinding)
+        require(physical.source_physical_index == binding.src_physical_output_index &&
+                    binding.src_logical_output_index == binding.src_physical_output_index &&
+                    binding.src_output_slot == binding.src_physical_output_index,
+                binding.cm_input_name + " names two tensors of the frame");
       require(index < tensors.size(), binding.cm_input_name + " reads tensor " +
                                           std::to_string(index) + " of a frame with " +
                                           std::to_string(tensors.size()));
@@ -194,15 +235,14 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode, const RunOptions
     branches_overlapped = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
   branch = graph_nodes(*this);
-  if (!find_node<Preproc>(branch)) {
-    ContractCompileInput input;
-    input.ingress.ingress_sample = inputs.front();
-    pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
-    branch_contracts = compile_node_contracts(branch, input, &diagnostics);
-    require(diagnostics.errors.empty(),
-            "the branch does not compile: " +
-                (diagnostics.errors.empty() ? std::string() : diagnostics.errors.front()));
-  }
+  ContractCompileInput input;
+  input.ingress.ingress_sample = inputs.front();
+  pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+  branch_contracts = compile_node_contracts(branch, input, &diagnostics);
+  require(diagnostics.errors.empty(),
+          "the branch does not compile: " +
+              (diagnostics.errors.empty() ? std::string() : diagnostics.errors.front()));
+  require_linked_caps(*this, inputs.front(), branch_contracts);
   --running_branches;
   return {};
 }
@@ -705,6 +745,36 @@ void test_tensor_input_order() {
           "a branch output that names no input of its own must be refused: " + message);
 }
 
+// One tensor input has the caps of its own shape, several have those of a tensor set.
+void test_branch_caps() {
+  Model::Options options;
+  options.preprocess_by_input["image"] = letterbox();
+  int number = 0;
+  for (const auto layout :
+       {sima_test::MlaInputLayout::Separate, sima_test::MlaInputLayout::PackedReversed,
+        sima_test::MlaInputLayout::Bf16}) {
+    bf16_outputs = layout == sima_test::MlaInputLayout::Bf16;
+    for (const std::vector<std::size_t>& others :
+         {std::vector<std::size_t>{2}, {5}, {6}, {2, 3}, {5, 6}}) {
+      std::vector<std::size_t> indices{0};
+      indices.insert(indices.end(), others.begin(), others.end());
+      const auto archive = sima_test::quantized_inputs_layout_archive(
+          "push_caps_" + std::to_string(number++), select(indices), layout);
+      const Model model(archive.tar_path, options);
+      TensorList inputs;
+      for (const auto& name : model.graph().inputs())
+        inputs.push_back(name == "image"
+                             ? image(1280, 720, 40, ImageSpec::PixelFormat::RGB)
+                             : std::find_if(kInputs.begin(), kInputs.end(), [&](const auto& entry) {
+                                 return entry.name == name;
+                               })->values());
+      const auto joined = sima_test::input_route(model)->process_tensors(inputs, "test");
+      require(joined.tensors.size() == inputs.size(), "the branch must run once it links");
+    }
+  }
+  bf16_outputs = false;
+}
+
 // A CPU tensor is refused as on the route without preprocess_by_input, and build() without inputs
 // makes tensors that every branch takes.
 void test_input_memory() {
@@ -746,6 +816,27 @@ void test_input_memory() {
             "build() without inputs must prepare one frame: " + message);
   }
   bf16_outputs = false;
+}
+
+// The MLA reads this input as it is, so its type and shape must be the model's.
+void test_wrong_tensor_for_the_mla_is_refused() {
+  const auto archive = sima_test::quantized_inputs_layout_archive(
+      "push_wrong_direct", select({4, 0}), sima_test::MlaInputLayout::FirstDirect);
+  Model::Options options;
+  options.preprocess_by_input["image"] = letterbox();
+  const Model model(archive.tar_path, options);
+  const auto frame = image(1280, 720, 40, ImageSpec::PixelFormat::RGB);
+  const std::vector<std::int8_t> seven(7, 1), five(5, 1);
+  for (const auto& wrong : {kInputs[4].values(), Tensor::from_vector(seven, {1, 7, 1, 1}),
+                            Tensor::from_vector(five, {1, 1, 5, 1})}) {
+    bool refused = false;
+    try {
+      (void)sima_test::input_route(model)->process_tensors({wrong, frame}, "test");
+    } catch (const NeatError& error) {
+      refused = std::string(error.what()).find("narrow") != std::string::npos;
+    }
+    require(refused, "a tensor of another type or shape must be refused by name");
+  }
 }
 
 void test_wrong_branch_output_is_refused() {
@@ -864,6 +955,8 @@ RUN_TEST("unit_model_per_input_push_test", ([] {
            test_mla_input_layout();
            test_tensor_input_order();
            test_input_memory();
+           test_branch_caps();
+           test_wrong_tensor_for_the_mla_is_refused();
            test_wrong_branch_output_is_refused();
            test_runs_that_share_a_graph();
            test_boxdecode_uses_the_listed_image();

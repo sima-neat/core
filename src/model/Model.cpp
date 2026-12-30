@@ -4034,6 +4034,16 @@ private:
     image_source_options_.resize(ingress_contracts_.size());
     const auto names = ingress_names_from_contracts(ingress_contracts_);
     mla_slots_ = mla_input_slots(model_, names);
+    // The route plan may know nothing about an input that no stage prepares; the MLA's plan does.
+    const auto& execution = internal::ModelAccess::pack(model_).fragment_plan_source()->execution;
+    for (const auto& slot : mla_slots_) {
+      const auto id = execution.model_input(names[slot.input]);
+      const auto* value = slot.direct && id ? execution.value(*id) : nullptr;
+      if (!value || !value->logical_dtype || !value->logical_shape)
+        continue;
+      ingress_contracts_[slot.input].dtype = upper_copy(*value->logical_dtype);
+      ingress_contracts_[slot.input].logical_shape = *value->logical_shape;
+    }
     for (std::size_t i = 0; i < ingress_contracts_.size(); ++i) {
       const auto* plan = internal::ModelAccess::image_ingress_plan(model_, i);
       if (!plan)
@@ -4133,6 +4143,8 @@ private:
       validate_branch_geometry(
           describe_tensor_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i,
           at.c_str());
+      validate_single_tensor_ingress_expectation(
+          ingress_contracts_[i], input_info_from_tensor(inputs[i], false), at.c_str());
     }
   }
 
@@ -4193,10 +4205,7 @@ private:
     // The MLA session reads the frame geometry from its first tensor.
     if (const auto image = internal::ModelAccess::only_image_ingress(model_))
       outputs[mla_slots_.front().input].semantic.preprocess = outputs[*image].semantic.preprocess;
-    Sample joined = join_branch_outputs(place_mla_inputs(outputs, prepared, where), where);
-    // The branch Runs number their own frames; the frame keeps only what the caller pushed.
-    propagate_atomic_sample_identity(Sample{}, &joined);
-    return joined;
+    return join_branch_outputs(place_mla_inputs(outputs, prepared, where), where);
   }
 
   Tensor one_branch_tensor(const Sample& output, std::size_t input, const char* where) const {
@@ -6294,6 +6303,11 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
     const auto configure = [&](auto opt) {
       opt.element_name = name;
       opt.compiled_contract = contract;
+#ifdef SIMA_NEAT_INTERNAL
+      // Also lets a single input drop its batch axis, as the stage's caps do.
+      opt.model_lineage =
+          make_stage_lineage_binding(model, internal::ModelLineageStageRole::Preprocess);
+#endif
       return opt;
     };
     switch (pre[i].kind) {
@@ -6316,10 +6330,6 @@ build_remainder_ingress_nodes(const Model& model, const std::vector<std::string>
     case internal::ExecutionStageKind::Cast: {
       CastOptions opt;
       opt.direction = CastDirection::Fp32ToBf16;
-#ifdef SIMA_NEAT_INTERNAL
-      opt.model_lineage =
-          make_stage_lineage_binding(model, internal::ModelLineageStageRole::Preprocess);
-#endif
       out.push_back(simaai::neat::nodes::Cast(configure(std::move(opt))));
       break;
     }
