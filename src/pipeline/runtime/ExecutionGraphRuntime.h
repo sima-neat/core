@@ -50,6 +50,7 @@ struct RuntimeStageQueueMsg {
 struct RuntimeSinkQueueMsg {
   Sample sample;
   std::size_t edge_index = invalid_edge_index();
+  bool release_credits_on_pull = true;
 };
 
 enum class FusedEncodedOutputEnqueueResult {

@@ -1,0 +1,17 @@
+{
+  "scenario_id": "runtime_async_run_timeout_recovery_rgb",
+  "model_id": "synthetic_rgb_tensor",
+  "pipeline_id": "session_input_identity_output_async_run_timeout_recovery",
+  "run_mode": "async_run_timeout_recovery",
+  "iterations": 100,
+  "metrics_thresholds": {
+    "throughput_min": 23.5,
+    "p50_max": 40.0,
+    "p95_max": 43.0,
+    "startup_max": 12000.0,
+    "rss_peak_kb_max": 1200000.0,
+    "input_drop_count_max": 0.0,
+    "output_drop_count_max": 100.0,
+    "regression_tolerance_percent": 10.0
+  }
+}

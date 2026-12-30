@@ -49,10 +49,13 @@
 #include <vector>
 
 namespace simaai::neat::stages {
+using simaai::neat::pipeline_internal::CachedStageRun;
 using simaai::neat::pipeline_internal::upper_copy;
 namespace {
-Sample run_single_sample(Run& runner, const Sample& input, int timeout_ms, const char* where) {
-  Sample outputs = runner.run(Sample{input}, timeout_ms);
+template <class Builder>
+Sample run_single_sample(CachedStageRun& runner, Builder&& build, const Sample& input,
+                         int timeout_ms, const char* where) {
+  Sample outputs = runner.run(Sample{input}, timeout_ms, build);
   if (outputs.size() != 1) {
     throw std::runtime_error(std::string(where ? where : "StageRun") +
                              ": expected exactly 1 sample output");
@@ -1359,7 +1362,8 @@ struct StageKeyHash {
 
 // Bound idle retained pipelines without closing Runs still held by callers.
 constexpr std::size_t kRetainedStageRuns = 16;
-pipeline_internal::BoundedStageCache<StageKey, Run, StageKeyHash> g_cache(kRetainedStageRuns);
+pipeline_internal::BoundedStageCache<StageKey, CachedStageRun, StageKeyHash>
+    g_cache(kRetainedStageRuns);
 
 InputOptions appsrc_for_mat(const cv::Mat& input, PreprocessColorFormat input_format,
                             ImageSpec::PixelFormat image_format = ImageSpec::PixelFormat::UNKNOWN) {
@@ -2179,8 +2183,9 @@ Sample push_and_pull_tensor_preferring_holder(Run& runner, const simaai::neat::T
   return sample_from_tensors(runner.run(TensorList{input}, timeout_ms));
 }
 
-std::shared_ptr<Run> get_or_build(const StageKey& key, const std::function<Run()>& builder) {
-  return g_cache.get_or_build(key, [&] { return std::make_shared<Run>(builder()); });
+template <class Builder>
+std::shared_ptr<CachedStageRun> get_or_build(const StageKey& key, Builder&& builder) {
+  return g_cache.get_or_build(key, [&] { return std::make_shared<CachedStageRun>(builder()); });
 }
 
 PreprocessAffine compute_roi_affine_and_geometry(PreprocessRuntimeMeta* meta,
@@ -2449,7 +2454,8 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
   auto runner = get_or_build(key, build_runner);
 
   const int timeout_ms = default_timeout_ms();
-  Sample out = sample_from_tensors(runner->run(std::vector<cv::Mat>{input}, timeout_ms));
+  Sample out =
+      sample_from_tensors(runner->run(std::vector<cv::Mat>{input}, timeout_ms, build_runner));
   log_stage_output_sample("Preproc: output sample", out);
   Tensor tensor = resolve_preproc_selected_tensor(out, preproc_info);
   log_stage_tensor_holder_state("Preproc: selected logical view", tensor);
@@ -2546,7 +2552,7 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   key.preproc_roi_capacity = roi_capacity;
   key.preproc_roi_source_batch_size = static_cast<int>(inputs.size());
 
-  auto runner = get_or_build(key, [&]() {
+  auto build_runner = [&]() {
     RunOptions opt = stage_run_defaults();
     auto input_node = simaai::neat::nodes::Input(src_opt);
     auto output_node = simaai::neat::nodes::Output();
@@ -2557,10 +2563,12 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
     }
     p.add(output_node);
     return p.build_seeded_internal(Sample{stage_input}, RunMode::Sync, opt);
-  });
+  };
+  auto runner = get_or_build(key, build_runner);
 
   const int timeout_ms = default_timeout_ms();
-  Sample raw_out = run_single_sample(*runner, stage_input, timeout_ms, "Preproc ROI-list");
+  Sample raw_out =
+      run_single_sample(*runner, build_runner, stage_input, timeout_ms, "Preproc ROI-list");
   log_stage_output_sample("Preproc ROI-list: output sample", raw_out);
 
   simaai::neat::Tensor batched;
@@ -2679,13 +2687,13 @@ simaai::neat::Sample InferSample(const simaai::neat::Sample& input,
     p.add(output_node);
     return p.build_seeded_internal(Sample{stage_input}, RunMode::Sync, opt);
   };
-  auto runner =
-      source_identity ? get_or_build(key, build_runner) : std::make_shared<Run>(build_runner());
+  auto runner = source_identity ? get_or_build(key, build_runner)
+                                : std::make_shared<CachedStageRun>(build_runner());
   stage_trace("StageRun::Infer: after get_or_build");
 
   const int timeout_ms = default_timeout_ms();
   stage_trace("StageRun::Infer: before push_and_pull");
-  Sample out = run_single_sample(*runner, stage_input, timeout_ms, "Infer");
+  Sample out = run_single_sample(*runner, build_runner, stage_input, timeout_ms, "Infer");
   propagate_preprocess_meta_to_sample_if_missing(selected_tensor, &out);
   log_stage_output_sample("Infer: output sample", out);
   log_stage_tensor_stats("Infer: output sample", out);
@@ -2809,13 +2817,13 @@ simaai::neat::Sample MLASample(const simaai::neat::Sample& input,
     p.add(output_node);
     return p.build_seeded_internal(Sample{stage_input}, RunMode::Sync, opt);
   };
-  auto runner =
-      source_identity ? get_or_build(key, build_runner) : std::make_shared<Run>(build_runner());
+  auto runner = source_identity ? get_or_build(key, build_runner)
+                                : std::make_shared<CachedStageRun>(build_runner());
   stage_trace("StageRun::MLA: after get_or_build");
 
   const int timeout_ms = default_timeout_ms();
   stage_trace("StageRun::MLA: before push_and_pull");
-  Sample out = run_single_sample(*runner, stage_input, timeout_ms, "MLA");
+  Sample out = run_single_sample(*runner, build_runner, stage_input, timeout_ms, "MLA");
   propagate_preprocess_meta_to_sample_if_missing(selected_tensor, &out);
   log_stage_output_sample("MLA: output sample", out);
   stage_trace("StageRun::MLA: after push_and_pull");
@@ -2975,12 +2983,12 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
     p.add(output_node);
     return p.build_seeded_internal(Sample{stage_input}, RunMode::Sync, run_opt);
   };
-  auto runner =
-      source_identity ? get_or_build(key, build_runner) : std::make_shared<Run>(build_runner());
+  auto runner = source_identity ? get_or_build(key, build_runner)
+                                : std::make_shared<CachedStageRun>(build_runner());
 
   const int timeout_ms = default_timeout_ms();
   log_stage_tensor_stats("Postprocess: staged input", stage_input);
-  Sample out = run_single_sample(*runner, stage_input, timeout_ms, "Postprocess");
+  Sample out = run_single_sample(*runner, build_runner, stage_input, timeout_ms, "Postprocess");
   propagate_preprocess_meta_to_sample_if_missing(selected_tensor, &out);
   tag_detection_format_in_sample(out);
   tag_feature_format_in_sample(out);

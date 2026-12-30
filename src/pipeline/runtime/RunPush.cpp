@@ -322,6 +322,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
   }
 
   for (const auto& msg : msgs) {
+    // Count before queuing: an accepted input can produce its output before graph_push() returns.
+    const bool caller_sequenced = msg.orig_input_seq >= 0 || msg.input_seq >= 0;
+    if (caller_sequenced)
+      core.caller_sequenced_inputs.fetch_add(1, std::memory_order_relaxed);
     Sample stamped = stamp_public_graph_ingress_sample(core, msg, endpoint_name);
     if (pipeline_internal::sample_timing_debug_enabled()) {
       std::fprintf(stderr,
@@ -343,6 +347,8 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     if (!core.graph_push(endpoint.node, endpoint.port,
                          endpoint.port != simaai::neat::graph::kInvalidPort, stamped,
                          graph_router_options_for_push(core, block))) {
+      if (caller_sequenced)
+        core.caller_sequenced_inputs.fetch_sub(1, std::memory_order_relaxed);
       if (core.graph_public_input_closed())
         core.push_refused_after_close = true;
       return false;
@@ -530,6 +536,8 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
           copy, qsize, "queue_depth",
           pipeline_internal::env_bool("SIMA_GRAPH_ZERO_COPY_DEBUG", false));
     }
+    if (copy.input_seq >= 0)
+      st->caller_sequenced_inputs.fetch_add(1, std::memory_order_relaxed);
     item.msg = std::move(copy);
     if (timing) {
       t_copy = std::chrono::steady_clock::now();
