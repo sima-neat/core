@@ -71,12 +71,13 @@ Prefer the repo entrypoints when feasible:
 ./build.sh --doc
 ```
 
-For smaller scoped work, use targeted checks that match the change surface, for example:
+For smaller scoped work, use targeted checks that match the change surface. The three style checks below select files from the committed diff against the PR's target branch, `develop` in this example. Commit your changes before running them. For example:
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 pytest -q python/tests
 pytest -q tests/tutorials/test_tutorials_run.py
 npm --prefix website run build

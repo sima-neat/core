@@ -23,12 +23,13 @@ slug: /develop-apps/contribute/coding_standard
 - C/C++ 소스 코드에서 중복된 include는 허용되지 않습니다.
 - `.editorconfig`는 기본 공백 규칙(LF, 마지막 줄 바꿈, 후행 공백 없음)을 정의합니다.
 
-푸시하기 전에 실행하십시오.
+푸시하기 전에 다음 검사를 실행하십시오. 먼저 변경 사항을 커밋하십시오. 이 명령은 PR의 대상 브랜치(이 예에서는 `develop`)에 대한 커밋된 변경 사항에서 파일을 선택합니다.
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 ```
 
 ## API 호환성 정책

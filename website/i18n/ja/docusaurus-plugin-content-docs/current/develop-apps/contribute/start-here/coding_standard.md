@@ -23,12 +23,13 @@ slug: /develop-apps/contribute/coding_standard
 - C/C++ のソースコードにおける重複したインクルードは禁止します。
 - `.editorconfig` は、基本的な空白に関するルールを定義します（LF、最終行の改行、末尾の空白なし）。
 
-プッシュする前に実行してください。
+プッシュする前に次のチェックを実行してください。まず変更をコミットしてください。これらのコマンドは、PR のターゲットブランチ（この例では `develop`）に対するコミット済みの差分からファイルを選択します。
 
 ```bash
-bash scripts/check_format.sh --changed-only
-bash scripts/check_cmake_format.sh --changed-only
-bash scripts/check_duplicate_includes.sh --changed-only
+git fetch origin develop
+bash scripts/check_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_cmake_format.sh --changed-only --base-ref origin/develop
+bash scripts/check_duplicate_includes.sh --changed-only --base-ref origin/develop
 ```
 
 ## API互換性ポリシー
