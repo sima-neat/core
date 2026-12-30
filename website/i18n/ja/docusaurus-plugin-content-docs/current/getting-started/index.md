@@ -14,7 +14,8 @@ DevKit 検証ワークフローが含まれています。これらのコンポ�
 この概要では、Palette SDK の主要な構成要素を理解し、セットアップ、モデル準備、
 アプリケーション開発に適した経路を選択できます。
 
-![Palette SDK、Neat Library、Model Compiler、LLiMa、Modalix DevKit で構成される Palette SDK ソフトウェアスタック](@site/../docs/images/neat-software-stack-animated.svg)
+![Palette SDK、Library、Model Compiler、LLiMa、Modalix DevKit で構成される Palette ソフトウェアスタック](@site/../docs/images/neat-software-stack-animated.svg#gh-light-mode-only)
+![Palette SDK、Library、Model Compiler、LLiMa、Modalix DevKit で構成される Palette ソフトウェアスタック](@site/../docs/images/neat-software-stack-animated-dark.svg#gh-dark-mode-only)
 
 <div class="overview-section-label">開発者向けガイド</div>
 
