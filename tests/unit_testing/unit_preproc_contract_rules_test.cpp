@@ -22,7 +22,6 @@
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #ifdef SIMA_NEAT_INTERNAL
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
-#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include <gstsimaaitensorbuffer_meta.h>
 #endif
 #include "graph/Compiler.h"
