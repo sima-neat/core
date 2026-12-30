@@ -5,6 +5,7 @@
 #include "pipeline/DetectionTypes.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/PreprocTensor.h"
+#include "pipeline/internal/TensorMath.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
 
@@ -76,9 +77,9 @@ void StageModelExecutor::on_input(StageMsg&& msg, std::vector<StageOutMsg>& out)
     }
     auto view = current.map_cv_mat_view(fmt);
     if (!view.has_value()) {
-      throw std::runtime_error("StageModelExecutor: failed to map simaai::neat::Tensor to cv::Mat"
-                               " (dtype='" +
-                               std::to_string(static_cast<int>(current.dtype)) + "', shape=[" +
+      throw std::runtime_error(std::string("StageModelExecutor: failed to map simaai::neat::Tensor"
+                                           " to cv::Mat (dtype='") +
+                               pipeline_internal::dtype_name(current.dtype) + "', shape=[" +
                                std::to_string(current.height()) + "x" +
                                std::to_string(current.width()) + "x" +
                                std::to_string(current.channels()) + "])");

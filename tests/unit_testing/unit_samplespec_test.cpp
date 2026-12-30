@@ -419,6 +419,8 @@ int main() {
       // SampleSpec width/height/depth scalars are no longer populated for
       // tensor-set inputs; the dims live on each tensor in the list.
       require(spec.layout == TensorLayout::HWC, "HWC layout mismatch");
+      require_contains(spec.caps_key.to_string(), "tensor{dtype=Float32,",
+                       "HWC caps key dtype mismatch");
       (void)w;
       (void)h;
       (void)c;

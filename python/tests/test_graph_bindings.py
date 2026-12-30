@@ -213,6 +213,33 @@ def test_graph_validate_input_contract():
   assert report.error_code == pn.ERROR_PLUGIN_MISSING
 
 
+@pytest.mark.parametrize("shape", [(24, 32, 3), (24, 32)])
+@pytest.mark.parametrize("dtype,expected", [
+    (np.int8, pn.TensorDType.Int8),
+    (np.uint16, pn.TensorDType.UInt16),
+    (np.int16, pn.TensorDType.Int16),
+    (np.int32, pn.TensorDType.Int32),
+    (np.float64, pn.TensorDType.Float64),
+])
+def test_graph_validate_names_refused_dtype(dtype, expected, shape):
+  options = pn.ValidateOptions()
+  options.parse_launch = False
+  report = _push_graph().validate(options, [np.zeros(shape, dtype=dtype)])
+  assert report.error_code == pn.ERROR_INPUT_SHAPE
+  assert f"expected uint8 or float32, got dtype {expected.name}" in report.repro_note
+
+
+def test_graph_validate_names_refused_bfloat16():
+  options = pn.ValidateOptions()
+  options.parse_launch = False
+  tensor = pn.Tensor.from_numpy(np.zeros((24, 32), dtype=np.uint16), copy=True,
+                                memory=pn.TensorMemory.CPU)
+  tensor.dtype = pn.TensorDType.BFloat16
+  report = _push_graph().validate(options, [tensor])
+  assert report.error_code == pn.ERROR_INPUT_SHAPE
+  assert "expected uint8 or float32, got dtype BFloat16" in report.repro_note
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_graph_validate_borrows_dlpack_for_the_call(dtype):
   class Provider:

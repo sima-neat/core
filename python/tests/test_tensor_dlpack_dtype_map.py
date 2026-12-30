@@ -38,6 +38,7 @@ def test_tensor_from_numpy_keeps_supported_dtype(dtype, expected):
   source = _extremes(dtype)
   tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.CPU)
   assert tensor.dtype == expected
+  assert f"Tensor{{dtype={expected.name} device=" in tensor.debug_string()
   out = tensor.to_numpy(copy=True)
   assert out.dtype == dtype
   np.testing.assert_array_equal(out, source)

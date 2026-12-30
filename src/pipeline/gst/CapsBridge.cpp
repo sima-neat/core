@@ -1,5 +1,6 @@
 // src/pipeline/internal/CapsBridge.cpp
 #include "pipeline/internal/CapsBridge.h"
+#include "pipeline/internal/TensorMath.h"
 
 #include <gst/gst.h>
 #include <gst/video/video.h>
@@ -174,28 +175,6 @@ bool find_tensor_shape(const GstStructure* st, std::vector<int64_t>* out) {
     return true;
   }
   return false;
-}
-
-const char* dtype_name(TensorDType dtype) {
-  switch (dtype) {
-  case TensorDType::UInt8:
-    return "UInt8";
-  case TensorDType::Int8:
-    return "Int8";
-  case TensorDType::UInt16:
-    return "UInt16";
-  case TensorDType::Int16:
-    return "Int16";
-  case TensorDType::Int32:
-    return "Int32";
-  case TensorDType::BFloat16:
-    return "BFloat16";
-  case TensorDType::Float32:
-    return "Float32";
-  case TensorDType::Float64:
-    return "Float64";
-  }
-  return "Unknown";
 }
 
 const char* image_format_name(simaai::neat::ImageSpec::PixelFormat fmt) {

@@ -26,8 +26,8 @@ void validate_member(const PublicInputTensorSpec& expected, const Tensor& tensor
   if (!tensor.route.name.empty() && tensor.route.name != expected.name)
     fail("logical name '" + tensor.route.name + "' does not match expected role");
   if (tensor.dtype != expected.dtype)
-    fail("dtype mismatch (expected " + std::to_string(static_cast<int>(expected.dtype)) + ", got " +
-         std::to_string(static_cast<int>(tensor.dtype)) + ")");
+    fail(std::string("dtype mismatch (expected ") + dtype_name(expected.dtype) + ", got " +
+         dtype_name(tensor.dtype) + ")");
   if (!tensor.planes.empty() || tensor.semantic.encoded || tensor.semantic.byte_stream ||
       tensor.semantic.tess)
     fail("expected one dense logical tensor, not an opaque or composite carrier");

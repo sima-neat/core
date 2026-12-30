@@ -45,6 +45,7 @@ namespace simaai::neat {
 
 using simaai::neat::pipeline_internal::contiguous_strides_bytes;
 using simaai::neat::pipeline_internal::dtype_bytes;
+using simaai::neat::pipeline_internal::dtype_name;
 using simaai::neat::pipeline_internal::plane_span_bytes_checked;
 using simaai::neat::pipeline_internal::safe_add;
 using simaai::neat::pipeline_internal::safe_mul;
@@ -58,28 +59,6 @@ namespace {
 //==============================================================================
 // Small internal helpers
 //==============================================================================
-
-constexpr std::string_view dtype_name(simaai::neat::TensorDType dtype) noexcept {
-  switch (dtype) {
-  case simaai::neat::TensorDType::UInt8:
-    return "UInt8";
-  case simaai::neat::TensorDType::Int8:
-    return "Int8";
-  case simaai::neat::TensorDType::UInt16:
-    return "UInt16";
-  case simaai::neat::TensorDType::Int16:
-    return "Int16";
-  case simaai::neat::TensorDType::Int32:
-    return "Int32";
-  case simaai::neat::TensorDType::BFloat16:
-    return "BFloat16";
-  case simaai::neat::TensorDType::Float32:
-    return "Float32";
-  case simaai::neat::TensorDType::Float64:
-    return "Float64";
-  }
-  return "Unknown";
-}
 
 constexpr std::string_view device_name(DeviceType type) noexcept {
   switch (type) {
