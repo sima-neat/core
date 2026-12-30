@@ -266,6 +266,7 @@ private:
 struct RuntimeStageEmitter final : simaai::neat::graph::StageEmitter {
   std::function<bool(simaai::neat::graph::StageOutMsg)> emit_fn;
   std::function<bool()> stop_requested_fn;
+  std::function<void(std::uint64_t)> dropped_inputs_fn;
 
   bool emit(simaai::neat::graph::StageOutMsg msg) override {
     const auto credits = pipeline_internal::realtime_frame_credits_for_sample(msg.sample);
@@ -281,6 +282,12 @@ struct RuntimeStageEmitter final : simaai::neat::graph::StageEmitter {
 
   bool stop_requested() const override {
     return stop_requested_fn ? stop_requested_fn() : true;
+  }
+
+  void report_dropped_inputs(std::uint64_t count) override {
+    if (count != 0 && dropped_inputs_fn) {
+      dropped_inputs_fn(count);
+    }
   }
 
   void begin_input_credit_tracking() {
