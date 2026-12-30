@@ -207,6 +207,27 @@ RUN_TEST(
                            error_codes::kPipelineShape, "Output 'imported'", "Output 'imported'");
       }
 
+      // A reserved Bundle is not empty() but has no payload: Graph::build and Graph::run refuse
+      // it before reading its first field, on a linear graph and on a fan-out of the Input.
+      for (const bool fan_out : {false, true}) {
+        Graph graph;
+        InputOptions input;
+        input.payload_type = PayloadType::Tensor;
+        input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+        const auto source = nodes::Input("input", input);
+        graph.connect(source, nodes::Output("first"));
+        if (fan_out)
+          graph.connect(source, nodes::Output("second"));
+        Sample reserved;
+        reserved.reserve(1);
+        require(!reserved.empty() && reserved.size() == 0U,
+                "a reserved Bundle is not empty() but holds no payload");
+        require_neat_error([&]() { (void)graph.build(reserved); }, error_codes::kInputShape,
+                           "Graph::build(inputs): empty sample list");
+        require_neat_error([&]() { (void)graph.run(reserved); }, error_codes::kInputShape,
+                           "Graph::run(inputs): empty sample list");
+      }
+
       // Sync build path parity for Mat/Tensor/Sample.
       {
         Graph graph = make_rgb_graph();

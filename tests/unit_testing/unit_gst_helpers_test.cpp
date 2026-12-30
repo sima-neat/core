@@ -25,6 +25,22 @@ int main() {
     require(!simaai::neat::element_property_exists("videotestsrc", "not-a-real-property"),
             "element property discovery accepted an unknown property");
 
+    require(!simaai::neat::element_exists("not-a-real-element"),
+            "element_exists accepted an unknown factory");
+    require(!simaai::neat::element_property_exists("not-a-real-element", "num-buffers"),
+            "element property discovery accepted an unknown factory");
+    require(simaai::neat::factory_plugin_path("not-a-real-element").empty(),
+            "factory_plugin_path returned a path for an unknown factory");
+    std::string refusal;
+    try {
+      simaai::neat::require_element("not-a-real-element", "unit_gst_helpers_test");
+    } catch (const std::runtime_error& e) {
+      refusal = e.what();
+    }
+    require(refusal == "unit_gst_helpers_test: required GStreamer element not found: "
+                       "not-a-real-element",
+            "require_element refusal mismatch: " + refusal);
+
     const char* desc =
         "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=16,height=16,framerate=30/1 ! "
         "appsink name=mysink emit-signals=false sync=false max-buffers=1 drop=true";

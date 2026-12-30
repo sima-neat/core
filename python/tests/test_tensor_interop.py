@@ -492,6 +492,14 @@ def test_stacked_nv12_import_describes_y_and_uv_planes(memory, copy):
   np.testing.assert_array_equal(_nv12_rows(tensor), stacked)
 
 
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP, pn.TensorMemory.MLA])
+def test_stacked_nv12_tensor_has_no_numpy_or_dlpack_export(memory):
+  tensor = pn.Tensor.from_numpy(_stacked_nv12(), image_format=pn.PixelFormat.NV12, memory=memory)
+  for export in (tensor.__dlpack__, lambda: tensor.to_numpy(copy=False)):
+    with pytest.raises(RuntimeError, match="only supports dense tensors"):
+      export()
+
+
 def test_borrowed_padded_nv12_view_keeps_its_owner_and_aliases_it():
   parent = np.full((9, 24), 238, np.uint8)
   view = parent[:, 8:]
