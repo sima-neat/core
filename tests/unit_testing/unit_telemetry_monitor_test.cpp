@@ -1,4 +1,5 @@
 #include "pipeline/TelemetryMonitor.h"
+#include "pipeline/internal/PipelineBenchmarkEngine.h"
 #include "pipeline/internal/TelemetryMonitorInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -16,6 +17,7 @@
 #include <cstdlib>
 #include <new>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -26,6 +28,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -76,10 +79,14 @@ void operator delete[](void* pointer, std::size_t) noexcept {
 namespace telemetry_clock_probe {
 std::atomic<bool> enabled{false};
 std::atomic<std::uint64_t> utc_reads{0};
+thread_local bool slow = false; // This thread's wall-clock reads take 20 ms.
 } // namespace telemetry_clock_probe
 extern "C" int clock_gettime(clockid_t clock, struct timespec* value) noexcept {
   if (clock == CLOCK_REALTIME && telemetry_clock_probe::enabled.load()) {
     ++telemetry_clock_probe::utc_reads;
+  }
+  if (clock == CLOCK_REALTIME && telemetry_clock_probe::slow) {
+    ::usleep(20000);
   }
   return static_cast<int>(::syscall(SYS_clock_gettime, clock, value));
 }
@@ -864,6 +871,171 @@ void benchmark_window_excludes_prepare_and_drain() {
   sentinel.delay_answers(0ms);
 }
 
+// The second sample arrives just before the window closes, and Sentinel's cache drops it soon
+// after. Without `reset`, that happens while the pipeline finishes the inputs that are not
+// measured: "feed" is busy with a full queue behind it, so the calling thread waits for room. With
+// `reset`, it happens while the measured result is released, and the calling thread waits for the
+// sequence end.
+void check_the_last_sample_counts(bool with_reset) {
+  namespace engine = simaai::neat::pipeline_internal;
+  using Item = std::shared_ptr<int>;
+  RunningSentinel sentinel(5);
+  const auto take_now = [&](double power) {
+    std::this_thread::sleep_for(2ms);
+    sentinel.take_sample(power, timestamp_of(std::chrono::system_clock::now()));
+  };
+  const auto wait_until = [](const auto& ready) {
+    const auto deadline = Clock::now() + 10s;
+    while (!ready() && Clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    require(ready(), "timed out");
+  };
+  std::atomic<int> fed{0};
+  std::atomic<bool> dropped{false};
+  int results = 0;
+  const auto drop_samples = [&] {
+    std::this_thread::sleep_for(500ms);
+    for (int i = 0; i < 5; ++i) {
+      take_now(2000.0);
+    }
+    dropped = true;
+  };
+  const std::function<Item(Item)> feed = [&](Item item) {
+    if (++fed == 3) {
+      wait_until([&] { return dropped.load(); });
+    }
+    return item;
+  };
+  const std::function<Item(Item)> model = [&](Item item) {
+    if (++results == 1) {
+      wait_until([&] { return with_reset || fed >= 3; });
+      take_now(8.0);
+      // The first of two more polls has counted it by the time the second one arrives.
+      const int before = sentinel.requests("/v1/samples/latest");
+      wait_until([&] { return sentinel.requests("/v1/samples/latest") >= before + 2; });
+      take_now(16.0);
+      if (with_reset) {
+        return Item(new int(0), [&](int* value) {
+          delete value;
+          drop_samples();
+        });
+      }
+    } else if (results == 2) {
+      drop_samples();
+    }
+    return item;
+  };
+  simaai::neat::PipelineBenchmarkOptions options;
+  options.num_samples = 1;
+  options.min_duration_ms = 0;
+  options.warmup_samples = 0;
+  if (with_reset) {
+    options.reset = [] {};
+  }
+  engine::PipelineBenchmarkTimes times;
+
+  engine::pipeline_benchmark_detail::throughput_pass<
+      Item, engine::pipeline_benchmark_detail::NoThreadScope>({&feed, &model}, {{Item()}}, options,
+                                                              times, sentinel.monitor());
+
+  require(dropped, "Sentinel must drop the samples during the pass");
+  require(times.telemetry.status == "ok" && times.telemetry.samples == 2,
+          "both samples of the window must count, got " + std::to_string(times.telemetry.samples));
+  require_near(times.telemetry.power_som_watts.mean, 12.0, "mean of both samples");
+  require_near(times.telemetry.power_som_watts.maximum, 16.0, "the last sample must count");
+}
+
+void pipeline_benchmark_reads_the_last_sample_before_the_drain() {
+  check_the_last_sample_counts(/*with_reset=*/false);
+}
+
+void pipeline_benchmark_reads_the_last_sample_before_the_release() {
+  check_the_last_sample_counts(/*with_reset=*/true);
+}
+
+// "pull" lends three outputs, as a runner with zero-copy outputs does, and gives up when none comes
+// back in time. A slow Sentinel must not keep the last stage from returning them.
+void pipeline_benchmark_drains_while_sentinel_is_slow() {
+  namespace engine = simaai::neat::pipeline_internal;
+  using Output = std::shared_ptr<int>;
+  RunningSentinel sentinel;
+  std::mutex mu;
+  std::condition_variable changed;
+  int pushed = 0;
+  int lent = 0;
+  int results = 0;
+  bool measured = false; // The first result, the only measured one, is ready.
+  const std::function<Output(Output)> push = [&](Output item) {
+    std::lock_guard lock(mu);
+    ++pushed;
+    changed.notify_all();
+    return item;
+  };
+  const std::function<Output(Output)> pull = [&](Output) {
+    std::unique_lock lock(mu);
+    // The short limit starts with the final Sentinel read, not while the test is set up.
+    const auto has_room = [&] { return lent < 3; };
+    changed.wait_for(lock, 10s, [&] { return measured || has_room(); });
+    if (!changed.wait_for(lock, 500ms, has_room)) {
+      throw std::runtime_error("pull timed out");
+    }
+    ++lent;
+    return Output(new int(0), [&](int* buffer) {
+      delete buffer;
+      std::lock_guard returned(mu);
+      --lent;
+      changed.notify_all();
+    });
+  };
+  const std::function<Output(Output)> boxes = [&](Output) {
+    std::unique_lock lock(mu);
+    if (++results == 1) {
+      require(changed.wait_for(lock, 10s, [&] { return pushed >= 5; }), "inputs must be waiting");
+      sentinel.delay_answers(900ms);
+      measured = true;
+      changed.notify_all();
+    }
+    return Output();
+  };
+  simaai::neat::PipelineBenchmarkOptions options;
+  options.num_samples = 1;
+  options.min_duration_ms = 0;
+  options.warmup_samples = 0;
+  engine::PipelineBenchmarkTimes times;
+
+  engine::pipeline_benchmark_detail::throughput_pass<
+      Output, engine::pipeline_benchmark_detail::NoThreadScope>(
+      {&push, &pull, &boxes}, {{Output()}}, options, times, sentinel.monitor());
+
+  require(results == pushed && results >= 5, "every waiting input must be finished");
+  sentinel.delay_answers(0ms);
+}
+
+// A sample taken while the monitor closes its window counts, so the fps window must end after that.
+void pipeline_benchmark_window_contains_the_telemetry_window() {
+  namespace engine = simaai::neat::pipeline_internal;
+  RunningSentinel sentinel;
+  int results = 0;
+  const std::function<int(int)> model = [&](int item) {
+    telemetry_clock_probe::slow = ++results == 2; // The seal follows this call.
+    return item;
+  };
+  simaai::neat::PipelineBenchmarkOptions options;
+  options.num_samples = 1;
+  options.min_duration_ms = 0;
+  options.warmup_samples = 1;
+  engine::PipelineBenchmarkTimes times;
+
+  engine::pipeline_benchmark_detail::throughput_pass<
+      int, engine::pipeline_benchmark_detail::NoThreadScope>({&model}, {{0}}, options, times,
+                                                             sentinel.monitor());
+
+  require(times.telemetry.duration_ms >= 20.0, "the slow clock read must be in the window");
+  require(times.telemetry.duration_ms <= times.throughput_duration_ms,
+          "the telemetry window must not reach past the fps window");
+}
+
 void benchmark_rejects_bad_samples_without_changing_public_rollback() {
   for (const auto& invalid :
        {std::string("invalid"), timestamp_of(std::chrono::system_clock::now() - 1h)}) {
@@ -981,6 +1153,14 @@ RUN_TEST("unit_telemetry_monitor_test", ([] {
 
            run_case("benchmark_timestamps_and_clocks", benchmark_timestamp_and_clock_validation);
            run_case("benchmark_bounded_window", benchmark_window_excludes_prepare_and_drain);
+           run_case("pipeline_benchmark_window",
+                    pipeline_benchmark_window_contains_the_telemetry_window);
+           run_case("pipeline_benchmark_slow_sentinel",
+                    pipeline_benchmark_drains_while_sentinel_is_slow);
+           run_case("pipeline_benchmark_final_read",
+                    pipeline_benchmark_reads_the_last_sample_before_the_drain);
+           run_case("pipeline_benchmark_final_read_with_reset",
+                    pipeline_benchmark_reads_the_last_sample_before_the_release);
            run_case("benchmark_invalid_samples",
                     benchmark_rejects_bad_samples_without_changing_public_rollback);
            run_case("independent_and_exception_lifecycle",

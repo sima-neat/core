@@ -17,4 +17,5 @@
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/BoxDecodeOptions.h"
 #include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/PipelineBenchmark.h"
 #include "pipeline/StageRun.h"

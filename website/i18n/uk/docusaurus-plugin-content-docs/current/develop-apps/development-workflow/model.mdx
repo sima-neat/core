@@ -933,6 +933,116 @@ runner.close()
 
 Не порівнюйте одноразовий smoke-тест і прогрітий runner для повторного використання. Вони відповідають на різні запитання.
 
+### Бенчмарк з’єднаних моделей {#benchmark-connected-models}
+
+`model.benchmark(...)` вимірює одну модель. Якщо потрібний застосунку результат дають кілька моделей з обробкою на CPU між ними або модель, що передає стан від одного входу до наступного, використовуйте `benchmark_pipeline(stages, options)`. Перелічіть кроки як іменовані етапи. Кожен етап приймає один елемент і повертає один елемент, який стає входом наступного етапу. Значення, яке повертає останній етап, є кінцевим результатом.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto backbone = backbone_model.build();
+auto decoder = decoder_model.build();
+
+simaai::neat::PipelineBenchmarkOptions options;
+options.sequences = {{simaai::neat::make_tensor_sample("image", frame)}};
+options.cancel = [&] {
+  backbone.close_input();
+  decoder.close_input();
+};
+
+simaai::neat::BenchmarkReport report = simaai::neat::benchmark_pipeline(
+    {{"backbone", [&](simaai::neat::Sample s) { return backbone.run(s, /*timeout_ms=*/2000); }},
+     {"queries", select_queries},
+     {"decoder", [&](simaai::neat::Sample s) { return decoder.run(s, /*timeout_ms=*/2000); }},
+     {"boxes", decode_boxes}},
+    options);
+
+std::cout << "latency_p95_ms=" << report.latency_p95_ms << " fps=" << report.fps << "\n";
+for (const auto& stage : report.pipeline_stages) {
+  std::cout << stage.name << " " << stage.latency_ms << " ms\n";
+}
+report.save("pipeline.yaml");
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+backbone = backbone_model.build()
+decoder = decoder_model.build()
+
+options = pyneat.PipelineBenchmarkOptions()
+options.sequences = [[frame]]
+options.cancel = lambda: (backbone.close_input(), decoder.close_input())
+
+report = pyneat.benchmark_pipeline(
+    [("backbone", lambda frame: backbone.run([frame], timeout_ms=2000)),
+     ("queries", select_queries),
+     ("decoder", lambda inputs: decoder.run(inputs, timeout_ms=2000)),
+     ("boxes", decode_boxes)],
+    options)
+
+print("latency_p95_ms=", report.latency_p95_ms, "fps=", report.fps)
+for stage in report.pipeline_stages:
+    print(stage.name, stage.latency_ms, "ms")
+report.save("pipeline.yaml")
+```
+
+</CodeTab>
+</CodeTabs>
+
+У Python елементами можуть бути будь-які об’єкти Python, наприклад масиви, тензори або кортежі. Бенчмарк виконує два проходи, і кожен відкидає перші `warmup_samples` результатів (за замовчуванням 100). Потім кожен прохід триває, доки не отримає `num_samples` результатів і не мине `min_duration_ms`, як і в `model.benchmark(...)`.
+
+| Поле | Значення |
+| --- | --- |
+| `latency_ms`, `latency_p50_ms`, `latency_p95_ms`, `latency_p99_ms` | Час від входу першого етапу до результату останнього етапу, коли в конвеєрі лише один вхід. Усі етапи виконуються в потоці, що викликає функцію. |
+| `pipeline_stages` | Та сама затримка для кожного етапу, у порядку етапів. Середні значення етапів у сумі дають `latency_ms`, тож видно, які кроки містить результат, наприклад відновлення масок. |
+| `fps`, `throughput_samples`, `throughput_duration_ms` | Кінцеві результати за секунду з другого проходу, у якому кожен етап виконується у власному потоці, тож етапи одночасно обробляють різні входи. Кожен результат рахується один раз. Входи, що залишилися в конвеєрі наприкінці, обробляються до кінця, але не рахуються. |
+| Потужність і `telemetry` | Записуються за той самий інтервал, що й `fps`, як описано в розділі [Потужність і телеметрія плати](#power-and-board-telemetry). |
+
+Входи надаєте ви: синтетичних входів немає. Їхнє читання або декодування вимірюється, лише якщо це робить етап. Входи відтворюються без копіювання даних, тому етап не повинен змінювати свій вхід на місці; спершу скопіюйте його. Кожен список у `sequences` — це один запис, який відтворюється по порядку. Після останнього списку бенчмарк знову починає з першого. Для конвеєра, що зберігає стан, наприклад трекера чи потокової моделі мовлення, задайте `reset`, щоб повернути стан до початкового. Ця функція виконується перед кожним проходом і перед кожним записом, коли конвеєр порожній, тож обидва проходи починаються з того самого стану. Тут `infer` оновлює переданий йому стан, а `transcribe` є етапом:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.sequences = {first_recording_windows, second_recording_windows};
+auto state = stream.new_state();
+const auto transcribe = [&](simaai::neat::Sample window) { return stream.infer(window, state); };
+options.reset = [&] { state = stream.new_state(); };
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.sequences = [first_recording_windows, second_recording_windows]
+current = {"state": stream.new_state()}
+
+def transcribe(window):
+    return stream.infer(window, current["state"])
+
+def reset():
+    current["state"] = stream.new_state()
+
+options.reset = reset
+```
+
+</CodeTab>
+</CodeTabs>
+
+- Читайте й оновлюйте стан в одному етапі, і нехай цей етап використовує стан, який задав `reset`. Якщо стан оновлює наступний етап, наступний вхід може прочитати старий стан.
+- Кожен етап викликається один раз для кожного входу, у порядку входів, і ніколи одночасно з двох потоків. У проході пропускної здатності це інші потоки, ніж потік, що викликає функцію.
+- Між двома етапами очікує до чотирьох елементів. Етап, для якого немає місця, утримує ще один результат, доки місце не звільниться.
+- У тривалому вимірюванні `fps` не може залишатися вищим за 1000, поділене на час найповільнішого етапу в мілісекундах. Етап, що викликає `runner.run(...)`, тримає в моделі один вхід, доки не буде готовий результат, тож враховується весь час виклику. Коротке вимірювання може показати більше значення, бо в ньому завершуються і входи, які на його початку вже були частково оброблені.
+- Щоб входи перекривалися в межах одного runner, як у `model.benchmark(...)`, розділіть його на етап `push` і етап `pull`. За типового `queue_depth` бенчмарк тоді тримає в цьому runner до шести входів. Якщо `queue_depth` менший або етап передає вихідні буфери runner наступним етапам, входів уміщується менше і `fps` може бути заниженим. Один з’єднаний `Graph` — це два етапи: `run.push(...)` і `run.pull(...)`.
+- Кожен елемент, який повертає етап, рахується як результат. Генеруйте помилку, коли `push(...)` повертає false або коли спливає час очікування `pull(...)`. У Python він тоді повертає `None`. У C++ runner моделі повертає порожній `Sample`, а `run` від `Graph` — `std::nullopt`.
+- Якщо етап генерує виняток, бенчмарк повторно генерує цю помилку. У проході пропускної здатності він спершу відкидає елементи, що очікують, і один раз викликає `cancel`. Викличте там `runner.close_input()`: `push()`, що очікує, поверне false, а `pull()`, що очікує, повернеться, коли завершиться обробка вже переданих входів. `pull()`, що чекає на вихідні буфери, які ваш код ще утримує, завершиться лише після спливання часу очікування. Для `run` від `Graph` викличте `run.stop()`, який завершує обидва.
+- Задавайте час очікування для кожного `pull(...)` і `run(...)`. Ні `cancel`, ні Ctrl+C не можуть перервати етап, який ніколи не повертається. Для `push(...)` час очікування задати не можна: у runner моделі він може чекати необмежено, а в `run` від `Graph` час очікування може спливти, і тоді він повертає false. Конвеєру з етапом `push` потрібен `cancel`.
+- Етапи Python утримують GIL лише під час виконання. Обробка на CPU чистим Python у кількох етапах так само по черзі використовує GIL, як і у ваших власних потоках, тому `fps` може бути меншим за 1000, поділене на `latency_ms`.
+- Підсумок не виводиться. Читайте поля звіту або викличте `report.save(path)`.
+
 ### Запис телеметрії плати {#record-board-telemetry}
 
 Використовуйте `TelemetryMonitor`, щоб записувати потужність, температури, завантаження CPU та пам’ять за будь-яке вибране вами вікно, наприклад за ваш власний цикл інференсу. Він читає ці дані із [Sentinel](/tools/sentinel/) і повертає таке саме зведення `Telemetry`, як `report.telemetry`:

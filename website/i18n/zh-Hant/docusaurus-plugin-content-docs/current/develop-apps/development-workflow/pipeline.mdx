@@ -971,6 +971,8 @@ graph = pyneat.Graph("detector", graph_options)
 
 彙總的 FPS 數值看起來可能很棒，但其中一個串流可能會出現效能瓶頸。針對每個串流的指標可以偵測到問題。
 
+若要端對端測量多個串接的模型或其間的 CPU 處理，請使用 [`benchmark_pipeline`](/develop-apps/development-workflow/model#benchmark-connected-models)。
+
 ### 輸送量迴圈的結構
 
 對於應用程式推送的圖，請使用此結構。將 `next_inputs()` 替換為您的輸入來源。保持迴圈的簡單性：限制正在處理的工作量、持續進行資料提取，並且不要在熱迴圈中進行報告匯出。

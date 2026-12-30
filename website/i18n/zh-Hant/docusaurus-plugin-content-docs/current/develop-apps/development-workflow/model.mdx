@@ -929,6 +929,116 @@ runner.close()
 
 不要將一次性的煙霧測試與經過預熱的可重複使用的執行器進行比較。這兩者回答的是不同的問題。
 
+### 對串接的模型進行基準測試 {#benchmark-connected-models}
+
+`model.benchmark(...)` 只測量一個模型。若應用程式需要的結果來自多個模型及其間的 CPU 處理，或來自會將狀態從一個輸入延續到下一個輸入的模型，請使用 `benchmark_pipeline(stages, options)`。將各處理列為具名的步驟。每個步驟接收一個項目並傳回一個項目，傳回值會成為下一個步驟的輸入。最後一個步驟的傳回值就是最終結果。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto backbone = backbone_model.build();
+auto decoder = decoder_model.build();
+
+simaai::neat::PipelineBenchmarkOptions options;
+options.sequences = {{simaai::neat::make_tensor_sample("image", frame)}};
+options.cancel = [&] {
+  backbone.close_input();
+  decoder.close_input();
+};
+
+simaai::neat::BenchmarkReport report = simaai::neat::benchmark_pipeline(
+    {{"backbone", [&](simaai::neat::Sample s) { return backbone.run(s, /*timeout_ms=*/2000); }},
+     {"queries", select_queries},
+     {"decoder", [&](simaai::neat::Sample s) { return decoder.run(s, /*timeout_ms=*/2000); }},
+     {"boxes", decode_boxes}},
+    options);
+
+std::cout << "latency_p95_ms=" << report.latency_p95_ms << " fps=" << report.fps << "\n";
+for (const auto& stage : report.pipeline_stages) {
+  std::cout << stage.name << " " << stage.latency_ms << " ms\n";
+}
+report.save("pipeline.yaml");
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+backbone = backbone_model.build()
+decoder = decoder_model.build()
+
+options = pyneat.PipelineBenchmarkOptions()
+options.sequences = [[frame]]
+options.cancel = lambda: (backbone.close_input(), decoder.close_input())
+
+report = pyneat.benchmark_pipeline(
+    [("backbone", lambda frame: backbone.run([frame], timeout_ms=2000)),
+     ("queries", select_queries),
+     ("decoder", lambda inputs: decoder.run(inputs, timeout_ms=2000)),
+     ("boxes", decode_boxes)],
+    options)
+
+print("latency_p95_ms=", report.latency_p95_ms, "fps=", report.fps)
+for stage in report.pipeline_stages:
+    print(stage.name, stage.latency_ms, "ms")
+report.save("pipeline.yaml")
+```
+
+</CodeTab>
+</CodeTabs>
+
+在 Python 中，項目可以是任何 Python 物件，例如陣列、張量或 tuple。基準測試會執行兩個階段，每個階段都會捨棄前 `warmup_samples` 個結果（預設為 100）。之後，每個階段會像 `model.benchmark(...)` 一樣執行，直到取得 `num_samples` 個結果且經過 `min_duration_ms` 為止。
+
+| 欄位 | 意義 |
+| --- | --- |
+| `latency_ms`, `latency_p50_ms`, `latency_p95_ms`, `latency_p99_ms` | 從第一個步驟的輸入到最後一個步驟的結果所花的時間，管線中始終只有一個輸入。所有步驟都在呼叫端的執行緒上執行。 |
+| `pipeline_stages` | 依步驟順序列出每個步驟的相同延遲。各步驟平均值的總和等於 `latency_ms`，因此可以看出結果是否包含遮罩還原等處理。 |
+| `fps`, `throughput_samples`, `throughput_duration_ms` | 第二個階段中每秒的最終結果數。此階段中每個步驟都在各自的執行緒上執行，因此各步驟會同時處理不同的輸入。每個結果只計算一次。結束時仍在管線中的輸入會處理完畢，但不計入。 |
+| 功耗與 `telemetry` | 與[功耗與板子遙測](#power-and-board-telemetry)相同，在與 `fps` 相同的區間內記錄。 |
+
+輸入由您提供，不會產生合成輸入。只有由步驟執行時，才會測量讀取或解碼輸入的時間。輸入重播時不會複製資料，因此步驟不得就地修改輸入；若需修改，請先複製。`sequences` 中的每個清單是一段錄製資料，會依序重播。播完最後一個清單後，會從第一個清單重新開始。對於會保留狀態的管線，例如追蹤器或串流語音模型，請設定 `reset` 將狀態還原到起始狀態。它會在每個階段之前及每段錄製資料之前、管線中沒有任何輸入時執行，因此兩個階段都從相同的狀態開始。在以下範例中，`infer` 會更新傳入的狀態，而 `transcribe` 就是步驟：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.sequences = {first_recording_windows, second_recording_windows};
+auto state = stream.new_state();
+const auto transcribe = [&](simaai::neat::Sample window) { return stream.infer(window, state); };
+options.reset = [&] { state = stream.new_state(); };
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.sequences = [first_recording_windows, second_recording_windows]
+current = {"state": stream.new_state()}
+
+def transcribe(window):
+    return stream.infer(window, current["state"])
+
+def reset():
+    current["state"] = stream.new_state()
+
+options.reset = reset
+```
+
+</CodeTab>
+</CodeTabs>
+
+- 請在同一個步驟中讀取並更新狀態，並讓該步驟使用 `reset` 所設定的狀態。若由後續步驟更新，下一個輸入可能仍會讀到舊狀態。
+- 每個步驟會依輸入順序對每個輸入呼叫一次，且絕不會同時由兩個執行緒呼叫。在吞吐量階段中，呼叫步驟的執行緒不是呼叫端的執行緒。
+- 兩個步驟之間最多有四個項目等待。若沒有空位，步驟會再保留一個結果，直到有空位為止。
+- 在長時間的測量中，`fps` 不會持續高於 1000 除以最慢步驟的時間（毫秒）。呼叫 `runner.run(...)` 的步驟在結果就緒之前，只會在模型中保留一個輸入，因此整個呼叫時間都會計入。短時間的測量可能得到較高的值，因為開始時已處理到一半的輸入也會在測量期間完成。
+- 若要像 `model.benchmark(...)` 一樣，在一個 runner 中重疊處理多個輸入，請將它拆成 `push` 步驟與 `pull` 步驟。使用預設的 `queue_depth` 時，基準測試會在該 runner 中保留最多六個輸入。若 `queue_depth` 較小，或步驟將 runner 的輸出緩衝區傳給後續步驟，能保留的輸入會減少，`fps` 可能偏低。一個串接好的 `Graph` 就是兩個步驟：`run.push(...)` 與 `run.pull(...)`。
+- 步驟傳回的每個項目都會計為一個結果。當 `push(...)` 傳回 false，或 `pull(...)` 逾時，請擲回錯誤。逾時後，Python 會傳回 `None`。在 C++ 中，模型 runner 會傳回空的 `Sample`，而 `Graph` 的 `run` 會傳回 `std::nullopt`。
+- 若步驟擲回例外，基準測試會重新擲回該錯誤。在吞吐量階段中，會先捨棄等待中的項目，並呼叫一次 `cancel`。請在其中呼叫 `runner.close_input()`：等待中的 `push()` 會傳回 false，等待中的 `pull()` 則會在已送入的輸入處理完畢後返回。若 `pull()` 正在等待您的程式碼仍持有的輸出緩衝區，則只會在逾時後結束。對於 `Graph` 的 `run`，請呼叫 `run.stop()`，它會結束兩者。
+- 請為每個 `pull(...)` 與 `run(...)` 設定逾時。`cancel` 與 Ctrl+C 都無法中斷永遠不返回的步驟。`push(...)` 無法設定逾時：在模型 runner 上可能會無限期等待，在 `Graph` 的 `run` 上則可能逾時並傳回 false。含有 `push` 步驟的管線需要 `cancel`。
+- Python 步驟只在執行期間持有 GIL。多個步驟中的純 Python CPU 處理仍會輪流使用 GIL，與在您自己的執行緒中執行時相同，因此 `fps` 可能低於 1000 除以 `latency_ms`。
+- 不會輸出摘要。請讀取報告欄位或呼叫 `report.save(path)`。
+
 ### 記錄板子遙測 {#record-board-telemetry}
 
 使用 `TelemetryMonitor` 在您選擇的任何視窗（例如您自己的推論迴圈）記錄功耗、溫度、CPU 使用率與記憶體。它會從 [Sentinel](/tools/sentinel/) 讀取這些資料，並傳回與 `report.telemetry` 相同的 `Telemetry` 摘要：

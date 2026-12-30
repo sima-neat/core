@@ -16,7 +16,7 @@ SiMa.ai Neat Library のリリースノート。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `SimaBEVPoolPlanOptions::format` の既定値は `V2` に、`SimaBEVPoolOptions::plan_format` の既定値は新しい `SimaBEVPoolPlanFormat::Auto` になりました（C++ と PyNeat の両方）。既定の `SimaBEVPoolPlan` には、プールのコンテキストチャネル数である `context_channels` が必要です。0.6.2 のプランを使い続けるには `format = V1` を設定してください。`Auto` のプールは、接続された `SimaBEVPoolPlan` または `Graph::build` に渡したプランの形式を使い、どちらもなければ `V2` になります。プランと食い違う `plan_format` を持つプールでは、`Graph::build` が両方の形式を示して `misconfig.kernel_request` で失敗するようになりました（以前は最初のフレームで `infra.accelerator_execution_failed` として失敗していました）。`plan_format = V1` を設定したプールで、プランの `format` を既定のままにしている場合も、このように失敗します。プールは `Auto` のままにするか、プランにも `format = V1` を設定してください。 0.6.2 の既定値のまま入力なしで `Graph::build` を呼び、保存した V1 プランを push するアプリは、その push で失敗するようになりました。プールに `plan_format = V1` を設定してください。 BF16 入力の場合は、プランに `input_dtype = TensorDType::BFloat16` も設定してください。`V2` のプランは EV74 キャッシュをバイト単位で見積もりますが、`V1` のプランはそうではありません。また、各和はプランの点の順序に従うため、BF16 の `bev` のバイトは `V1` と異なることがあります。
 - `dtype` を明示しない場合、`Tensor.from_list` は整数を `Int32` に変換するときにオーバーフローが生じると `ValueError` を返すようになりました。表示されたインデックスを確認して値を修正するか、値を正確に保持できるサポート対象のデータ型を選んでください。
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions`、`Model::RouteOptions`、`BenchmarkReport` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `Run::push` と `Run::try_push` は、明示的な入力、入力先、ライフサイクルのエラーで `NeatError` を送出するようになりました。旧来の `[runtime.pull]` プレフィックスではなく、`misconfig.input_shape`、`misconfig.pipeline_shape`、または新しい `runtime.push` で判定してください。バックプレッシャー、入力側のクローズで false が返る動作、プルの動作は変わりません。
 - `Run::run` と `Model::Runner::run` は、入力の検証と送信に同じ `NeatError` のコードを使うようになりました。`close_input()` の後に送信が拒否され、より具体的な原因がなければ `runtime.push` になります。Python では、これらのエラーを `RuntimeError` だけで捕捉するのではなく、`pyneat.NeatError` を捕捉し、`error_code` で分岐してください。出力待ちやタイムアウトの動作は変わりません。
 - `Graph::build` と `Graph::run` は、ペイロードのない `Sample`（予約しただけの Bundle を含む）に対して、`misconfig.input_shape` 付きの `NeatError` を送出するようになりました。このような Bundle は、以前はフィールドの範囲を越えて読み取られていました。以前は空の `Sample` で通常の `std::runtime_error` が送出され、PyNeat では `RuntimeError` として報告されていました。代わりに `NeatError` を捕捉し、そのエラーコードを確認してください。
@@ -41,6 +41,10 @@ SiMa.ai Neat Library のリリースノート。
 ### 出力の配置 {#v070-output-placement}
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
+
+### ベンチマーク {#v070-benchmarks}
+
+- `benchmark_pipeline(stages, options)`（C++ `pipeline/PipelineBenchmark.h`）と `pyneat.benchmark_pipeline` は、接続された複数のモデルと CPU 処理からなるアプリケーションパイプラインをエンドツーエンドで測定します。名前付きの各ステージは 1 つの項目を受け取り、次のステージへの入力を返します。レポートには、入力から結果までのレイテンシーのパーセンタイル、`BenchmarkReport::pipeline_stages` のステージごとの同じ値、ステージを重ねて実行するパスの FPS とテレメトリが含まれます。`PipelineBenchmarkOptions::sequences` は入力を順番どおりに再生し、`reset` は各パスと各シーケンスの前に、状態を持つステージを既知の状態に戻します。[接続されたモデルのベンチマーク](/develop-apps/development-workflow/model#benchmark-connected-models)を参照してください。
 
 ### USB カメラ {#v070-usb-cameras}
 

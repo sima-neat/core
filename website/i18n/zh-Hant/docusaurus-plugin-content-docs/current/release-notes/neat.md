@@ -16,7 +16,7 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `SimaBEVPoolPlanOptions::format` 的預設值改為 `V2`，`SimaBEVPoolOptions::plan_format` 的預設值改為新的 `SimaBEVPoolPlanFormat::Auto`（C++ 與 PyNeat 皆然）。預設的 `SimaBEVPoolPlan` 需要設定 `context_channels`，即池的 context 通道數；若要沿用 0.6.2 的計畫，請設定 `format = V1`。`Auto` 的池會採用所連接的 `SimaBEVPoolPlan`，或傳給 `Graph::build` 的計畫的格式，兩者皆無時採用 `V2`。`plan_format` 與計畫不符的池，現在會使 `Graph::build` 以 `misconfig.kernel_request` 失敗並列出兩種格式，而不是在第一個影格以 `infra.accelerator_execution_failed` 失敗。設為 `plan_format = V1` 但計畫的 `format` 保持預設值的池，現在也會以此方式失敗；請讓池保持 `Auto`，或在計畫上也設定 `format = V1`。 若應用程式沿用 0.6.2 的預設值、不帶輸入呼叫 `Graph::build`，再 push 已儲存的 V1 計畫，現在會在該次 push 失敗；請在池上設定 `plan_format = V1`。 若輸入為 BF16，也請在計畫上設定 `input_dtype = TensorDType::BFloat16`：`V2` 計畫以位元組估算 EV74 快取，`V1` 計畫則不會；且每個總和依計畫的點順序計算，因此 BF16 `bev` 的位元組可能與 `V1` 不同。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions` 和 `BenchmarkReport` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
 - `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
 - `Graph::build` 和 `Graph::run` 現在會對沒有酬載的 `Sample`（包括僅預留空間的 Bundle）擲出帶有 `misconfig.input_shape` 的 `NeatError`；先前這類 Bundle 會被讀取到其欄位範圍之外。過去空的 `Sample` 會擲出一般的 `std::runtime_error`，PyNeat 會將其回報為 `RuntimeError`。請改為捕捉 `NeatError` 並檢查其錯誤碼。
@@ -41,6 +41,10 @@ SiMa.ai Neat Library 的版本資訊。
 ### 輸出配置 {#v070-output-placement}
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
+
+### 基準測試 {#v070-benchmarks}
+
+- `benchmark_pipeline(stages, options)`（C++ `pipeline/PipelineBenchmark.h`）與 `pyneat.benchmark_pipeline` 可端對端測量由多個串接模型與 CPU 步驟組成的應用程式管線。每個具名步驟接受一個項目，並傳回下一個步驟的輸入。報告提供從輸入到結果的延遲百分位數、`BenchmarkReport::pipeline_stages` 中各步驟的相同數值，以及各步驟重疊執行時的 FPS 與遙測。`PipelineBenchmarkOptions::sequences` 會依序重播輸入，`reset` 則在每個階段與每個序列之前，將有狀態的步驟還原到已知狀態。請參閱[串接模型的基準測試](/develop-apps/development-workflow/model#benchmark-connected-models)。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

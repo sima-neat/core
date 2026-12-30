@@ -92,8 +92,17 @@ struct MlaStageStats {
   std::vector<MlaStage> stages{}; ///< Empty unless `status` is "ok".
 };
 
+/// @brief Latency of one `PipelineStage` in the latency pass of `benchmark_pipeline()`.
+struct PipelineStageLatency {
+  std::string name;            ///< `PipelineStage::name`.
+  double latency_ms = 0.0;     ///< Mean time inside the stage.
+  double latency_p50_ms = 0.0; ///< Median time inside the stage.
+  double latency_p95_ms = 0.0; ///< 95th percentile.
+  double latency_p99_ms = 0.0; ///< 99th percentile.
+};
+
 /**
- * @brief Headline result returned by `Model::benchmark()`.
+ * @brief Headline result returned by `Model::benchmark()` and `benchmark_pipeline()`.
  *
  * The benchmark pushes `BenchmarkOptions::inputs` for every submission, or deterministic synthetic
  * inputs generated from `Model::input_specs()` when none are given; `input` names which.
@@ -113,6 +122,11 @@ struct MlaStageStats {
  * detected clock discontinuities make benchmark telemetry unavailable, without
  * changing standalone monitor cache-order recovery. When Sentinel is unavailable,
  * the power fields are zero and `telemetry.status` names the reason.
+ *
+ * For `benchmark_pipeline()`, counts are final results of the last stage instead of inferences,
+ * latency runs from the first stage's input to the last stage's result with one input in flight,
+ * and `pipeline_stages` gives the same latency for each stage. `input` is "provided" and the MLA
+ * stats are "not requested".
  */
 struct BenchmarkReport {
   double latency_ms = 0.0;
@@ -132,6 +146,9 @@ struct BenchmarkReport {
   MlaLayerStats mla_layer_stats;       ///< Per-layer MLA latency, when requested.
   MlaStageStats mla_stage_stats;       ///< Per-stage MLA latency, when requested.
   std::string input; ///< Measured inputs: "provided" (`BenchmarkOptions::inputs`) or "synthetic".
+  /// Latency of each stage of `benchmark_pipeline()`, in stage order. Empty for
+  /// `Model::benchmark()`.
+  std::vector<PipelineStageLatency> pipeline_stages;
 
   /**
    * @brief Write the complete report as YAML or JSON to the exact destination filename.

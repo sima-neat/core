@@ -590,6 +590,44 @@ def test_benchmark_options_are_mutable():
   assert opt.include_mla_stage_stats is True
 
 
+def test_pipeline_benchmark_options_are_mutable():
+  opt = pyneat.PipelineBenchmarkOptions()
+
+  assert opt.num_samples == 100
+  assert opt.min_duration_ms == 10000
+  assert opt.warmup_samples == 100
+  assert opt.sequences == []
+  assert opt.reset is None
+  assert opt.cancel is None
+
+  def reset():
+    pass
+
+  frame = np.zeros((2, 2), dtype=np.uint8)
+  opt.num_samples = 7
+  opt.min_duration_ms = 0
+  opt.warmup_samples = 3
+  opt.sequences = [[frame, "window"], [(1, 2)]]
+  opt.reset = reset
+  opt.cancel = reset
+
+  assert opt.num_samples == 7
+  assert opt.min_duration_ms == 0
+  assert opt.warmup_samples == 3
+  assert opt.sequences[0][0] is frame and opt.sequences[0][1] == "window"
+  assert opt.sequences[1] == [(1, 2)]
+  # The getter returns a copy; assign a new list to change the inputs.
+  opt.sequences.append([frame])
+  assert len(opt.sequences) == 2
+  assert opt.reset is reset and opt.cancel is reset
+  opt.reset = None
+  opt.cancel = None
+  assert opt.reset is None and opt.cancel is None
+  with pytest.raises(TypeError):
+    opt.reset = 1
+  assert callable(pyneat.benchmark_pipeline)
+
+
 def test_benchmark_options_hold_provided_inputs():
   opt = pyneat.BenchmarkOptions()
   image = pyneat.Tensor.from_numpy(np.zeros((720, 1280, 3), dtype=np.uint8), copy=True,

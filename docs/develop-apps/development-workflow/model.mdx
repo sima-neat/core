@@ -989,6 +989,151 @@ carry batches.
 
 Do not compare a one-shot smoke test against a warmed reusable runner. Those answer different questions.
 
+### Benchmark connected models {#benchmark-connected-models}
+
+`model.benchmark(...)` measures one model. When the result your application needs comes from
+several models with CPU work between them, or from a model that carries state from one input to
+the next, use `benchmark_pipeline(stages, options)`. List the steps as named stages. Each stage
+takes one item and returns one item, which becomes the next stage's input. The last stage's return
+value is the final result.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+auto backbone = backbone_model.build();
+auto decoder = decoder_model.build();
+
+simaai::neat::PipelineBenchmarkOptions options;
+options.sequences = {{simaai::neat::make_tensor_sample("image", frame)}};
+options.cancel = [&] {
+  backbone.close_input();
+  decoder.close_input();
+};
+
+simaai::neat::BenchmarkReport report = simaai::neat::benchmark_pipeline(
+    {{"backbone", [&](simaai::neat::Sample s) { return backbone.run(s, /*timeout_ms=*/2000); }},
+     {"queries", select_queries},
+     {"decoder", [&](simaai::neat::Sample s) { return decoder.run(s, /*timeout_ms=*/2000); }},
+     {"boxes", decode_boxes}},
+    options);
+
+std::cout << "latency_p95_ms=" << report.latency_p95_ms << " fps=" << report.fps << "\n";
+for (const auto& stage : report.pipeline_stages) {
+  std::cout << stage.name << " " << stage.latency_ms << " ms\n";
+}
+report.save("pipeline.yaml");
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+backbone = backbone_model.build()
+decoder = decoder_model.build()
+
+options = pyneat.PipelineBenchmarkOptions()
+options.sequences = [[frame]]
+options.cancel = lambda: (backbone.close_input(), decoder.close_input())
+
+report = pyneat.benchmark_pipeline(
+    [("backbone", lambda frame: backbone.run([frame], timeout_ms=2000)),
+     ("queries", select_queries),
+     ("decoder", lambda inputs: decoder.run(inputs, timeout_ms=2000)),
+     ("boxes", decode_boxes)],
+    options)
+
+print("latency_p95_ms=", report.latency_p95_ms, "fps=", report.fps)
+for stage in report.pipeline_stages:
+    print(stage.name, stage.latency_ms, "ms")
+report.save("pipeline.yaml")
+```
+
+</CodeTab>
+</CodeTabs>
+
+In Python, the items are any Python objects, such as arrays, tensors or tuples. The benchmark
+runs two passes, and each discards its first `warmup_samples` results (100 by default). Each pass
+then runs until it has `num_samples` results and `min_duration_ms` has elapsed, as
+`model.benchmark(...)` does.
+
+| Field | Meaning |
+| --- | --- |
+| `latency_ms`, `latency_p50_ms`, `latency_p95_ms`, `latency_p99_ms` | Time from the first stage's input to the last stage's result, with one input in the pipeline. All stages run on the calling thread. |
+| `pipeline_stages` | The same latency for each stage, in stage order. The stage means add up to `latency_ms`, so you can see which steps a result includes, such as mask restoration. |
+| `fps`, `throughput_samples`, `throughput_duration_ms` | Final results per second from a second pass in which each stage runs on its own thread, so stages work on different inputs at once. Each result counts once. Inputs still in the pipeline at the end are finished but not counted. |
+| Power and `telemetry` | Recorded over the same window as `fps`, as in [Power and board telemetry](#power-and-board-telemetry). |
+
+You supply the inputs: there are no synthetic inputs. Reading or decoding them is measured only
+if a stage does it. They are replayed without copying their data, so a stage must not modify its
+input in place; copy it first. Each list in `sequences` is one recording,
+replayed in order. After the last list, the benchmark starts again at the first. For a pipeline
+that carries state, such as a tracker or a streaming speech model, set `reset` to put the state
+back to its start. It runs before each pass and before each recording, with nothing in the
+pipeline, so both passes start from the same state. Here `infer` updates the state it is given, and
+`transcribe` is the stage:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+options.sequences = {first_recording_windows, second_recording_windows};
+auto state = stream.new_state();
+const auto transcribe = [&](simaai::neat::Sample window) { return stream.infer(window, state); };
+options.reset = [&] { state = stream.new_state(); };
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options.sequences = [first_recording_windows, second_recording_windows]
+current = {"state": stream.new_state()}
+
+def transcribe(window):
+    return stream.infer(window, current["state"])
+
+def reset():
+    current["state"] = stream.new_state()
+
+options.reset = reset
+```
+
+</CodeTab>
+</CodeTabs>
+
+- Read and update the state in the same stage, and make that stage use the state that `reset` set.
+  If a later stage updates it, the next input can still read the old state.
+- Each stage is called once for every input, in input order, and never by two threads at the same
+  time. In the throughput pass the threads differ from the calling thread.
+- Up to four items wait between two stages. A stage that finds no room holds one more result until
+  there is room.
+- In a long measurement, `fps` cannot stay above 1000 divided by the time of the slowest stage in
+  milliseconds. A stage that calls `runner.run(...)` keeps one input in the model until its result
+  is ready, so the whole call counts. A short measurement can read higher, because inputs that were
+  already partly processed when it started also finish in it.
+- To overlap inputs inside one runner, as `model.benchmark(...)` does, split it into a `push` stage
+  and a `pull` stage. With the default `queue_depth`, the benchmark then keeps up to six inputs in
+  that runner. With a smaller `queue_depth`, or when a stage passes the runner's output buffers on
+  to later stages, fewer inputs fit and `fps` can read low. A single connected `Graph` is two
+  stages: `run.push(...)` and `run.pull(...)`.
+- Every item a stage returns counts as a result. Throw an error when `push(...)` returns false or
+  `pull(...)` times out. A timeout returns `None` in Python. In C++, a model runner returns an empty
+  `Sample`, and the `run` of a `Graph` returns `std::nullopt`.
+- If a stage throws, the benchmark rethrows that error. In the throughput pass it first drops the
+  waiting items and calls `cancel` once. Call `runner.close_input()` there: a waiting `push()`
+  returns false, and a waiting `pull()` returns once the inputs already pushed are done. A `pull()`
+  that waits for output buffers your code still holds ends only at its timeout. For the `run` of a
+  `Graph`, call `run.stop()`, which ends both.
+- Give every `pull(...)` and `run(...)` a timeout. Neither `cancel` nor Ctrl+C can interrupt a
+  stage that never returns. `push(...)` takes no timeout: on a model runner it can wait without
+  limit, and on the `run` of a `Graph` it can time out and return false. A pipeline with a `push`
+  stage needs `cancel`.
+- Python stages hold the GIL only while they run. Pure-Python CPU work in several stages still
+  takes turns on the GIL, as it would in your own threads, so `fps` can be lower than 1000 divided
+  by `latency_ms`.
+- No summary is printed. Read the report fields or call `report.save(path)`.
+
 ### Record board telemetry {#record-board-telemetry}
 
 Use `TelemetryMonitor` to record power, temperatures, CPU usage, and memory over any window you
