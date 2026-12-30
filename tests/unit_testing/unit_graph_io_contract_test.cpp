@@ -569,6 +569,23 @@ RUN_TEST(
         require(saved["model_execution"]["inference_output_buffers"] == 5 &&
                     saved["model_execution"]["inference_async"] == false,
                 "direct graph must save its own resolved execution settings");
+        auto merged = base.advanced_execution;
+        merged.overlay(route.advanced_execution);
+        require(merged.inference_output_buffers == 5 && merged.inference_async == false &&
+                    merged.internal_queue_depth == 0 && merged.preprocess_target == "",
+                "a route execution field that is set must replace the model value");
+        AdvancedExecutionOptions async_only;
+        async_only.inference_async = false;
+        merged = base.advanced_execution;
+        merged.overlay(async_only);
+        require(merged.inference_output_buffers == 3 && merged.inference_async == false &&
+                    merged.internal_queue_depth == 4 && !merged.preprocess_target,
+                "a route execution field left unset must keep the model value");
+        merged = base.advanced_execution;
+        merged.overlay(AdvancedExecutionOptions{});
+        require(merged.inference_output_buffers == 3 && merged.inference_async == true &&
+                    merged.internal_queue_depth == 4 && !merged.preprocess_target,
+                "an all-unset route advanced_execution must change nothing");
         Graph wrapper;
         wrapper.add(model.graph(route));
         wrapper.save(path);
