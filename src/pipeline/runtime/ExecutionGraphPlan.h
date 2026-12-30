@@ -510,8 +510,12 @@ struct RuntimeCompileOptions {
   bool linear_compat = false;
 };
 
+// `seedless_build`: Graph::build(RunOptions), whose Run prepares segments from their first push.
+// `build_input`: a connected graph's Graph::build(inputs) inputs, read only for SimaBEVPool plan
+// formats; unlike `seed`, it does not shape the lowering.
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& graph, const RunOptions& opt,
-                                        std::optional<Sample> seed);
+                                        std::optional<Sample> seed, bool seedless_build,
+                                        const Sample* build_input);
 
 // Built-in routing stages preserve tensor storage and shape.
 bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);
