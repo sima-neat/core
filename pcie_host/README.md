@@ -46,7 +46,7 @@ The GenAI C++ API is `simaai/neat/pcie/genai/GenAIModel.h`; Python exposes
 `pyneatpcie.genai`. Pass a host model directory: absolute, or relative to the
 application's current working directory. Model files load as needed over PCIe;
 keep them readable and unchanged while the model is open. Use matching host/card
-GenAI packages. Relink C++ host applications when upgrading to GenAI protocol v4.
+GenAI packages, and rebuild C++ host applications after upgrading them.
 Callers supply explicit conversation history in each request.
 VLM requests accept in-memory RGB images. For an audio-capable model, put text,
 RGB images, and audio in the desired order in `ChatMessage.parts`.

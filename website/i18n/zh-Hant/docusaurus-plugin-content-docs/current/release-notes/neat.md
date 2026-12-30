@@ -16,13 +16,14 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `SimaBEVPoolPlanOptions::format` 的預設值改為 `V2`，`SimaBEVPoolOptions::plan_format` 的預設值改為新的 `SimaBEVPoolPlanFormat::Auto`（C++ 與 PyNeat 皆然）。預設的 `SimaBEVPoolPlan` 需要設定 `context_channels`，即池的 context 通道數；若要沿用 0.6.2 的計畫，請設定 `format = V1`。`Auto` 的池會採用所連接的 `SimaBEVPoolPlan`，或傳給 `Graph::build` 的計畫的格式，兩者皆無時採用 `V2`。`plan_format` 與計畫不符的池，現在會使 `Graph::build` 以 `misconfig.kernel_request` 失敗並列出兩種格式，而不是在第一個影格以 `infra.accelerator_execution_failed` 失敗。設為 `plan_format = V1` 但計畫的 `format` 保持預設值的池，現在也會以此方式失敗；請讓池保持 `Auto`，或在計畫上也設定 `format = V1`。 若應用程式沿用 0.6.2 的預設值、不帶輸入呼叫 `Graph::build`，再 push 已儲存的 V1 計畫，現在會在該次 push 失敗；請在池上設定 `plan_format = V1`。 若輸入為 BF16，也請在計畫上設定 `input_dtype = TensorDType::BFloat16`：`V2` 計畫以位元組估算 EV74 快取，`V1` 計畫則不會；且每個總和依計畫的點順序計算，因此 BF16 `bev` 的位元組可能與 `V1` 不同。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions` 和 `genai::ChatMessage` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
 - `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
 - `Graph::build` 和 `Graph::run` 現在會對沒有酬載的 `Sample`（包括僅預留空間的 Bundle）擲出帶有 `misconfig.input_shape` 的 `NeatError`；先前這類 Bundle 會被讀取到其欄位範圍之外。過去空的 `Sample` 會擲出一般的 `std::runtime_error`，PyNeat 會將其回報為 `RuntimeError`。請改為捕捉 `NeatError` 並檢查其錯誤碼。
 - 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- 請同時升級 PCIe 主機與卡端 GenAI 套件：若主機或卡端仍是較早的版本，模型將無法啟動。`pcie::genai::ChatMessage` 新增了 `parts`，因此請以更新後的標頭檔重新建置 C++ 主機應用程式；僅重新連結舊的目的檔並不足夠。請參閱[套件相容性](/develop-apps/development-workflow/genai-model/pcie-api#package-compatibility)。
 - 匯出 JSON 時，縮排超過 1024 現在會傳回 `misconfig.option_out_of_range`。先前這可能導致 JSON 損毀或程序當機。匯出 Run 的量測結果時，每個外掛程式現在只會在所屬節點下列出一次，因此這些列的總和可能會改變。
 
 ### EV74 韌體 {#v070-ev74-firmware}
@@ -45,6 +46,11 @@ SiMa.ai Neat Library 的版本資訊。
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
+
+### GenAI 音訊聊天 {#v070-genai-audio}
+
+- 接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。`VisionLanguageModel` 新增了 `accepts_audio()`。請設定 `GenerationRequest::prompt` 搭配 `audio_file` 或 `audio`，或將文字、圖片和音訊依序放入新的 `ChatMessage::parts`。`EncodedAudio` 承載 base64 WAV 或 MP3 資料。PCIe GenAI API 也接受相同的輸入。請參閱[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api)和 [PCIe GenAI API](/develop-apps/development-workflow/genai-model/pcie-api)。
+- `GenAIServer` 在 `/v1/chat/completions` 上以 `input_audio` 內容部分接受音訊，在 `/api/chat` 和 `/api/generate` 上則以 `images` 中的 base64 WAV 或 MP3 項目接受音訊。請參閱 [GenAI 伺服器](/develop-apps/development-workflow/genai-model/genai-server)。
 
 ### 棄用項目 {#v070-deprecations}
 

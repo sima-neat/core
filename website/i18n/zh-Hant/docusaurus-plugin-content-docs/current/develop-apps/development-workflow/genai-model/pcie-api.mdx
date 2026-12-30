@@ -19,6 +19,10 @@ slug: /develop-apps/development-workflow/genai-model/pcie-api
 - 確認連接的卡片已按照安裝步驟完成設定。
 - 在主機上準備 LLiMa 模型目錄。請傳入絕對路徑，或相對於應用程式目前工作目錄的路徑，而非卡端本機路徑。模型開啟期間，請保持檔案可讀取且不要變更。
 
+### 套件相容性 {#package-compatibility}
+
+請安裝同一版本的主機與卡端 GenAI 套件，並在升級後重新建置 C++ 主機應用程式。套件不相容時，開啟模型會失敗並出現 `GenAI protocol/session mismatch`，或在 `connection.startup_timeout_ms`（預設 15 分鐘）到期後出現 `GenAI worker readiness timed out`。
+
 ## 執行文字請求
 
 此範例假設應用程式目前工作目錄下的 `./models/` 中已有 `Qwen3-0.6B-Autoround-a16w4`。
@@ -72,14 +76,68 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 產生文字時，請將 `request.reasoning_effort` 設為 `"low"`（預設值）、
 `"medium"` 或 `"high"`。它與控制是否傳回推理內容的 `request.enable_thinking` 無關。
-請使用相符的主機與卡端套件：GenAI 通訊協定修訂版 3 會拒絕較舊的對端，
-而不是暗中忽略要求的推理強度。更新套件後，請重新建置 C++ 主機應用程式。
 
 ## 串流、媒體與多個模型
 
 - 使用 `model.stream(request)` 並逐一讀取 `TokenSample` 值來串流輸出。在重複使用模型之前，呼叫 `cancel()` 並讀取終止樣本。每個模型同時只能有一個作用中的請求。
-- VLM 使用 `request.images`（UInt8 HWC RGB PCIe 張量；Python 也接受 NumPy 陣列）。請在應用程式中讀取影像檔案，並在指派前轉換為 RGB。ASR 使用 `request.audio_file` 或 `request.audio`（Float32 單聲道取樣值）搭配 `request.sample_rate`。
+- VLM 使用 `request.images`（UInt8 HWC RGB PCIe 張量；Python 也接受 NumPy 陣列）。請在應用程式中讀取影像檔案，並在指派前轉換為 RGB。ASR 使用 `request.audio_file` 或 `request.audio`（Float32 單聲道取樣值）搭配 `request.sample_rate`，且不設定提示詞。
 - 透過 `request.messages` 傳入對話歷史；獨立請求不會繼承先前的歷史。
 - 為獨立模型建立各自的控制代碼。GenAI 模型可與視覺模型共存，但受限於卡端資源；吞吐量取決於工作負載。
+
+## 在聊天請求中加入音訊
+
+接受音訊的聊天模型（例如多模態 Gemma 4 E2B 或 E4B）可同時接收提示詞與音訊。傳送音訊前，請確認 `model.task()` 為 `GenAITask::VisionLanguage`，且 `model.accepts_audio()` 為 true；ASR 模型也接受音訊，但不接受提示詞。單一輪次時，請設定 `request.prompt`，並設定 `request.audio_file` 或 `request.audio` 其中之一。若要傳送對話歷史，請依模型應讀取的順序，將文字、影像和音訊放入 `ChatMessage.parts`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+genai::GenAIModel model("./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4", connection);
+
+genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+std::cout << model.run(request).text << '\n';
+
+genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << '\n';
+model.close();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model_dir = "./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+with genai.GenAIModel(model_dir, connection) as model:
+    request = genai.GenerationRequest()
+    request.prompt = "Summarize the recording."
+    request.audio_file = Path("call.wav")
+    print(model.run(request).text)
+
+    turn = genai.ChatMessage()
+    turn.role = "user"
+    turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
+    chat = genai.GenerationRequest()
+    chat.messages = [turn]
+    print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+其中 `image` 是 UInt8 RGB `[H,W,3]` PCIe 張量，`rgb` 是同一影像的 C 連續 NumPy 陣列。在 Python 中，請為 `parts` 和 `messages` 指派完整清單；附加項目不會變更請求。
+
+- 在 `parts` 中，一維張量是音訊，其他張量必須是 UInt8 RGB `[H,W,3]` 影像，路徑則一律代表音訊檔案。在 Python 中，`str` 代表文字，因此音訊檔案請使用 `pathlib.Path`。
+- PCM 取樣值請使用 Float32 單聲道 `[N]` 張量，例如 C++ 的 `pcie::Tensor::from_vector(samples, {n})` 或 Python 的一維、C 連續 `float32` NumPy 陣列，並設定 `request.sample_rate`（預設值 16000）。
+- 若 WAV 或 MP3 資料已在記憶體中，請加入 `EncodedAudio`，其 `data` 為 base64，`format` 設為 `"wav"` 或 `"mp3"`。
+- 單一請求的媒體總計最多 256 MiB。主機會將媒體寫入 `connection.media_directory` 下。
 
 共通的請求、結果與串流概念請參閱[直接 GenAI API](/develop-apps/development-workflow/genai-model/direct-api)。請使用 PCIe 請求／張量型別，而非本機 Core 型別。此遠端 API 不提供 LoRA 切換、快取影像重複使用或 GenAI 圖組合。

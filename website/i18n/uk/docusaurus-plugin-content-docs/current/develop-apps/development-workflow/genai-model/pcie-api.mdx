@@ -19,6 +19,10 @@ API використовує той самий підхід до запитів 
 - Переконайтеся, що підключену карту налаштовано згідно з інструкціями встановлення.
 - Підготуйте теку моделі LLiMa на хості. Передайте абсолютний шлях або шлях відносно поточної робочої теки застосунку, а не локальний шлях на карті. Поки модель відкрита, зберігайте файли доступними для читання та не змінюйте їх.
 
+### Сумісність пакетів {#package-compatibility}
+
+Встановлюйте пакети GenAI хоста й карти з одного випуску та повторно збирайте хостові застосунки C++ після їх оновлення. Якщо пакети несумісні, відкриття моделі завершується помилкою `GenAI protocol/session mismatch` або `GenAI worker readiness timed out` після спливу `connection.startup_timeout_ms` (за замовчуванням 15 хвилин).
+
 ## Виконання текстового запиту
 
 У цьому прикладі передбачається, що `Qwen3-0.6B-Autoround-a16w4` доступна в `./models/` відносно поточної робочої теки застосунку.
@@ -72,16 +76,69 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 
 Для генерування тексту задайте `request.reasoning_effort` як `"low"` (значення за
 замовчуванням), `"medium"` або `"high"`. Це не залежить від `request.enable_thinking`,
-який керує поверненням міркувань. Використовуйте узгоджені пакети хоста й карти:
-ревізія 3 протоколу GenAI відхиляє старіші сторони з’єднання замість непомітного
-ігнорування запитаного рівня зусиль. Повторно зберіть хостові застосунки C++ після
-оновлення пакетів.
+який керує поверненням міркувань.
 
 ## Потоковий вивід, медіа та кілька моделей
 
 - Використовуйте `model.stream(request)` та ітеруйте значення `TokenSample` для потокового виводу. Перед повторним використанням моделі викличте `cancel()` і прочитайте завершальний зразок. На одну модель дозволено лише один активний запит.
-- Для VLM використовуйте `request.images` (тензори PCIe UInt8 HWC RGB; Python також приймає масиви NumPy). Завантажуйте файли зображень у застосунку та перетворюйте їх на RGB перед присвоєнням. Для ASR використовуйте `request.audio_file` або `request.audio` (монофонічні відліки Float32) разом із `request.sample_rate`.
+- Для VLM використовуйте `request.images` (тензори PCIe UInt8 HWC RGB; Python також приймає масиви NumPy). Завантажуйте файли зображень у застосунку та перетворюйте їх на RGB перед присвоєнням. Для ASR використовуйте `request.audio_file` або `request.audio` (монофонічні відліки Float32) разом із `request.sample_rate`, без промпту.
 - Передавайте історію розмови через `request.messages`; окремі запити не успадковують попередню історію.
 - Створюйте окремі дескриптори для незалежних моделей. Моделі GenAI можуть співіснувати з моделями комп’ютерного зору в межах ресурсів карти; пропускна здатність залежить від навантаження.
+
+## Додавання аудіо до запиту чату
+
+Чат-моделі, що приймають аудіо, як-от мультимодальні Gemma 4 E2B або E4B, отримують аудіо разом із промптом. Перш ніж надсилати аудіо, перевірте, що `model.task()` дорівнює `GenAITask::VisionLanguage`, а `model.accepts_audio()` повертає true; ASR-модель теж приймає аудіо, але не приймає промпт. Для одного ходу розмови задайте `request.prompt` і один із параметрів `request.audio_file` або `request.audio`. Для історії розмови додайте текст, зображення й аудіо до `ChatMessage.parts` у тому порядку, в якому модель має їх прочитати:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+genai::GenAIModel model("./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4", connection);
+
+genai::GenerationRequest request;
+request.prompt = "Summarize the recording.";
+request.audio_file = "call.wav";
+std::cout << model.run(request).text << '\n';
+
+genai::ChatMessage turn;
+turn.role = "user";
+turn.parts = {image, std::filesystem::path{"call.wav"},
+              std::string{"Does the speaker describe this picture?"}};
+genai::GenerationRequest chat;
+chat.messages = {turn};
+std::cout << model.run(chat).text << '\n';
+model.close();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+from pathlib import Path
+
+model_dir = "./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+with genai.GenAIModel(model_dir, connection) as model:
+    request = genai.GenerationRequest()
+    request.prompt = "Summarize the recording."
+    request.audio_file = Path("call.wav")
+    print(model.run(request).text)
+
+    turn = genai.ChatMessage()
+    turn.role = "user"
+    turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
+    chat = genai.GenerationRequest()
+    chat.messages = [turn]
+    print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Тут `image` — тензор PCIe UInt8 RGB `[H,W,3]`, а `rgb` — те саме зображення як C-неперервний масив NumPy. У Python присвоюйте `parts` і `messages` повні списки: додавання елементів до них не змінює запит.
+
+- У `parts` одновимірний тензор — це аудіо, будь-який інший тензор має бути зображенням UInt8 RGB `[H,W,3]`, а шлях завжди означає аудіофайл. У Python `str` — це текст, тому для аудіофайлу використовуйте `pathlib.Path`.
+- Для відліків PCM використовуйте монофонічний тензор Float32 `[N]`, наприклад `pcie::Tensor::from_vector(samples, {n})` у C++ або одновимірний C-неперервний масив NumPy `float32` у Python, і задайте `request.sample_rate` (за замовчуванням 16000).
+- Для даних WAV або MP3, які вже є в пам’яті, додайте `EncodedAudio` з `data` у base64 і `format` зі значенням `"wav"` або `"mp3"`.
+- Загальний обсяг медіа одного запиту — не більше 256 MiB. Хост записує їх у `connection.media_directory`.
 
 Спільні концепції запитів, результатів і потокового виводу описано в [прямих GenAI API](/develop-apps/development-workflow/genai-model/direct-api). Використовуйте типи запитів і тензорів PCIe замість локальних типів Core. Цей віддалений API не надає перемикання LoRA, повторного використання кешованих зображень чи композиції графа GenAI.
