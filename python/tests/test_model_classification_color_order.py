@@ -28,7 +28,7 @@ LABRADOR = Path("pcie_host/tutorials/assets/labrador.jpg")
 
 
 def _logits(image, pixel_format):
-  # One Model per format: Model.run keeps the runner its first frame built.
+  # One Model per format, so each frame runs on a new Model.
   model = _image_input_model(model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR"))
   frame = pyneat.Tensor.from_numpy(image, copy=True, image_format=pixel_format)
   outputs = model.run([frame], timeout_ms=TIMEOUT_MS)
