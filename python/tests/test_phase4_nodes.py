@@ -61,6 +61,28 @@ def test_caps_and_media_nodes_construct():
     assert isinstance(node, pyneat.Node)
 
 
+@pytest.mark.parametrize("name", ["YUYV", "YUY2", "yuyv", "yuy2"])
+def test_caps_raw_delivers_packed_frames_for_every_yuyv_spelling(name):
+  graph = pyneat.Graph()
+  graph.custom_with_role(
+      "videotestsrc num-buffers=1 is-live=false ! "
+      "video/x-raw,format=RGB,width=32,height=24,framerate=30/1",
+      pyneat.InputRole.Source,
+  )
+  graph.add(pyneat.nodes.video_convert())
+  graph.add(pyneat.nodes.caps_raw(name))
+  graph.add(pyneat.nodes.output())
+  run = graph.build()
+  try:
+    sample = run.pull(5000)
+  finally:
+    run.close()
+  assert sample.format == "YUY2"
+  [tensor] = sample.tensors
+  assert tensor.dtype == pyneat.TensorDType.UInt8
+  assert list(tensor.shape) == [24, 32, 2]
+
+
 def test_video_rate_drops_only():
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.video_rate())

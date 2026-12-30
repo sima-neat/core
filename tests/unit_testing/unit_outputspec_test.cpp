@@ -171,12 +171,30 @@ void check_group_byte_estimates() {
   check(nodes::groups::RtspDecodedInputOptions{}, nodes::groups::RtspDecodedInputOutputSpec);
 }
 
+void check_packed_caps_name() {
+  using namespace simaai::neat;
+  // YUY2 first: the spelling GStreamer already accepts must stay unchanged.
+  for (const std::string name : {"YUY2", "YUYV", "yuyv", "yuy2"}) {
+    const auto caps = nodes::CapsRaw(name, 8, 6, 30);
+    require_contains(caps->backend_fragment(0), "format=YUY2,",
+                     "CapsRaw must write the GStreamer caps name for " + name);
+    const std::vector<std::shared_ptr<Node>> nodes{caps};
+    require(derive_output_spec(nodes, OutputSpec{}).format == name,
+            "CapsRaw output spec must keep the caller's format name: " + name);
+    CameraInputOptions camera;
+    camera.format = name;
+    require_contains(CameraInput(camera).caps_string(), "format=YUY2,",
+                     "CameraInput must write the GStreamer caps name for " + name);
+  }
+}
+
 } // namespace
 
 int main() {
   try {
     check_raw_image_layouts();
     check_group_byte_estimates();
+    check_packed_caps_name();
     simaai::neat::OutputSpec nv12;
     nv12.media_type = "video/x-raw";
     nv12.format = "NV12";

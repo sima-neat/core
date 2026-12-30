@@ -245,7 +245,8 @@ void check_invalid_options() {
       "unsupported decode type", "invalid SimaDecode type");
 
   simaai::neat::SimaDecodeOptions unsupported_raw_format;
-  for (const auto format : {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::NV16}) {
+  for (const auto format : {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::NV16,
+                            simaai::neat::FormatTag::YUYV}) {
     unsupported_raw_format.out_format = format;
     require_throws_with(
         [&] {
@@ -275,6 +276,28 @@ void check_invalid_options() {
   require(nv16_spec.layout == "Planar" && nv16_spec.memory == "SystemMemory" &&
               nv16_spec.byte_size == 1280U * 720U * 2U,
           "converted NV16 output must advertise its planar 4:2:2 boundary");
+}
+
+void check_converted_output_caps_name() {
+  using simaai::neat::FormatTag;
+  simaai::neat::SimaDecodeOptions options;
+  options.raw_output = false;
+  options.out_format = FormatTag::YUYV;
+  const simaai::neat::SimaDecode yuyv(options);
+  const std::string fragment = yuyv.backend_fragment(2);
+  require_contains(fragment, "video/x-raw(memory:SystemMemory),format=YUY2\"",
+                   "converted YUYV output must use the GStreamer caps name");
+  require_not_contains(fragment, "format=YUYV", "YUYV is not a GStreamer raw video format");
+  require(yuyv.output_spec(encoded_h264_spec()).format == "YUYV",
+          "converted YUYV output spec must keep the public format name");
+
+  for (const auto format : {FormatTag::RGB, FormatTag::BGR, FormatTag::GRAY8, FormatTag::NV12,
+                            FormatTag::NV16, FormatTag::I420}) {
+    options.out_format = format;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(2),
+                     std::string("format=") + simaai::neat::format_tag_name(format) + "\"",
+                     "converted output caps name changed");
+  }
 }
 
 // SOI, APP0 and a 3-component SOF0 with the given luma sampling (chroma 1x1), then SOS.
@@ -375,6 +398,7 @@ int main() {
     check_decoder_controls();
     check_unknown_decoder_tuning_is_refused();
     check_invalid_options();
+    check_converted_output_caps_name();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();
 

@@ -2,6 +2,7 @@
 
 #include "contracts/ConfigurationError.h"
 #include "gst/GstHelpers.h"
+#include "pipeline/FormatSpec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -157,7 +158,7 @@ void append_camera_controls(std::ostringstream& ss, const CameraInputOptions& op
 std::string camera_caps_string(const CameraInputOptions& opt) {
   std::ostringstream caps;
   caps << "video/x-raw";
-  caps << ",format=" << upper_copy(opt.format);
+  caps << ",format=" << normalize_caps_format_for_media("video/x-raw", upper_copy(opt.format));
   if (opt.width > 0)
     caps << ",width=" << opt.width;
   if (opt.height > 0)

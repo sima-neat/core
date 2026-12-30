@@ -463,6 +463,35 @@ int run_even_caps() {
   return 0;
 }
 
+void check_hardware_round_trip(const simaai::neat::nodes::groups::ImageInputGroupOptions& opt,
+                               PixelFormat expected, const std::string& label) {
+  simaai::neat::Graph p;
+  p.add(simaai::neat::nodes::groups::ImageInputGroup(opt));
+  p.add(simaai::neat::nodes::Output());
+
+  auto run = p.build();
+  int count = 0;
+  for (;;) {
+    simaai::neat::Sample sample;
+    simaai::neat::PullError error;
+    const auto status = run.pull(5000, sample, &error);
+    if (status == simaai::neat::PullStatus::Closed)
+      break;
+    require(status == simaai::neat::PullStatus::Ok,
+            label + " image encode/decode failed: " + error.message);
+    const auto frames = simaai::neat::tensors_from_sample(sample, true);
+    require(frames.size() == 1 && frames.front().image_format() == expected,
+            label + " image group returned wrong format");
+    require(frames.front().width() == 256 && frames.front().height() == 256,
+            label + " image group returned wrong geometry");
+    ++count;
+  }
+  run.stop();
+  require(count == 5, label + " image encode/decode lost finite-source frames");
+  std::cout << "[OK] " << label << " ImageInputGroup hardware encode/decode frames=" << count
+            << "\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -492,33 +521,18 @@ int main(int argc, char** argv) {
       opt.sima_decoder.raw_output = true;
     }
 
+    if (hardware) {
+      check_hardware_round_trip(opt, PixelFormat::NV12, "NV12");
+      auto yuyv = opt;
+      yuyv.sima_decoder.raw_output = false;
+      yuyv.output_caps.format = simaai::neat::FormatTag::YUYV;
+      check_hardware_round_trip(yuyv, PixelFormat::YUYV, "YUYV");
+      return 0;
+    }
+
     simaai::neat::Graph p;
     p.add(simaai::neat::nodes::groups::ImageInputGroup(opt));
     p.add(simaai::neat::nodes::Output());
-
-    if (hardware) {
-      auto run = p.build();
-      int count = 0;
-      for (;;) {
-        simaai::neat::Sample sample;
-        simaai::neat::PullError error;
-        const auto status = run.pull(5000, sample, &error);
-        if (status == simaai::neat::PullStatus::Closed)
-          break;
-        require(status == simaai::neat::PullStatus::Ok,
-                "image encode/decode failed: " + error.message);
-        const auto frames = simaai::neat::tensors_from_sample(sample, true);
-        require(frames.size() == 1 && frames.front().is_nv12(),
-                "image group returned wrong format");
-        require(frames.front().width() == 256 && frames.front().height() == 256,
-                "image group returned wrong geometry");
-        ++count;
-      }
-      run.stop();
-      require(count == 5, "image encode/decode lost finite-source frames");
-      std::cout << "[OK] ImageInputGroup hardware encode/decode frames=" << count << "\n";
-      return 0;
-    }
 
     bool got = false;
     p.set_tensor_callback([&](const simaai::neat::Tensor&) {
