@@ -825,13 +825,15 @@ SuperPoint 使用與其他模型管理的 BoxDecode 系列相同的 MPK 到已�
 - 模型管理路徑與獨立路徑會解析出相同的佈局、啟用函數及類別數。
 - 輸出包含邊界框、遮罩與關鍵點，各有 `top_k` 個槽位。`decode_segmentation_pose(...)` 傳回全部三者；`decode_bbox(...)` 和 `BoxDecodeResults(...)` 讀取前段的邊界框。
 
-輸出有一個 4 位元組的計數標頭。每個槽位使用 24 位元組儲存邊界框、`160*160` 位元組儲存遮罩，以及 204 位元組儲存 17 個關鍵點。輔助函式以下式推算容量：
+遮罩為 160×160 時，輸出有一個 4 位元組的計數標頭。每個槽位使用 24 位元組儲存邊界框、`160*160` 位元組儲存遮罩，以及 204 位元組儲存 17 個關鍵點。輔助函式以下式推算容量：
 
 ```text
 capacity = (buffer_bytes - 4) / (24 + 160*160 + 204)
 ```
 
 它會拒絕不相容的格式標籤及不完整的記錄，只接受秩為 1 的 `UInt8` 無標籤緩衝區，並將偵測數限制在容量內。三個區域必須使用相同容量。舊版 a65 `boxrender` 假設有 20 個邊界框槽位，無法正確讀取其他容量。
+
+若遮罩為其他大小，輸出會以 `pipeline/DetectionTypes.h` 中 64 位元組的 [`SegmentationPoseHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationposeheaderv1)（魔術值 `MSP1`）開頭，之後依序為邊界框、關鍵點與遮罩。容量、遮罩大小以及各區域的偏移量與步幅皆由標頭提供。兩種佈局請參閱 [BoxDecode 解碼類型](../../../reference/boxdecode_decode_types.md)。
 
 `Model::Options::yolox_seg_pose.pose_classes` 透過具型別的酬載或 JSON `pose_classes` 欄位傳至後端。Core 會驗證類別 ID 及解碼器支援情況。後端將排除類別的關鍵點及可見度設為零；Core 原樣複製結果。未設定清單時，每個類別都會產生關鍵點。
 
