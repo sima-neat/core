@@ -60,6 +60,10 @@ int main() {
     require_contains(text, "FakeNode", "GraphPrinter text missing kind");
     require_contains(text, "[a]", "GraphPrinter text missing first label");
     require_contains(text, "[b]", "GraphPrinter text missing second label");
+    group.push_back(std::make_shared<FakeNode>("abcdefgh"));
+    opt.max_user_label_chars = 5;
+    require_contains(simaai::neat::GraphPrinter::to_text(group, opt), "[ab...]",
+                     "GraphPrinter should cut a label to max_user_label_chars");
 
     std::cout << "[OK] unit_builder_test passed\n";
     return 0;
