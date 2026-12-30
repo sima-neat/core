@@ -106,7 +106,10 @@ enum class OutputMemory {
 struct RunAdvancedOptions {
   bool copy_input =
       false; ///< Force a copy of every pushed input (useful when the source buffer is short-lived).
-  std::size_t max_input_bytes = 0; ///< Reject pushes larger than this many bytes (0 = no cap).
+  /// Reject pushes larger than this many bytes. 0 = use a derived cap: an estimate of the
+  /// largest frame the input allows, or `SIMA_INPUTSTREAM_ELASTIC_MAX_MB` MiB (default 256)
+  /// for an input with no `caps_override` and no `width`, `height`, `depth` or `max_*` bound.
+  std::size_t max_input_bytes = 0;
   int sync_num_buffers_override =
       -1; ///< Override the appsrc `num-buffers` for sync-mode runs (-1 = auto).
   /// @deprecated Since 0.7. Leave this unset. Mapping output tensors handles CPU visibility.
