@@ -305,8 +305,14 @@ void throughput_pass(const std::vector<const std::function<Item(Item)>*>& runs,
               internal::TelemetryMonitorAccess::seal_benchmark(monitor);
               window_end = Clock::now();
               window_open = false;
-              stop = true;
-              handoffs[0].close(); // Also wakes a feeding thread that waits for room.
+              // Wake the calling thread now, whether it waits before a reset or for room, so that
+              // it reads the last samples while this thread releases the result and drains.
+              {
+                std::lock_guard lock(mu);
+                stop = true;
+              }
+              progressed.notify_one();
+              handoffs[0].close();
             }
           }
           item.reset();
