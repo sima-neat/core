@@ -43,6 +43,7 @@ namespace ps = simaai::neat::pipeline_internal::sima;
 namespace pcs = simaai::neat::pipeline_internal::sima::plugin_contracts;
 namespace pss = simaai::neat::pipeline_internal::sima::stagesemantics;
 namespace sc = simaai::neat::pipeline_internal::sima::static_contract;
+namespace client = simaai::scheduler::client;
 using json = nlohmann::json;
 
 enum class ExecutionMode { None, Preflight, EV74, A65 };
@@ -369,8 +370,12 @@ void execute_compiler_contract(const ps::SimaPluginStaticManifest& manifest, boo
             "fixture expects one producer physical/logical carrier");
     const auto& logical = authored.logical_inputs.front();
     const auto expected_dtype = bf16 ? "BF16" : "INT8";
+    // A rank-2 W,C frame is authored without a layout token: it has no H axis,
+    // and the tensor-set ABI has no channel-order value for W,C.
+    const bool wc = logical.shape.size() == 2U;
     require(logical.dtype == expected_dtype &&
-                ps::tensorsemantics::normalize_layout_token(logical.layout) == "HWC",
+                (wc ? logical.layout.empty()
+                    : ps::tensorsemantics::normalize_layout_token(logical.layout) == "HWC"),
             "fixture producer must retain its independently authored dtype and channel order");
     tr::TensorBufferPublishContract producer;
     producer.stage_key = "compiler-fixture-input";
@@ -389,7 +394,7 @@ void execute_compiler_contract(const ps::SimaPluginStaticManifest& manifest, boo
     tensor.dtype = bf16 ? SIMA_TENSOR_SET_DTYPE_BF16_V1 : SIMA_TENSOR_SET_DTYPE_INT8_V1;
     // Tensor-set metadata expresses channel order separately from full shape;
     // explicit NHWC keeps N in tensor.shape, not in a second layout enum.
-    tensor.layout = SIMA_TENSOR_SET_LAYOUT_HWC_V1;
+    tensor.layout = wc ? SIMA_TENSOR_SET_LAYOUT_UNKNOWN_V1 : SIMA_TENSOR_SET_LAYOUT_HWC_V1;
     tensor.shape = logical.shape;
     tensor.stride_bytes = logical.stride_bytes;
     producer.logical_outputs.push_back(std::move(tensor));
@@ -497,6 +502,9 @@ void execute_compiler_contract(const ps::SimaPluginStaticManifest& manifest, boo
   const auto& tensor = tensors.tensors().front();
   require(tensor.byte_offset >= 0 && tensor.size_bytes == expected.size() * sizeof(float),
           "compiled output publication extent changed");
+  require(tensor.shape == authored.logical_outputs.front().shape &&
+              tensor.dtype == SIMA_TENSOR_SET_DTYPE_FP32_V1,
+          "returned tensor changed its public shape or dtype");
   auto* memory = gst_buffer_peek_memory(buffer, tensor.memory_index);
   auto result_view = dma::DmaBufView::fromGstMemory(memory, std::size_t(tensor.byte_offset),
                                                     tensor.size_bytes, &error);
@@ -703,6 +711,199 @@ authoritative_detessdequant_cblock_layout(ExecutionMode mode = ExecutionMode::No
   return inspection.inputs().front().layout;
 }
 
+// A W,C frame runs on a private H,W,C view with H = 1; its publication does not change.
+void require_wc_execution(const ps::SimaPluginStaticManifest& manifest,
+                          const std::vector<std::int64_t>& execution,
+                          const std::array<std::int64_t, 3>& tile,
+                          const std::vector<std::int64_t>& published, client::DType input_dtype) {
+  const auto& authored = manifest.stages.front();
+  const auto inspection = inspect_first(manifest);
+  const auto& input = inspection.inputs().front();
+  const auto& output = inspection.outputs().front();
+  require(input.shape == execution && output.shape == execution,
+          "W,C input and output must execute with the same added H axis");
+  require(input.dtype == input_dtype && input.layout == client::Layout{client::MlaCBlocked{tile}},
+          "W,C input must keep its CBlock16 storage and tile");
+  require(output.dtype == client::DType::Float32 &&
+              std::holds_alternative<client::Contiguous>(output.layout),
+          "W,C output must stay contiguous FP32");
+  const auto& members = authored.native_kernel->members;
+  require(members.size() == 1U && members.front().inputs.front().byte_offset == 0U &&
+              members.front().outputs.front().byte_offset == 0U,
+          "W,C must create one checked member with exact offsets");
+
+  client::TensorStagePublication publication;
+  std::string error;
+  require(ps::build_kernel_stage_publication(authored, &publication, &error), error);
+  const auto& view = publication.contract->logical_outputs.front();
+  const auto& span = authored.frame_layout->outputs.front().span;
+  const auto bytes = inspection.output_requirements().front().storage_bytes;
+  require(view.shape == published && view.dtype == SIMA_TENSOR_SET_DTYPE_FP32_V1 &&
+              view.size_bytes == bytes && span.size_bytes == bytes &&
+              view.memory_index == static_cast<int>(span.allocation_index) &&
+              view.byte_offset == static_cast<std::int64_t>(span.byte_offset),
+          "W,C publication must keep its public shape and every FP32 byte");
+  require(publication.physical_views.front().relation ==
+              client::TensorStagePublicationRelation::SingletonAxes,
+          "W,C publication must be an authorized singleton view of the execution shape");
+}
+
+// A typed W,C [601, 601] frame published as [1, 601, 601]. Its packed bytes are those of
+// kLightGlueCBlock, so the rank-4 input and oracle apply unchanged.
+ps::SimaPluginStaticManifest make_detessdequant_wc_cblock_manifest(ExecutionMode mode) {
+  const auto& cblock = kLightGlueCBlock;
+  const std::int64_t width = cblock.width;
+  const std::int64_t channels = cblock.channels;
+  const std::uint64_t input_bytes = cblock.packed_bytes();
+  const std::uint64_t dense_bytes = cblock.elements();
+  const std::uint64_t output_bytes = dense_bytes * 4U;
+  const sc::TensorShape frame{width, channels};
+  const sc::TensorShape tile{cblock.tile_width, channels};
+  const sc::TensorShape published{1, width, channels};
+  // Operation shape arrays carry the batch axis in front of each value's shape.
+  const sc::TensorShape frame_op{1, width, channels};
+  const sc::TensorShape published_op{1, 1, width, channels};
+  sc::ModelExecutionPlanData data;
+  data.contract_version = "2.1.0";
+  data.carriers = {
+      {0U, input_bytes, 64U, sc::ValueRepresentation::Tessellated},
+      {1U, dense_bytes, 64U, sc::ValueRepresentation::Dense},
+      {2U, output_bytes, 64U, sc::ValueRepresentation::Dense},
+  };
+  const auto add_value = [&](const char* name, const sc::TensorShape& shape, const char* dtype,
+                             std::uint64_t bytes, sc::ValueRepresentation representation) {
+    sc::ValueSpec value;
+    value.id = static_cast<sc::ValueId>(data.values.size());
+    value.name = name;
+    value.required_bytes = bytes;
+    value.logical_dtype = dtype;
+    value.logical_shape = shape;
+    // W,C has no channel-order token; only the [1, W, C] views carry one.
+    if (shape.size() >= 3U)
+      value.logical_layout = "HWC";
+    value.representation = representation;
+    data.values.push_back(std::move(value));
+  };
+  add_value("blocked_input", frame, "INT8", dense_bytes, sc::ValueRepresentation::Tessellated);
+  data.values.back().storage_binding =
+      sc::StorageBinding{sc::StorageBindingKind::External, 0U,          0U, input_bytes, {},
+                         sc::StorageAccess::ReadOnly,      std::nullopt};
+  add_value("detess_output", frame, "INT8", dense_bytes, sc::ValueRepresentation::Dense);
+  data.values.back().storage_binding =
+      sc::StorageBinding{sc::StorageBindingKind::Root, 1U,          0U, dense_bytes, {},
+                         sc::StorageAccess::ReadWrite, std::nullopt};
+  // The public singleton axis is an address-only view of the detess output, so
+  // the chain still fuses into one command.
+  add_value("public_view", published, "INT8", dense_bytes, sc::ValueRepresentation::Dense);
+  data.values.back().read_expression = sc::ReadExpression{1U, 0U, {width * channels, channels, 1}};
+  add_value("dequant_output", published, "FP32", output_bytes, sc::ValueRepresentation::Dense);
+  data.values.back().storage_binding =
+      sc::StorageBinding{sc::StorageBindingKind::Root, 2U,          0U, output_bytes, {},
+                         sc::StorageAccess::ReadWrite, std::nullopt};
+  data.model_inputs = {0U};
+  data.model_outputs = {{0U, "dequant_output", 3U}};
+  const auto add_op = [&](sc::OpKind kind, const char* name, sc::ValueId input, sc::ValueId output,
+                          const sc::TensorShape& input_shape, const sc::TensorShape& output_shape,
+                          sc::OpConfig config) {
+    sc::OpSpec op;
+    op.id = static_cast<sc::OpId>(data.ops.size());
+    op.sequence = op.id + 1U;
+    op.name = name;
+    op.kind = kind;
+    op.processor = "EV74";
+    op.inputs = {input};
+    op.outputs = {output};
+    op.input_shapes = {input_shape};
+    op.output_shapes = {output_shape};
+    op.config = std::move(config);
+    data.ops.push_back(std::move(op));
+  };
+  add_op(sc::OpKind::Detessellate, "detess", 0U, 1U, frame_op, frame_op,
+         sc::DetessellateOpConfig{tile, frame, true, true, "INT8"});
+  add_op(sc::OpKind::Reshape, "public_view", 1U, 2U, frame_op, published_op,
+         sc::ReshapeOpConfig{published});
+  add_op(sc::OpKind::Dequantize, "dequant", 2U, 3U, published_op, published_op,
+         sc::DequantizeOpConfig{"INT8", {{0.25, -7}}});
+  const auto fixture = sima_test::compile_processcvu_fixture(std::move(data), "detessdequant");
+  std::size_t cvu_commands = 0;
+  for (const auto& command : fixture.physical.commands)
+    cvu_commands += command.engine == sc::PhysicalEngine::Cvu ? 1U : 0U;
+  const auto& compiled = fixture.contract;
+  require(cvu_commands == 1U && compiled.payload.input_tensors.size() == 1U &&
+              compiled.payload.output_tensors.size() == 1U,
+          "W,C semantic chain must fuse into one command with one input and one output");
+  for (const auto* authored :
+       {&compiled.payload.input_tensors.front(), &compiled.payload.output_tensors.front()}) {
+    const auto& shape = authored->descriptor().shape;
+    require(shape.rank == 2U && shape.sizes[0] == width && shape.sizes[1] == channels &&
+                shape.axis_semantics[0] == SIMA_EV_AXIS_W &&
+                shape.axis_semantics[1] == SIMA_EV_AXIS_C,
+            "Core must receive both W,C descriptors as authored: [601, 601]");
+  }
+  const auto& tiled = compiled.payload.input_tensors.front().descriptor().layout.tiled;
+  require(tiled.tile_sizes[0] == tile[0] && tiled.tile_sizes[1] == tile[1] &&
+              tiled.flags == SIMA_EV_TILED_FLAG_CBLOCK16,
+          "Core must receive the authored [67, 601] CBlock16 tile");
+
+  simaai::neat::CompiledNodeContract node;
+  node.element_name = node.logical_stage_id = "detessdequant_cblock_wc";
+  node.processcvu = compiled;
+  node.renderable = true;
+  simaai::neat::CompiledPipelineContracts pipeline;
+  pipeline.stages.push_back(std::move(node));
+  pipeline.fully_renderable = true;
+  ps::ManifestBuildDiagnostics diagnostics;
+  simaai::neat::ContractCompileInput compile_input;
+  const bool a65 = mode == ExecutionMode::A65;
+  compile_input.processcvu_requested_run_target = a65 ? "A65" : "EV74";
+  ps::resolve_compiled_execution_targets(pipeline.stages.front(), compile_input);
+  require(pipeline.stages.front().resolved_executor ==
+              (a65 ? sc::PhysicalEngine::A65 : sc::PhysicalEngine::Cvu),
+          "explicit Core run-target policy must select the requested executor");
+  auto manifest =
+      simaai::neat::render_manifest_from_compiled_contracts(pipeline, compile_input, &diagnostics);
+  require(manifest.has_value(), "W,C CBlock production manifest rendering must succeed");
+  const auto& stage = manifest->stages.front();
+  require(stage.logical_inputs.size() == 1U && stage.logical_inputs.front().shape == frame &&
+              stage.logical_outputs.size() == 1U &&
+              stage.logical_outputs.front().shape == published &&
+              stage.logical_outputs.front().size_bytes == output_bytes,
+          "rendered stage must take the [601, 601] input and publish [1, 601, 601] FP32");
+  return std::move(*manifest);
+}
+
+// Same bytes, input and 361,201 expected values as the rank-4 wide case.
+void authoritative_detessdequant_wc_cblock(ExecutionMode mode) {
+  const std::string name = "rank-2 W,C [601, 601] CBlock16 case (tile [67, 601])";
+  // A rejection is reported against this case, not as a bare field from the
+  // shared lowering helpers.
+  try {
+    const auto& cblock = kLightGlueCBlock;
+    const std::uint64_t input_bytes = cblock.packed_bytes();
+    const std::uint64_t output_bytes = std::uint64_t(cblock.elements()) * 4U;
+    auto manifest = make_detessdequant_wc_cblock_manifest(mode);
+    ensure_gst_ready();
+    lower_recipes(manifest);
+    const auto& authored = manifest.stages.front();
+    const auto inspection = inspect_first(manifest);
+    require(authored.processcvu.graph_name == "detessdequant" && inspection.inputs().size() == 1U &&
+                inspection.outputs().size() == 1U &&
+                inspection.input_requirements().front().storage_bytes == input_bytes &&
+                inspection.output_requirements().front().storage_bytes == output_bytes,
+            "canonical W,C CBlock must preserve physical input and dense output capacities");
+    require_wc_execution(manifest, {1, cblock.width, cblock.channels},
+                         {1, cblock.tile_width, cblock.channels},
+                         {1, cblock.width, cblock.channels}, client::DType::Int8);
+    require(authored.processcvu.q_scale_list == std::vector<double>{0.25} &&
+                authored.processcvu.q_zp_list == std::vector<int>{-7},
+            "W,C lowering changed the authored quantization");
+    if (mode != ExecutionMode::None)
+      execute_compiler_contract(manifest, false, 1, mode, true, cblock);
+  } catch (const std::exception& failure) {
+    throw std::runtime_error(name + ": " + failure.what());
+  }
+}
+
 void verify_tiled_explicit_batch_axes() {
   struct Case {
     const char* layout;
@@ -787,12 +988,16 @@ void verify_tiled_explicit_batch_axes() {
   }
 }
 
+// `wc` authors the single-batch blocked frame as [6, 33] instead of [N, 2, 3, 33].
+// Both visit the same six pixels in the same order, so they share one packed input.
 void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool blocked = true,
-                                 unsigned batches = 1) {
+                                 unsigned batches = 1, bool wc = false) {
   // The fixture authors exact semantic values/storage, not bridge flags or a
   // legacy MPK reconstruction. Production physical lowering must fuse DetessCast
   // and derive the blocked-BF16 reader without an exposed intermediate buffer.
-  const std::vector<std::int64_t> logical{batches, 2, 3, 33};
+  const sc::TensorShape logical = wc ? sc::TensorShape{6, 33} : sc::TensorShape{batches, 2, 3, 33};
+  const sc::TensorShape op_shape = wc ? sc::TensorShape{1, 6, 33} : logical;
+  const sc::TensorShape tile = wc ? logical : sc::TensorShape{2, 3, 33};
   const auto input_bytes = batches * (blocked ? 576U : 396U);
   sc::ModelExecutionPlanData data;
   data.contract_version = "2.1.0";
@@ -805,7 +1010,8 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
     value.required_bytes = bytes;
     value.logical_dtype = dtype;
     value.logical_shape = logical;
-    value.logical_layout = "HWC"; // MPK transform annotation; N comes from the authored batch.
+    if (!wc)
+      value.logical_layout = "HWC"; // MPK transform annotation; N comes from the authored batch.
     value.representation =
         tiled ? sc::ValueRepresentation::Tessellated : sc::ValueRepresentation::Dense;
     value.storage_binding = sc::StorageBinding{
@@ -834,8 +1040,8 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
     detess.batch_count = batches;
     detess.inputs = {input};
     detess.outputs = {scalar_input};
-    detess.input_shapes = detess.output_shapes = {logical};
-    detess.config = sc::DetessellateOpConfig{{2, 3, 33}, logical, true, true, "BF16"};
+    detess.input_shapes = detess.output_shapes = {op_shape};
+    detess.config = sc::DetessellateOpConfig{tile, logical, true, true, "BF16"};
     data.ops.push_back(std::move(detess));
   }
   const auto output_id = add_value("head0_fp32", "FP32", batches * 792U, false);
@@ -848,7 +1054,7 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
   cast.batch_count = batches;
   cast.inputs = {scalar_input};
   cast.outputs = {output_id};
-  cast.input_shapes = cast.output_shapes = {logical};
+  cast.input_shapes = cast.output_shapes = {op_shape};
   cast.config = sc::CastOpConfig{"FP32"};
   data.ops.push_back(std::move(cast));
   data.model_outputs = {{0U, "head0_fp32", output_id}};
@@ -870,7 +1076,7 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
     require((compiled.payload.opt_flags & (1U << 6)) != 0U,
             "MPK blocked BF16 must select the compiler lane-split reader");
   simaai::neat::CompiledNodeContract node;
-  node.element_name = node.logical_stage_id = "detesscast_cblock";
+  node.element_name = node.logical_stage_id = wc ? "detesscast_cblock_wc" : "detesscast_cblock";
   node.processcvu = compiled;
   node.renderable = true;
   simaai::neat::CompiledPipelineContracts pipeline;
@@ -878,10 +1084,12 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
   pipeline.fully_renderable = true;
   ps::ManifestBuildDiagnostics diagnostics;
   simaai::neat::ContractCompileInput compile_input;
-  compile_input.processcvu_requested_run_target = "EV74";
+  const bool a65 = mode == ExecutionMode::A65;
+  compile_input.processcvu_requested_run_target = a65 ? "A65" : "EV74";
   ps::resolve_compiled_execution_targets(pipeline.stages.front(), compile_input);
-  require(pipeline.stages.front().resolved_executor == sc::PhysicalEngine::Cvu,
-          "explicit Core EV74 policy must select the physical EV executor");
+  require(pipeline.stages.front().resolved_executor ==
+              (a65 ? sc::PhysicalEngine::A65 : sc::PhysicalEngine::Cvu),
+          "explicit Core run-target policy must select the requested executor");
   auto rendered =
       simaai::neat::render_manifest_from_compiled_contracts(pipeline, compile_input, &diagnostics);
   require(rendered.has_value(), "BF16 production manifest rendering must succeed");
@@ -967,8 +1175,18 @@ void authoritative_bf16_contract(ExecutionMode mode = ExecutionMode::None, bool 
   require(inspection.input_requirements().front().storage_bytes == batches * 576U &&
               inspection.output_requirements().front().storage_bytes == batches * 792U &&
               output.dtype == simaai::scheduler::client::DType::Float32 &&
-              output.shape.size() == 4U,
+              output.shape.size() == (wc ? 3U : 4U),
           "canonical BF16 must preserve every 576-byte input and 792-byte dense FP32 output batch");
+  if (wc) {
+    const auto& descriptor = authored.processcvu.input_tensors.front().descriptor();
+    require(descriptor.shape.rank == 2U &&
+                descriptor.layout.tiled.flags == SIMA_EV_TILED_FLAG_CBLOCK16,
+            "W,C DetessCast must keep its authored rank and explicit CBlock16 encoding");
+    require_wc_execution(manifest, {1, 6, 33}, {1, 6, 33}, logical, client::DType::BFloat16);
+    if (mode != ExecutionMode::None)
+      execute_compiler_contract(manifest, true, batches, mode);
+    return;
+  }
   const std::array<std::int64_t, 4> dense_strides{792, 396, 132, 4};
   const auto* strides = std::get_if<simaai::scheduler::client::Strided>(&output.layout);
   require(strides || std::holds_alternative<simaai::scheduler::client::Contiguous>(output.layout),
@@ -993,7 +1211,7 @@ int main(int argc, char** argv) {
                     : a65       ? ExecutionMode::A65
                     : preflight ? ExecutionMode::Preflight
                                 : ExecutionMode::None;
-  // The BF16 fixtures author an EV74-only route; only CBlock16 runs on A65.
+  // The [N, 2, 3, 33] BF16 fixtures execute only on EV74; the W,C one also runs on A65.
   const auto bf16_mode = a65 ? ExecutionMode::None : mode;
   return sima_test::run_test("unit_processcvu_v2_mpk_encoding_test", [&] {
     require(argc == 1 || device || a65 || preflight,
@@ -1036,5 +1254,7 @@ int main(int argc, char** argv) {
     reject_malformed_canonical_alignment();
     check_metadata_encoding(write_mpk_fixture("padded_hwc", true, false, 576U), true);
     check_metadata_encoding(write_mpk_fixture("compact", false, false, 396U), false);
+    authoritative_detessdequant_wc_cblock(mode);
+    authoritative_bf16_contract(mode, true, 1, true);
   });
 }

@@ -19,6 +19,10 @@
 #include "test_utils.h"
 #include "support/processcvu_plan_fixture.h"
 
+#include <gst/gst.h>
+#include <gstsimaaitensorbuffer_meta.h>
+#include <simaai/scheduler/testing/reference.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -272,6 +276,34 @@ make_detess_scalar_plan(const sc::TensorShape& frame, const sc::TensorShape& pub
            sc::DequantizeOpConfig{dtype, {{0.5, 7}}});
   data.model_outputs = {{0U, "public_output", output}};
   return data;
+}
+
+// Prepares one compiled stage for EV74 and returns the request Scheduler validates
+// before it opens a device.
+simaai::scheduler::client::StageRequest
+make_stage_request(const simaai::neat::CompiledProcessCvuContract& contract) {
+  namespace si = simaai::neat::pipeline_internal::sima;
+  gst_init(nullptr, nullptr);
+  require(simaai::gst::tensor_buffer_register_meta(), "tensor metadata registration failed");
+  auto stage = simaai::neat::project_processcvu_stage_contract(contract);
+  stage.element_name = stage.logical_stage_id = "short_detess_frame";
+  stage.processcvu.requested_run_target = "EV74";
+  si::SimaPluginStaticManifest manifest;
+  manifest.stages.push_back(std::move(stage));
+  const auto failure = si::prepare_kernel_stage_recipes(&manifest, {}, {}, {}, {});
+  require(!failure, failure ? failure->field + ": " + failure->message : std::string{});
+  si::finalize_pipeline_storage(manifest);
+  require(!si::finalize_stage_publications(&manifest), "short frame publication must finalize");
+  const auto& prepared = manifest.stages.front();
+  simaai::scheduler::client::StageRequest request;
+  simaai::scheduler::client::KernelProgram program;
+  program.target = prepared.native_kernel->target;
+  program.members = prepared.native_kernel->members;
+  request.program = std::move(program);
+  request.layout = prepared.frame_layout;
+  std::string error;
+  require(si::build_kernel_stage_publication(prepared, &request.publication, &error), error);
+  return request;
 }
 
 simaai::neat::CompiledProcessCvuContract make_selected_post_cast_contract() {
@@ -1575,7 +1607,7 @@ RUN_TEST(
         const auto& output = compiled.payload.output_tensors.front().descriptor();
         require(tensor_desc_shape_for_test(input) == std::vector<std::int64_t>({601, 601}) &&
                     tensor_desc_shape_for_test(output) == std::vector<std::int64_t>({601, 601}),
-                "explicit WC frames must remain rank-2 throughout fused execution");
+                "authored WC descriptors must remain rank-2; only kernel preparation adds H");
         require(tensor_desc_axes_for_test(input) ==
                         std::vector<std::uint8_t>({SIMA_EV_AXIS_W, SIMA_EV_AXIS_C}) &&
                     tensor_desc_axes_for_test(output) ==
@@ -1602,6 +1634,128 @@ RUN_TEST(
         require(padded.contract.payload.input_tensors.front().descriptor().layout.tiled.flags ==
                     SIMA_EV_TILED_FLAG_PADDED_HWC_C16,
                 "align_c16 without cblock must retain padded-HWC encoding");
+      }
+
+      {
+        // A short CBlock16 frame published directly, without an authored Reshape. The
+        // kernel runs on [1, W, C]; the public tensor keeps its own rank and strides.
+        namespace si = simaai::neat::pipeline_internal::sima;
+        namespace rt = simaai::scheduler::client;
+        namespace st = simaai::scheduler::testing;
+        const auto relation_of = [](const simaai::neat::CompiledProcessCvuContract& contract) {
+          return contract.runtime_contract.logical_outputs.front().publication_relation;
+        };
+        struct DirectCase {
+          sc::TensorShape frame, tile;
+          const char* dtype;
+          std::uint64_t packed_bytes, output_span;
+          std::vector<std::int64_t> strides;
+          std::vector<std::int64_t> execution;
+          rt::Layout execution_output;
+        };
+        for (const auto& test :
+             {DirectCase{{601, 601},
+                         {67, 601},
+                         "INT8",
+                         365408U,
+                         1444804U,
+                         {2404, 4},
+                         {1, 601, 601},
+                         rt::Contiguous{}},
+              DirectCase{{5, 33},
+                         {3, 17},
+                         "INT8",
+                         240U,
+                         708U,
+                         {144, 4},
+                         {1, 5, 33},
+                         rt::Strided{{0, 144, 4}}},
+              DirectCase{{213}, {64}, "INT8", 224U, 852U, {4}, {1, 1, 213}, rt::Contiguous{}},
+              DirectCase{{213}, {64}, "BF16", 448U, 852U, {4}, {1, 1, 213}, rt::Contiguous{}}}) {
+          auto plan = make_detess_scalar_plan(test.frame, test.frame, test.tile, test.dtype,
+                                              test.packed_bytes, true, true);
+          const auto logical_bytes = plan.values.back().required_bytes;
+          plan.values.back().storage_binding->stride_bytes = test.strides;
+          plan.values.back().storage_binding->physical_span = test.output_span;
+          const auto fixture = sima_test::compile_processcvu_fixture(
+              std::move(plan), std::string(test.dtype) == "BF16" ? "detesscast" : "detessdequant");
+          const auto& compiled = fixture.contract;
+          const auto& input = compiled.payload.input_tensors.front().descriptor();
+          const auto& output = compiled.payload.output_tensors.front().descriptor();
+          const auto axes = test.frame.size() == 1U
+                                ? std::vector<std::uint8_t>{SIMA_EV_AXIS_C}
+                                : std::vector<std::uint8_t>{SIMA_EV_AXIS_W, SIMA_EV_AXIS_C};
+          require(tensor_desc_shape_for_test(input) == test.frame &&
+                      tensor_desc_shape_for_test(output) == test.frame &&
+                      tensor_desc_axes_for_test(input) == axes &&
+                      tensor_desc_axes_for_test(output) == axes &&
+                      tensor_desc_tile_shape_for_test(input) == test.tile &&
+                      tensor_desc_strides_for_test(output) == test.strides &&
+                      input.storage.nbytes == test.packed_bytes &&
+                      output.storage.nbytes == test.output_span,
+                  "direct short frame must keep its authored descriptors");
+          for (const auto* view : {&compiled.runtime_contract.logical_outputs.front(),
+                                   &compiled.exposed_view.exposed_logical_outputs.front()})
+            require(view->publication_relation == si::PublicationViewRelation::SingletonAxes &&
+                        view->shape == test.frame && view->dtype == "FP32" &&
+                        view->size_bytes == logical_bytes,
+                    "direct short frame must publish its own shape as a singleton view");
+
+          const auto request = make_stage_request(compiled);
+          const auto& program = std::get<rt::KernelProgram>(request.program);
+          const auto inspected = rt::inspect_kernel(program.members.front().executable);
+          const auto* kernel = std::get_if<rt::KernelInspection>(&inspected);
+          require(kernel && kernel->inputs().front().shape == test.execution &&
+                      kernel->outputs().front().shape == test.execution &&
+                      kernel->outputs().front().layout == test.execution_output,
+                  "direct short frame must execute on its H,W,C view");
+          const auto& published = request.publication.contract->logical_outputs.front();
+          require(published.shape == test.frame && published.stride_bytes == test.strides &&
+                      published.dtype == SIMA_TENSOR_SET_DTYPE_FP32_V1 &&
+                      published.size_bytes == logical_bytes &&
+                      request.publication.physical_views.front().relation ==
+                          rt::TensorStagePublicationRelation::SingletonAxes,
+                  "finalized publication must keep the public shape, strides and view relation");
+
+          // The transport refuses every device, so reaching it proves validation passed.
+          st::AdmissionCapture transport;
+          const auto admitted = st::reject_device_after_validation(request, transport);
+          require(admitted && admitted->code == rt::ErrorCode::UnsupportedTarget &&
+                      admitted->field == "prepared.ev74" && transport.queries > 0U &&
+                      transport.submissions == 0U,
+                  "Scheduler must accept the direct short publication: " +
+                      (admitted ? admitted->field + ": " + admitted->message : std::string{}));
+          if (test.frame != sc::TensorShape{601, 601})
+            continue;
+
+          const auto rejects_output = [&](const rt::StageRequest& invalid) {
+            const auto queries = transport.queries;
+            const auto rejected = st::reject_device_after_validation(invalid, transport);
+            return rejected && rejected->code == rt::ErrorCode::InvalidBinding &&
+                   rejected->field == "output.contract" && transport.queries == queries &&
+                   transport.submissions == 0U;
+          };
+          auto unauthorised = request;
+          unauthorised.publication.physical_views.front().relation =
+              rt::TensorStagePublicationRelation::Identity;
+          require(rejects_output(unauthorised),
+                  "the added H axis needs the compiler's singleton relation");
+          auto reshaped = request;
+          auto wrong = std::make_shared<simaai::gst::TensorBufferPublishContract>(
+              *request.publication.contract);
+          wrong->logical_outputs.front().shape = {1, 361201};
+          wrong->logical_outputs.front().stride_bytes = {1444804, 4};
+          reshaped.publication.contract = std::move(wrong);
+          require(rejects_output(reshaped),
+                  "a singleton relation must not authorize an equal-byte reshape");
+        }
+
+        const auto padded = sima_test::compile_processcvu_fixture(
+            make_detess_scalar_plan({601, 601}, {601, 601}, {67, 601}, "INT8", 365408U, true,
+                                    false),
+            "detessdequant");
+        require(relation_of(padded.contract) == si::PublicationViewRelation::Identity,
+                "a direct padded-HWC frame keeps its identity publication");
       }
 
       {

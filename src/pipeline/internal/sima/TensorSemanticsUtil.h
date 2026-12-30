@@ -331,6 +331,18 @@ inline int find_shape_axis(const sima_ev_shape_desc& shape, sima_ev_axis_semanti
   return -1;
 }
 
+/// True for a tiled `[C]` or `[W,C]` frame authored with the explicit CBlock16 encoding.
+inline bool is_short_cblock16_frame(const sima_ev_tensor_desc& desc) {
+  if (desc.layout_kind != SIMA_EV_LAYOUT_TILED ||
+      desc.layout.tiled.flags != SIMA_EV_TILED_FLAG_CBLOCK16) {
+    return false;
+  }
+  const auto& shape = desc.shape;
+  return (shape.rank == 1U && shape.axis_semantics[0] == SIMA_EV_AXIS_C) ||
+         (shape.rank == 2U && shape.axis_semantics[0] == SIMA_EV_AXIS_W &&
+          shape.axis_semantics[1] == SIMA_EV_AXIS_C);
+}
+
 /**
  * @brief Fill a `sima_ev_shape_desc` from a host shape vector + layout token.
  *
