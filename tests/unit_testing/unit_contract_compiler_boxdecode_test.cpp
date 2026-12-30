@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 RUN_TEST(
     "unit_contract_compiler_boxdecode_test", ([] {
@@ -695,6 +697,120 @@ RUN_TEST(
           BoxDecodeTypeOption::Auto, 0.25, 0.55, 100, 0, {});
       require(finalized_yolox.num_classes == 80,
               "YOLOX should infer class count from class heads while ignoring objectness");
+
+      // Synthetic packed heads: slice_shape is a tessellation tile, so a tile shallower or
+      // deeper than a head must not become the inferred class count.
+      using PackedHead = std::pair<std::string, std::array<int, 3>>;
+      auto make_packed_heads = [&](BoxDecodeType type, const std::vector<PackedHead>& heads,
+                                   int tile) {
+        BoxDecodeStaticContract result;
+        result.decode_type = type;
+        result.input_dtype = "BF16";
+        for (const auto& [name, shape] : heads) {
+          const int index = static_cast<int>(result.tensors.size());
+          const auto size = static_cast<std::uint64_t>(shape[0]) * shape[1] * shape[2] * 2U;
+          BoxDecodeTensorStaticContract tensor;
+          tensor.input_shape = {shape[0], shape[1], shape[2]};
+          tensor.slice_shape = {shape[0], shape[1], tile};
+          tensor.data_type = "BF16";
+          tensor.layout = "HWC";
+          tensor.logical_name = tensor.backend_name = tensor.source_segment_name = name;
+          tensor.source_logical_output_index = tensor.source_output_slot =
+              tensor.source_physical_index = index;
+          tensor.source_size_bytes = size;
+          result.tensors.push_back(std::move(tensor));
+          result.tensor_names.push_back(name);
+          result.physical_inputs.push_back(
+              BoxDecodePhysicalInputStaticContract{name, index, 0, size});
+        }
+        result.dq_scale.assign(heads.size(), 1.0);
+        result.dq_zp.assign(heads.size(), 0);
+        mark_storage(result, BoxDecodeSourceStorageKind::PackedCBlock);
+        return result;
+      };
+      auto per_grid = [](const std::vector<std::pair<std::string, int>>& roles) {
+        std::vector<PackedHead> heads;
+        for (int side : {80, 40, 20})
+          for (const auto& [name, depth] : roles)
+            heads.push_back({name + std::to_string(side), {side, side, depth}});
+        return heads;
+      };
+      std::vector<PackedHead> grouped_dfl;
+      for (const auto& [name, depth] : {std::pair{"reg_head", 64}, std::pair{"cls_head", 80}})
+        for (int side : {80, 40, 20})
+          grouped_dfl.push_back({name + std::to_string(side), {side, side, depth}});
+      const std::vector<std::pair<BoxDecodeType, std::vector<PackedHead>>> packed_cases{
+          {BoxDecodeType::YoloV7, per_grid({{"head", 255}})},
+          // A class-like name does not make a combined head's depth the class count.
+          {BoxDecodeType::YoloV7, per_grid({{"class_score_", 255}})},
+          {BoxDecodeType::YoloX,
+           per_grid({{"bbox_", 4}, {"objectness_logit_", 1}, {"class_logit_", 80}})},
+          {BoxDecodeType::YoloX, per_grid({{"out_a", 4}, {"out_b", 1}, {"out_c", 80}})},
+          {BoxDecodeType::YoloV8, grouped_dfl},
+          {BoxDecodeType::Yolo, {{"boxes", {80, 80, 4}}, {"scores", {80, 80, 80}}}}};
+      for (const auto& [type, heads] : packed_cases)
+        // Tile 0 is dense storage: the slice is the whole head.
+        for (int tile : {16, 80, 512, 0})
+          for (int configured : {0, 80}) {
+            auto contract = make_packed_heads(type, heads, tile);
+            if (!tile) {
+              mark_storage(contract, BoxDecodeSourceStorageKind::DenseHwcPhysical);
+              for (auto& tensor : contract.tensors)
+                tensor.slice_shape = tensor.input_shape;
+            }
+            const auto finalized = finalize_boxdecode_static_contract(
+                contract, type, std::nullopt, std::nullopt,
+                type == BoxDecodeType::YoloV8 ? BoxDecodeTypeOption::GroupedByRoleLogit
+                                              : BoxDecodeTypeOption::Auto,
+                0.25, 0.55, 100, configured, {});
+            require(finalized.num_classes == 80,
+                    std::string(box_decode_type_token(type)) + " " +
+                        contract.tensors[0].logical_name + " tile " + std::to_string(tile) +
+                        " num_classes=" + std::to_string(configured) + " was read as class depth " +
+                        std::to_string(finalized.num_classes));
+          }
+      // Decoded YOLO score heads for 80 classes whose tile equals the class count: one anchor
+      // with objectness (81 channels), three anchors with objectness (243) and without (240).
+      // Left at 0, the count stays the 80 develop read, not the 81 or 243 of the head depth.
+      for (const auto& [boxes, scores] : {std::pair{4, 81}, std::pair{12, 243}, std::pair{12, 240}})
+        for (int configured : {0, 80}) {
+          const auto finalized = finalize_boxdecode_static_contract(
+              make_packed_heads(BoxDecodeType::Yolo,
+                                {{"boxes", {80, 80, boxes}}, {"class_score", {80, 80, scores}}},
+                                80),
+              BoxDecodeType::Yolo, std::nullopt, std::nullopt, BoxDecodeTypeOption::Auto, 0.25,
+              0.55, 100, configured, {});
+          require(finalized.num_classes == 80,
+                  "decoded yolo score head of " + std::to_string(scores) +
+                      " channels with tile 80 num_classes=" + std::to_string(configured) +
+                      " was read as class depth " + std::to_string(finalized.num_classes));
+        }
+      // Dense storage, and a tile that does not fit the head (develop decoded a prefix), keep
+      // the head depth.
+      for (int tile : {16, 0}) {
+        auto contract = make_packed_heads(
+            BoxDecodeType::Yolo, {{"boxes", {80, 80, 4}}, {"class_score", {80, 80, 81}}}, tile);
+        if (!tile) {
+          mark_storage(contract, BoxDecodeSourceStorageKind::DenseHwcPhysical);
+          for (auto& tensor : contract.tensors)
+            tensor.slice_shape = tensor.input_shape;
+        }
+        require(finalize_boxdecode_static_contract(contract, BoxDecodeType::Yolo, std::nullopt,
+                                                   std::nullopt, BoxDecodeTypeOption::Auto, 0.25,
+                                                   0.55, 100, 0, {})
+                        .num_classes == 81,
+                "decoded yolo head of 81 channels lost its depth reading at tile " +
+                    std::to_string(tile));
+      }
+      // Three anchors of two classes with objectness, [12, 9], tile 21: develop read 21 / 3 - 5
+      // = 2 classes, which decodes the score head although the box head is the deepest.
+      require(finalize_boxdecode_static_contract(
+                  make_packed_heads(BoxDecodeType::Yolo,
+                                    {{"boxes", {80, 80, 12}}, {"scores", {80, 80, 9}}}, 21),
+                  BoxDecodeType::Yolo, std::nullopt, std::nullopt, BoxDecodeTypeOption::Auto, 0.25,
+                  0.55, 100, 0, {})
+                      .num_classes == 2,
+              "decoded yolo [12, 9] with tile 21 lost the two classes develop read");
 
       // Named-node precedence is sentinel-aware: Auto/-1 inherit Model choices, while concrete
       // wire-format selections remain node-owned.

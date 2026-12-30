@@ -74,6 +74,20 @@ struct BoxDecodeTensorStaticContract {
   std::vector<std::int64_t> stride_bytes;
 };
 
+/// Logical channel depth of one head, or 0 when the shape carries none.
+///
+/// Packed storage keeps the complete head depth in input_shape; its slice_shape is a
+/// tessellation tile. Dense slice_shape is the logical view inside a channel-padded carrier.
+inline int boxdecode_tensor_logical_depth(const BoxDecodeTensorStaticContract& tensor) {
+  const bool packed = tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedCBlock ||
+                      tensor.source_storage_kind == BoxDecodeSourceStorageKind::PackedHwcC16;
+  if (!packed && tensor.slice_shape.size() >= 3U && tensor.slice_shape.back() > 0)
+    return tensor.slice_shape.back();
+  if (tensor.input_shape.size() >= 3U && tensor.input_shape.back() > 0)
+    return tensor.input_shape.back();
+  return 0;
+}
+
 /// Canonical linear HWC storage facts. Computes addressed span, not allocation capacity.
 struct BoxDecodeLinearStorage {
   std::vector<std::int64_t> stride_bytes;

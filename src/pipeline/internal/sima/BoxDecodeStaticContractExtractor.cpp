@@ -256,16 +256,6 @@ bool decode_type_is_raw_yolov6_yolox_family_local(BoxDecodeType decode_type) {
   return decode_type == BoxDecodeType::YoloV6 || decode_type == BoxDecodeType::YoloX;
 }
 
-int logical_channel_depth_local(const BoxDecodeTensorStaticContract& tensor) {
-  if (tensor.slice_shape.size() >= 3U && tensor.slice_shape.back() > 0) {
-    return tensor.slice_shape.back();
-  }
-  if (tensor.input_shape.size() >= 3U && tensor.input_shape.back() > 0) {
-    return tensor.input_shape.back();
-  }
-  return 0;
-}
-
 bool tensor_name_looks_objectness_logit_local(const BoxDecodeTensorStaticContract& tensor) {
   auto looks = [](std::string raw) {
     raw = lower_copy_local(raw);
@@ -280,7 +270,7 @@ bool tensor_name_looks_objectness_logit_local(const BoxDecodeTensorStaticContrac
 int infer_raw_yolo_class_depth_local(const BoxDecodeStaticContract& contract) {
   int best = 0;
   for (const auto& tensor : contract.tensors) {
-    const int c = logical_channel_depth_local(tensor);
+    const int c = boxdecode_tensor_logical_depth(tensor);
     if (c <= 4) {
       continue;
     }
