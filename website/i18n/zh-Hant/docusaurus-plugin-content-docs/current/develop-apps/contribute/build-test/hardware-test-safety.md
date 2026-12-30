@@ -90,6 +90,6 @@ socket_path, completion=None, graceful_stop=None)`。CLI 支援
 在硬體准入前先執行無害的原生主機測試。驗證報告必須區分：在此已審查安全框架下
 使用未變更的工作負載／驗證基準／期限，以及執行未修改的舊框架或實際託管的 CI 工作流程。
 
-對於 Python 3.13 及更新版本，PyNeat 中繼資料選擇 NumPy `>=2.1,<3`；較舊 Python
-則選擇 `>=1.24,<2`。中繼資料解析不代表 ndarray 數值等價。
+對於 Python 3.13 及更新版本，PyNeat 中繼資料選擇 NumPy `>=2.1`；較舊 Python
+則選擇 `>=1.24`。中繼資料解析不代表 ndarray 數值等價。
 驗證該 Python/NumPy 套件組前，請先執行已安裝目標的 dtype、步幅、複製／零複製與生命週期測試。

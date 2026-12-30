@@ -107,7 +107,7 @@ must distinguish unchanged workloads/oracles/deadlines under this reviewed
 safety harness from execution of an unmodified older harness or an actual
 hosted CI workflow.
 
-For Python 3.13 and newer, PyNeat metadata selects NumPy `>=2.1,<3`; older Python
-selects `>=1.24,<2`. Metadata resolution does not prove ndarray numerical parity.
+For Python 3.13 and newer, PyNeat metadata selects NumPy `>=2.1`; older Python
+selects `>=1.24`. Metadata resolution does not prove ndarray numerical parity.
 Run the installed target's dtype, stride, copy/zero-copy and lifetime tests
 before qualifying that Python/NumPy cohort.
