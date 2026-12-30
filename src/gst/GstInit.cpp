@@ -1274,7 +1274,7 @@ void gst_init_once() {
           "Fix: remove manual gst_init() and use simaai::neat::gst_init_once() or Graph.\n"
           "If you must initialize manually, set GST_PLUGIN_PATH/GST_PLUGIN_PATH_1_0 to include " +
           plugin_path +
-          " or source scripts/use_tensordecoder.sh.\n"
+          " or source scripts/use_neatdecoder.sh.\n"
           "Override: set SIMA_ALLOW_GST_INIT=1 to bypass this check.";
       throw std::runtime_error(msg);
     }

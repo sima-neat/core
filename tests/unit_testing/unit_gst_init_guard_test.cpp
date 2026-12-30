@@ -26,6 +26,8 @@ int main() {
     }
     require(threw, "expected gst_init_once to throw when gst_init called first");
     require(err.find("gst_init") != std::string::npos, "error message should mention gst_init");
+    require(err.find("scripts/use_neatdecoder.sh") != std::string::npos,
+            "error message should name scripts/use_neatdecoder.sh");
 
     setenv("SIMA_ALLOW_GST_INIT", "1", 1);
     bool threw_override = false;
