@@ -61,7 +61,11 @@ CMake가 `SimaNeatConfig.cmake`을 찾을 수 없습니다(`lib/cmake/SimaNeat/`
 `SYSROOT`를 내보내고 `CMakeLists` 파일에서 이를 프리픽스 경로에 추가하도록 합니다([안녕하세요 Neat 템플릿](/develop-apps/hello-neat/minimal) 예제에서 이 작업을 수행합니다).
 ```cmake
 if(DEFINED ENV{SYSROOT} AND NOT "$ENV{SYSROOT}" STREQUAL "")
-  list(APPEND CMAKE_PREFIX_PATH "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu")
+  list(APPEND CMAKE_PREFIX_PATH
+    "$ENV{SYSROOT}/usr"
+    "$ENV{SYSROOT}/usr/lib"
+    "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu"
+  )
 endif()
 find_package(SimaNeat REQUIRED CONFIG)
 ```

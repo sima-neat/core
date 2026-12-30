@@ -63,7 +63,11 @@ CMake can't locate `SimaNeatConfig.cmake` (installed under `lib/cmake/SimaNeat/`
 Export `SYSROOT` and let your `CMakeLists` add it to the prefix path (the [Hello Neat template](/develop-apps/hello-neat/minimal) does this):
 ```cmake
 if(DEFINED ENV{SYSROOT} AND NOT "$ENV{SYSROOT}" STREQUAL "")
-  list(APPEND CMAKE_PREFIX_PATH "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu")
+  list(APPEND CMAKE_PREFIX_PATH
+    "$ENV{SYSROOT}/usr"
+    "$ENV{SYSROOT}/usr/lib"
+    "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu"
+  )
 endif()
 find_package(SimaNeat REQUIRED CONFIG)
 ```

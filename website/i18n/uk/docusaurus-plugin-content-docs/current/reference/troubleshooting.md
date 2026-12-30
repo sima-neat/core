@@ -63,7 +63,11 @@ CMake не може знайти `SimaNeatConfig.cmake` (його встанов
 Експортуйте `SYSROOT` і нехай ваш `CMakeLists` додасть його до шляху префіксів (так робить [шаблон Hello Neat](/develop-apps/hello-neat/minimal)):
 ```cmake
 if(DEFINED ENV{SYSROOT} AND NOT "$ENV{SYSROOT}" STREQUAL "")
-  list(APPEND CMAKE_PREFIX_PATH "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu")
+  list(APPEND CMAKE_PREFIX_PATH
+    "$ENV{SYSROOT}/usr"
+    "$ENV{SYSROOT}/usr/lib"
+    "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu"
+  )
 endif()
 find_package(SimaNeat REQUIRED CONFIG)
 ```

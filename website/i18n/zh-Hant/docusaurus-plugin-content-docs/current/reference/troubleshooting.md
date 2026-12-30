@@ -60,7 +60,11 @@ CMake 無法找到 `SimaNeatConfig.cmake`（已安裝於 `lib/cmake/SimaNeat/`�
 匯出 `SYSROOT`，並讓您的 `CMakeLists` 將其新增到前置路徑中（[您好，這是 Neat 範本。](/develop-apps/hello-neat/minimal) 這樣做）：
 ```cmake
 if(DEFINED ENV{SYSROOT} AND NOT "$ENV{SYSROOT}" STREQUAL "")
-  list(APPEND CMAKE_PREFIX_PATH "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu")
+  list(APPEND CMAKE_PREFIX_PATH
+    "$ENV{SYSROOT}/usr"
+    "$ENV{SYSROOT}/usr/lib"
+    "$ENV{SYSROOT}/usr/lib/aarch64-linux-gnu"
+  )
 endif()
 find_package(SimaNeat REQUIRED CONFIG)
 ```
