@@ -31,6 +31,11 @@ int main() {
                      "HttpSource timestamp flag mismatch");
     require_contains(http->backend_fragment(9), "user-agent=\"NeatTest\"",
                      "HttpSource user-agent mismatch");
+    simaai::neat::HttpSourceOptions no_agent;
+    no_agent.location = http_opt.location;
+    const auto no_agent_fragment = simaai::neat::nodes::HttpSource(no_agent)->backend_fragment(9);
+    require(no_agent_fragment.find("user-agent") == std::string::npos,
+            "HttpSource must leave user-agent at the element default when user_agent is empty");
     require_contains(http->backend_fragment(9), "ssl-strict=false",
                      "HttpSource ssl-strict mismatch");
     require(http->element_names(9).size() == 1, "HttpSource element_names size mismatch");
