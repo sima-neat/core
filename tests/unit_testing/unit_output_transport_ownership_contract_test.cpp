@@ -249,6 +249,58 @@ void cpu_tensor_set_fallback_preserves_dma_policy() {
           "oversized mixed tensor set must not silently pack its DMA sibling");
   require(stats.tensor_copy_count == 0U && stats.gst_memory_map_calls == 0U,
           "rejected mixed tensor set entered a copy or mapping fallback");
+
+  // Views of one DMA allocation stay one memory however many there are.
+  constexpr std::size_t kSlotBytes = 4096U;
+  GstBufferPtr shared(sima_test::make_bookkeeping_dmabuf(count * kSlotBytes));
+  GstSamplePtr shared_sample(gst_sample_new(shared.get(), nullptr, nullptr, nullptr));
+  const auto shared_storage = pipeline_internal::make_gst_sample_storage(shared_sample.get());
+  TensorList views;
+  for (guint i = 0U; i < count; ++i) {
+    Tensor view;
+    view.storage = shared_storage;
+    view.device = shared_storage->device;
+    view.dtype = TensorDType::UInt8;
+    view.shape = {1};
+    view.strides_bytes = {1};
+    view.byte_offset = static_cast<std::int64_t>(i * kSlotBytes);
+    view.route.memory_index = 0;
+    views.push_back(std::move(view));
+  }
+  Sample shared_input = sample_from_tensors(views);
+  shared_input.payload_type = simaai::neat::PayloadType::Tensor;
+  shared_input.media_type = "application/vnd.simaai.tensor";
+  pipeline_internal::reset_tensor_io_stats();
+  const auto shared_holder = pipeline_internal::sample_to_gst_envelope_holder(
+      shared_input, &detail, /*allow_zero_copy=*/true);
+  require(shared_holder != nullptr, "views of one DMA allocation were rejected: " + detail);
+  const auto shared_stats = pipeline_internal::snapshot_tensor_io_stats();
+  require(shared_stats.tensor_copy_count == 0U && shared_stats.gst_memory_map_calls == 0U,
+          "views of one DMA allocation must not copy or map their payload");
+  GstBuffer* envelope = gst_sample_get_buffer(static_cast<GstSample*>(shared_holder.get()));
+  require(envelope && gst_buffer_n_memory(envelope) == 1U &&
+              gst_buffer_peek_memory(envelope, 0U) == gst_buffer_peek_memory(shared.get(), 0U) &&
+              gst_is_dmabuf_memory(gst_buffer_peek_memory(envelope, 0U)),
+          "views of one DMA allocation must travel as that one DMA-BUF memory");
+  GstCustomMeta* shared_meta = gst_buffer_get_custom_meta(envelope, SIMA_TENSOR_SET_META_NAME);
+  guint bindings = 0U;
+  require(shared_meta &&
+              gst_structure_get_uint(gst_custom_meta_get_structure(shared_meta),
+                                     "physical-binding-count", &bindings) &&
+              bindings == count,
+          "views of one DMA allocation must publish one physical binding per view");
+  pipeline_internal::TensorBufferView shared_descriptor;
+  require(pipeline_internal::tensor_buffer_descriptor_from_sample(
+              static_cast<GstSample*>(shared_holder.get()), &shared_descriptor, &detail) &&
+              shared_descriptor.tensors.size() == count,
+          "views of one DMA allocation lost their descriptors: " + detail);
+  bool offsets_kept = true;
+  for (guint i = 0U; i < count; ++i) {
+    const auto& tensor = shared_descriptor.tensors[i];
+    offsets_kept = offsets_kept && tensor.memory_index == 0 &&
+                   tensor.byte_offset == i * kSlotBytes && tensor.size_bytes == 1U;
+  }
+  require(offsets_kept, "views of one DMA allocation must keep their own offsets");
 }
 
 void dma_video_envelope_preserves_native_span_and_planes() {
