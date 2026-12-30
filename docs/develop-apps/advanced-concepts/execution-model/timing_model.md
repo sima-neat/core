@@ -116,6 +116,12 @@ Leave `max_buffers` unset to use the default queue limits. Setting it to a posit
 
 Your application can pause submissions and resume the same `Run`; output silence alone does not fail it. A finite `pull()` timeout ends that wait without stopping the Run. `RunOptions::input_timeout_ms` controls output waits for input-mode `Graph::run()` and supported seeded build preflight. `Run::run()` and `Model::run()` use their per-call timeout instead; `-1` means unlimited, as in `pull(-1)`. Applications that need stall detection should set deadlines for pending work.
 
+In Python, Ctrl+C can interrupt a waiting `pull()`, `run()` or single-pipeline `push()` on the main thread. For a source graph in Python, call `run = graph.build()` and wait with `run.pull()`. Source-mode `Graph.run()` and `Graph.run_source()` require a tensor callback configured in C++. A connected graph's `push()` waits until admission or its push timeout. Worker threads continue waiting. A blocked main thread checks for signals about every 200 ms. Python code running on another thread can delay a check while it holds the GIL. A ready output can take about one extra thread switch interval (`sys.getswitchinterval()`) to return. Scheduling and reacquiring the GIL can add further delay.
+
+These checks cover waits inside the runtime. They do not interrupt `Model.run()` while it is waiting to acquire the model's serialization lock behind another call. Under `asyncio.run()`, the first Ctrl+C is normally consumed to cancel the main task. A later Ctrl+C can interrupt a blocking PyNeat call.
+
+A signal handler runs during the wait. Calling `run()` again on the same object from that handler raises `RuntimeError`. Set a flag and make the next call after the interrupted call returns. The default handler raises `KeyboardInterrupt` and leaves the runner open. After interrupting `Run.run()` or `ModelRunner.run()`, close and rebuild the runner if the next result must match the next input. Inputs accepted before an interrupted push remain queued.
+
 Use the convenience overload when timeout and EOS can share the same “no sample” path:
 
 ```cpp

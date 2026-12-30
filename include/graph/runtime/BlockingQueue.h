@@ -387,6 +387,15 @@ public:
     return s;
   }
 
+protected:
+  // A caller holding an interpreter lock must never wait for the queue mutex.
+  template <typename Ready> bool try_pop_if(T& out, Ready ready) {
+    std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
+    if (!lock || queue_.empty() || !ready(queue_.front().value))
+      return false;
+    return pop_front_locked(out, nullptr);
+  }
+
 private:
   static std::uint64_t duration_ns_since(std::chrono::steady_clock::time_point start) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -452,7 +461,7 @@ private:
     const auto ready = [&] { return !queue_.empty() || (closed_ && restore_reservations_ == 0); };
     if (timeout_ms < 0) {
       cv_not_empty_.wait(lock, ready);
-    } else {
+    } else if (timeout_ms > 0 && !ready()) {
       cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready);
     }
     record_pop_wait(t0, timing);
@@ -464,6 +473,10 @@ private:
       }
       return false;
     }
+    return pop_front_locked(out, reserved_stamp);
+  }
+
+  bool pop_front_locked(T& out, std::chrono::steady_clock::time_point* reserved_stamp) {
     QueueEntry entry = std::move(queue_.front());
     queue_.pop_front();
     if (reserved_stamp) {

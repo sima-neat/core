@@ -72,6 +72,8 @@ public:
         has_output_options_(output_options != nullptr),
         output_options_(output_options ? *output_options : OutputOptions{}) {}
 
+  using BlockingQueue::try_pop_if;
+
   Delivery delivery() const noexcept {
     return delivery_;
   }
