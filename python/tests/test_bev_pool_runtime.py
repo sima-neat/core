@@ -79,7 +79,7 @@ def test_bev_reads_as_dense_nhwc_through_numpy_and_dlpack(target, output_memory)
   expected = _expected(depth, context, cell_points, options)
   assert len(np.unique(expected)) > 16, "the fixture must tell the axes apart"
 
-  memory = pyneat.TensorMemory.EV74 if target == "DSP" else pyneat.TensorMemory.CPU
+  memory = pyneat.TensorMemory.DSP if target == "DSP" else pyneat.TensorMemory.CPU
   inputs = [pyneat.Tensor.from_numpy(array, copy=True, memory=memory)
             for array in (depth, context, _v1_plan(cell_points))]
 
@@ -108,6 +108,8 @@ def test_bev_reads_as_dense_nhwc_through_numpy_and_dlpack(target, output_memory)
     assert tuple(bev.strides_bytes) == strides
     assert bev.layout == pyneat.TensorLayout.HWC
     assert bev.is_dense() and bev.is_contiguous()
+    storage = {"Owned": pyneat.StorageKind.CpuOwned, "ZeroCopy": pyneat.StorageKind.GstSample}
+    assert bev.storage.kind == storage[output_memory]
 
     for name, view in (("to_numpy", bev.to_numpy()), ("from_dlpack", np.from_dlpack(bev))):
       assert view.dtype == np.int8, name
@@ -116,9 +118,10 @@ def test_bev_reads_as_dense_nhwc_through_numpy_and_dlpack(target, output_memory)
       assert view.flags.c_contiguous, name
       np.testing.assert_array_equal(view, expected, err_msg=name)
 
-    # A consumer that takes the bev through DLPack describes the same NHWC tensor.
+    # DLPack carries the shape, strides and values; the layout tag is the importer's to set.
     imported = pyneat.Tensor.from_dlpack(bev, copy=True, memory=pyneat.TensorMemory.CPU)
     assert tuple(imported.shape) == BEV_SHAPE
+    assert tuple(imported.strides_bytes) == strides
     np.testing.assert_array_equal(imported.to_numpy(), expected)
   finally:
     run.close()
