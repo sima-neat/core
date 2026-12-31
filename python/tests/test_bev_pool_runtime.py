@@ -98,9 +98,10 @@ def test_bev_reads_as_dense_nhwc_through_numpy_and_dlpack(target, output_memory)
   run = graph.build(inputs, run_options)
   try:
     assert run.push(inputs)
-    outputs = run.pull_tensors(TIMEOUT_MS)
-    assert len(outputs) == 1
-    bev = outputs[0]
+    out = run.pull(TIMEOUT_MS)
+    assert out is not None and len(out.tensors) == 1
+    assert out.owned == (output_memory == "Owned")
+    bev = out.tensors[0]
 
     strides = (NX * NY * NZ * CHANNELS, NY * NZ * CHANNELS, NZ * CHANNELS, 1)
     assert bev.dtype == pyneat.TensorDType.Int8
@@ -108,8 +109,6 @@ def test_bev_reads_as_dense_nhwc_through_numpy_and_dlpack(target, output_memory)
     assert tuple(bev.strides_bytes) == strides
     assert bev.layout == pyneat.TensorLayout.HWC
     assert bev.is_dense() and bev.is_contiguous()
-    storage = {"Owned": pyneat.StorageKind.CpuOwned, "ZeroCopy": pyneat.StorageKind.GstSample}
-    assert bev.storage.kind == storage[output_memory]
 
     for name, view in (("to_numpy", bev.to_numpy()), ("from_dlpack", np.from_dlpack(bev))):
       assert view.dtype == np.int8, name
