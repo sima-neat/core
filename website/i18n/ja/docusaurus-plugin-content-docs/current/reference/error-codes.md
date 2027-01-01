@@ -38,7 +38,8 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 およびファクトリー `SimaEncode`、`RTSPInput`（`pyneat.nodes.rtsp_input`）、`HttpSource`
 （`pyneat.nodes.http_source`）、`MultipartJpegDemux`（`pyneat.nodes.multipart_jpeg_demux`）の
 無効なオプションも同様です。`normalize_multipart_header_capture()` は引き続き
-`std::invalid_argument` を送出します。Python でこれらの送信エラーや設定エラーを
+`std::invalid_argument` を送出します。
+`SimaDecode`、`H264Decode`、およびデコード入力グループも、サポートされていない raw の `out_format` と 2 から 100 の範囲外の正のデコーダープール数に対して、`misconfig.option_out_of_range` を持つ `NeatError` を送出します。Python でこれらの送信エラーや設定エラーを
 `RuntimeError` または `ValueError` のみで捕捉している場合は、`except pyneat.NeatError`
 に変更し、`error_code` で分岐してください。C++ では `NeatError` を捕捉して
 `report().error_code` を読み取ります。`std::invalid_argument` では捕捉できなくなりますが、

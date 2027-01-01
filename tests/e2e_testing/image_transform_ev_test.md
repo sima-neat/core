@@ -56,7 +56,7 @@ nanosecond PTS and durations matching that rate; the ColorConvert boundary must
 preserve it rather than infer it from the encoder property. It runs one graph
 and three frames, checks matching
 DMA-BUF backing identity and view at the EV output and encoder input, and parses
-the actual H.264 baseline SPS for the visible 130 × 66 dimensions. It does not
+the actual H.264 baseline SPS for the visible 136 × 104 dimensions. It does not
 claim decoded-pixel accuracy. Probes never map payloads or retain buffer loans;
 fixed atomic slots reject duplicate or missing handoffs.
 
